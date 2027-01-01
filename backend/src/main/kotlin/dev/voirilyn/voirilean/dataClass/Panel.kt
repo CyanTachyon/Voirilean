@@ -136,6 +136,7 @@ data class OpsJobRow(
     val activeStepProgressCurrent: Long? = null,
     val activeStepProgressTotal: Long? = null,
     val activeStepProgressUnit: String? = null,
+    val activeStepStartedAt: Long? = null,
     val agentRunId: String? = null,
     val agentModel: String? = null,
 )
@@ -156,6 +157,7 @@ data class JobProgressSseEvent(
     val activeStepProgressCurrent: Long? = null,
     val activeStepProgressTotal: Long? = null,
     val activeStepProgressUnit: String? = null,
+    val activeStepStartedAt: Long? = null,
     val steps: List<JobStepRecord> = emptyList(),
     val hasNewLog: Boolean = false,
 )
@@ -182,6 +184,35 @@ data class OperationsSnapshot(
     val claims: List<ActiveClaimRow>,
     val readyCards: List<ReadyCardRow> = emptyList(),
     val finishedJobsCount: Long = 0L,
+)
+
+@Serializable
+data class FrontierCardPulse(
+    val code: String,
+    val title: String,
+    val kind: String,
+    val status: String,
+)
+
+@Serializable
+data class ProjectPulseSummary(
+    val projectId: String,
+    val activeWeight: Double,
+    val activeSessions: Int,
+    val activeJobs: Int,
+    val frontierCards: List<FrontierCardPulse> = emptyList(),
+)
+
+@Serializable
+data class GlobalPulseResponse(
+    val totalTokens: Long,
+    val tokensPerHour: Long,
+    val activeAgentsCount: Int,
+    val onlineWorkersCount: Int,
+    val activeJobsCount: Int,
+    val totalCompletedCards: Int,
+    val totalCards: Int,
+    val projects: List<ProjectPulseSummary> = emptyList(),
 )
 
 @Serializable
@@ -520,4 +551,33 @@ data class UsageStatsResponse(
     val buckets: List<UsageBucketPoint>, val byModel: List<UsageModelBreakdown>,
     val byUser: List<UsageUserBreakdown>, val byProject: List<UsageProjectBreakdown>,
     val availableUsers: List<UsageFilterUserOption>, val availableModels: List<String>,
+)
+
+@Serializable
+data class AdminInboxCardItem(
+    val projectId: String,
+    val projectTitle: String,
+    val cardCode: String,
+    val title: String,
+    val kind: CardKind,
+    val status: CardStatus,
+    val updatedAt: String,
+)
+
+@Serializable
+data class AdminInboxDepRequestItem(
+    val id: String,
+    val projectId: String,
+    val projectTitle: String,
+    val dependsOnProjectId: String,
+    val reason: String,
+    val requestedByUsername: String? = null,
+    val createdAt: String,
+)
+
+@Serializable
+data class AdminInboxResponse(
+    val totalPendingCount: Int = 0,
+    val pendingCards: List<AdminInboxCardItem> = emptyList(),
+    val dependencyRequests: List<AdminInboxDepRequestItem> = emptyList(),
 )

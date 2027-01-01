@@ -107,6 +107,11 @@ fun Route.panelRoutes() {
                 finishCall(HttpStatus.OK, ProjectListResponse(projectService.listProjectSummaries()))
             }
 
+            get("/pulse") {
+                call.requireDashboardRead()
+                finishCall(HttpStatus.OK, operationsQueryService.getGlobalPulse())
+            }
+
             route("/projects/{id}") {
                 suspend fun RoutingContext.requireExistingProject(): ProjectRecord {
                     call.requireDashboardRead()
@@ -233,7 +238,7 @@ fun Route.panelRoutes() {
                     raw.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 projectId"))
                 }
                 val lane = (q["lane"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "all").also {
-                    if (it !in setOf("all", "acceptance", "typecheck", "diagnostic")) {
+                    if (it !in setOf("all", "acceptance", "typecheck", "diagnostic", "formal", "other")) {
                         finishCall(HttpStatus.BadRequest.subStatus("无效的 lane 参数: $it"))
                     }
                 }

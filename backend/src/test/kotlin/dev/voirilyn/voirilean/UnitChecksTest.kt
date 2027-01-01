@@ -3387,7 +3387,10 @@ private fun testJobAttemptProgressTracker() {
     assertTrue(requeuedRetry.any { it.key == "publish_cache" && it.status == "failed" && it.detail == "Worker OOM" }, "Requeue retry marks failed")
 
     val briefFromSteps = JobAttemptProgressTracker.activeStepBriefFromSteps(midSteps)
-    assertTrue(briefFromSteps != null && briefFromSteps.label == "上传中央缓存" && briefFromSteps.progressTotal == 2800L, "activeStepBriefFromSteps extracts running step")
+    assertTrue(
+        briefFromSteps != null && briefFromSteps.label == "上传中央缓存" && briefFromSteps.progressTotal == 2800L && briefFromSteps.startedAt != null,
+        "activeStepBriefFromSteps extracts running step & startedAt",
+    )
     val sseEv = JobProgressSseEvent(
         jobId = "job-sse-1",
         attempt = 2,
@@ -3396,14 +3399,17 @@ private fun testJobAttemptProgressTracker() {
         activeStepProgressCurrent = briefFromSteps?.progressCurrent,
         activeStepProgressTotal = briefFromSteps?.progressTotal,
         activeStepProgressUnit = briefFromSteps?.progressUnit,
+        activeStepStartedAt = briefFromSteps?.startedAt,
         steps = midSteps,
         hasNewLog = true,
     )
     val decodedSse = contentNegotiationJson.decodeFromString<JobProgressSseEvent>(contentNegotiationJson.encodeToString(sseEv))
     val emptyCountSseJson = contentNegotiationJson.encodeToString(JobProgressSseEvent("job-sse-2", 1, "compiling", activeStepLabel = "目标文件编译"))
     assertTrue(
-        decodedSse.jobId == "job-sse-1" && decodedSse.attempt == 2 && decodedSse.hasNewLog && decodedSse.steps.size == midSteps.size &&
-            """"activeStepProgressCurrent":null""" in emptyCountSseJson && """"activeStepProgressTotal":null""" in emptyCountSseJson,
+        decodedSse.jobId == "job-sse-1" && decodedSse.attempt == 2 && decodedSse.hasNewLog &&
+            decodedSse.activeStepStartedAt == briefFromSteps?.startedAt && decodedSse.steps.size == midSteps.size &&
+            """"activeStepProgressCurrent":null""" in emptyCountSseJson && """"activeStepProgressTotal":null""" in emptyCountSseJson &&
+            """"activeStepStartedAt":null""" in emptyCountSseJson,
         "JobProgressSseEvent JSON round-trip & explicit null encoding for SSE progress reset: $emptyCountSseJson",
     )
     println("[PASS] JobAttemptProgressTracker structured stepUpdates, Lake progress, job_progress SSE & finalization")
