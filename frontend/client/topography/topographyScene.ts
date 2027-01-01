@@ -3073,11 +3073,10 @@ export class TopographySceneController {
       const lift = target?.beacon ? target.beacon.headY : (target?.monument?.anchorY ?? 0.032);
       return new V3(p.x, this.terrain.height(p, 1) + lift, p.z);
     };
-    const frontier = this.props.pulse?.projects.find(p => p.projectId === project.project.id)?.frontierCards;
     const isPriority = (id: string) => {
       const { status } = project.cards[index(id) - 1].node;
       return status === "active" || status === "error" || status === "blocked"
-        || (status === "ready" && Boolean(frontier?.some(c => c.code === id)));
+        || (status === "ready" && project.frontierIds.has(id));
     };
     const rank = (e: { source: string; target: string }) => {
       const other = e.source === card.id ? e.target : e.source;

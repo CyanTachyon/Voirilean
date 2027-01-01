@@ -1,13 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { ApiError, fetchGlobalPulse } from "../api";
 import { setBoundedCache } from "../format";
-import type {
-  FrontierCardPulse,
-  GlobalPulseResponse,
-  ProjectPulseSummary,
-  ProjectSummary,
-  Snapshot,
-} from "../schema";
+import type { GlobalPulseResponse, ProgressNode, ProjectSummary } from "../schema";
 import { useSseEvents } from "../useSseEvents";
 
 const PULSE_EVENTS = [
@@ -19,16 +13,24 @@ const PULSE_EVENTS = [
 
 const pulseSwrCache = new Map<number, GlobalPulseResponse>();
 
-export function extractSnapshotFrontierCards(
-  snapshot: Snapshot | null,
-  projectId: string,
+export interface FrontierCardItem {
+  code: string;
+  title: string;
+  kind: string;
+  status: string;
+}
+
+export function extractFrontierCards(
+  nodes: readonly ProgressNode[] | undefined,
   limit = 12,
-): FrontierCardPulse[] {
-  if (!snapshot || snapshot.project.id !== projectId) return [];
-  const actives = snapshot.nodes.filter(n => n.status === "active");
-  const readies = snapshot.nodes
+): FrontierCardItem[] {
+  if (!nodes?.length) return [];
+  const actives = nodes
+    .filter(n => n.status === "active")
+    .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
+  const readies = nodes
     .filter(n => n.status === "ready")
-    .sort((a, b) => b.priority - a.priority);
+    .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
   return [...actives, ...readies].slice(0, limit).map(n => ({
     code: n.id,
     title: n.title,
@@ -38,53 +40,21 @@ export function extractSnapshotFrontierCards(
 }
 
 /**
- * Graceful fallback pulse derived purely from already-loaded projects & active snapshot
+ * Graceful fallback pulse derived purely from already-loaded projects
  * whenever `/api/pulse` is still loading or temporarily unreachable.
  */
-function buildFallbackPulse(
-  projects: ProjectSummary[],
-  snapshot: Snapshot | null,
-): GlobalPulseResponse {
-  let totalCompletedCards = 0;
-  let totalCards = 0;
+function buildFallbackPulse(projects: ProjectSummary[]): GlobalPulseResponse {
   let activeAgentsCount = 0;
   let onlineWorkersCount = 0;
-
-  const maxSessions = Math.max(1, ...projects.map(p => p.activeSessions || 0));
-
-  const projectSummaries: ProjectPulseSummary[] = projects.map(p => {
-    totalCompletedCards += p.completedCards || 0;
-    totalCards += p.totalCards || 0;
+  for (const p of projects) {
     activeAgentsCount += p.activeSessions || 0;
     onlineWorkersCount = Math.max(onlineWorkersCount, p.readyWorkers || 0);
-
-    const frontierCards = extractSnapshotFrontierCards(snapshot, p.id);
-
-    const activeWeight =
-      p.activeSessions > 0
-        ? Math.min(1, Math.max(0.25, p.activeSessions / maxSessions))
-        : p.status === "ACTIVE"
-          ? 0.08
-          : 0.0;
-
-    return {
-      projectId: p.id,
-      activeWeight,
-      activeSessions: p.activeSessions || 0,
-      activeJobs: 0,
-      frontierCards,
-    };
-  });
-
+  }
   return {
     totalTokens: 0,
     tokensPerHour: 0,
     activeAgentsCount,
     onlineWorkersCount,
-    activeJobsCount: 0,
-    totalCompletedCards,
-    totalCards,
-    projects: projectSummaries,
   };
 }
 
@@ -92,7 +62,6 @@ export function usePulse(
   enabled: boolean,
   authVersion: number,
   projects: ProjectSummary[],
-  snapshot: Snapshot | null,
 ) {
   const [livePulse, setLivePulse] = useState<GlobalPulseResponse | null>(
     () => pulseSwrCache.get(authVersion) ?? null,
@@ -128,10 +97,7 @@ export function usePulse(
     onRefresh,
   });
 
-  const fallbackPulse = useMemo(
-    () => buildFallbackPulse(projects, snapshot),
-    [projects, snapshot],
-  );
+  const fallbackPulse = useMemo(() => buildFallbackPulse(projects), [projects]);
 
   const pulse = livePulse ?? (projects.length > 0 ? fallbackPulse : null);
 

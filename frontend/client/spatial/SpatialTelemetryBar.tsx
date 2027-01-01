@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, ChevronDown, ChevronUp, FolderOpen, Network } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { computeProgressIntPercent, formatTokens } from "../format";
-import type { FrontierCardPulse, GlobalPulseResponse, ProjectSummary, Snapshot } from "../schema";
+import type { GlobalPulseResponse, ProjectSummary, Snapshot } from "../schema";
+import type { UniverseCardGraph } from "../useSnapshot";
 import type { SpatialScope, ThemeMode } from "./SpatialSceneAdapter";
-import { extractSnapshotFrontierCards } from "./usePulse";
+import { extractFrontierCards, type FrontierCardItem } from "./usePulse";
 
 interface SpatialTelemetryBarProps {
   theme: ThemeMode;
@@ -12,6 +13,7 @@ interface SpatialTelemetryBarProps {
   projects: ProjectSummary[];
   activeProject: ProjectSummary | null;
   snapshot: Snapshot | null;
+  universeGraphs: Record<string, UniverseCardGraph>;
   pulse: GlobalPulseResponse | null;
   onOpenFrontierCard: (projectId: string, cardCode: string) => void;
   onOpenOverview: () => void;
@@ -19,7 +21,7 @@ interface SpatialTelemetryBarProps {
   onSwitchTo2D: () => void;
 }
 
-interface IndexedFrontierCard extends FrontierCardPulse {
+interface IndexedFrontierCard extends FrontierCardItem {
   projectId: string;
   projectTitle: string;
   normalizedStatus: string;
@@ -31,6 +33,7 @@ export function SpatialTelemetryBar({
   projects,
   activeProject,
   snapshot,
+  universeGraphs,
   pulse,
   onOpenFrontierCard,
   onOpenOverview,
@@ -64,41 +67,30 @@ export function SpatialTelemetryBar({
     };
   }, [popoverOpen]);
 
-  const projectTitleById = useMemo(
-    () => new Map(projects.map(p => [p.id, p.title])),
-    [projects],
-  );
-
   const frontierItems = useMemo<IndexedFrontierCard[]>(() => {
     const out: IndexedFrontierCard[] = [];
     const seen = new Set<string>();
-    const pulseProjects = pulse?.projects || [];
-
-    for (const pp of pulseProjects) {
-      if (scope === "project" && activeProject && pp.projectId !== activeProject.id) continue;
-      const title = projectTitleById.get(pp.projectId) || pp.projectId;
-      for (const c of pp.frontierCards || []) {
-        const key = `${pp.projectId}:${c.code}`;
+    const appendProject = (p: ProjectSummary) => {
+      const nodes = snapshot?.project.id === p.id ? snapshot.nodes : universeGraphs[p.id]?.nodes;
+      for (const c of extractFrontierCards(nodes, 12)) {
+        const key = `${p.id}:${c.code}`;
         if (seen.has(key)) continue;
         seen.add(key);
         out.push({
           ...c,
-          projectId: pp.projectId,
-          projectTitle: title,
+          projectId: p.id,
+          projectTitle: p.title,
           normalizedStatus: c.status.toLowerCase(),
         });
       }
-    }
+    };
 
-    // Supplement from active project snapshot if in L2 and pulse has none yet
-    if (scope === "project" && out.length === 0 && activeProject) {
-      for (const c of extractSnapshotFrontierCards(snapshot, activeProject.id)) {
-        out.push({
-          ...c,
-          projectId: activeProject.id,
-          projectTitle: activeProject.title,
-          normalizedStatus: c.status.toLowerCase(),
-        });
+    if (scope === "project" && activeProject) {
+      appendProject(activeProject);
+    } else {
+      for (const p of projects) {
+        if (p.status === "ARCHIVED") continue;
+        appendProject(p);
       }
     }
 
@@ -108,7 +100,7 @@ export function SpatialTelemetryBar({
       return aAct - bAct;
     });
     return out;
-  }, [pulse?.projects, scope, activeProject, snapshot, projectTitleById]);
+  }, [projects, scope, activeProject, snapshot, universeGraphs]);
 
   const activeFrontierCount = useMemo(
     () => frontierItems.filter(f => f.normalizedStatus === "active").length,
@@ -126,8 +118,8 @@ export function SpatialTelemetryBar({
       : activeProject?.totalCards ?? 0;
   const projectPct = computeProgressIntPercent(projectCompleted, projectTotal);
 
-  const totalCompleted = pulse?.totalCompletedCards ?? projects.reduce((s, p) => s + p.completedCards, 0);
-  const totalCards = pulse?.totalCards ?? projects.reduce((s, p) => s + p.totalCards, 0);
+  const totalCompleted = projects.reduce((s, p) => s + p.completedCards, 0);
+  const totalCards = projects.reduce((s, p) => s + p.totalCards, 0);
   const activeAgents = pulse?.activeAgentsCount ?? 0;
   const onlineWorkers = pulse?.onlineWorkersCount ?? 0;
   const tokensPerHour = pulse?.tokensPerHour ?? 0;

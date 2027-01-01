@@ -502,7 +502,6 @@ export default function App() {
     isSpatialStage || landingActive,
     authVersion,
     projects,
-    snapshot,
   );
 
   const activeProject = useMemo(
@@ -900,7 +899,6 @@ export default function App() {
       activeProjectId: selectedProjectId,
       snapshot,
       universeGraphs,
-      pulse,
       scope: cosmosScope === "galaxy" ? "project" : "universe",
       landingActive: isUniverseOverview && landingActive,
       suspended: spatialOccluded,
@@ -920,7 +918,6 @@ export default function App() {
       selectedProjectId,
       snapshot,
       universeGraphs,
-      pulse,
       cosmosScope,
       isUniverseOverview,
       landingActive,
@@ -1215,6 +1212,7 @@ export default function App() {
                 projects={projects}
                 activeProject={activeProject}
                 snapshot={snapshot}
+                universeGraphs={universeGraphs}
                 pulse={pulse}
                 onOpenFrontierCard={(pid, code) => openCardDossier(code, pid)}
                 onOpenOverview={() => {

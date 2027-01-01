@@ -1,14 +1,9 @@
 import type {
-  FrontierCardPulse,
-  GlobalPulseResponse,
   PanelCardDetailResponse,
-  ProjectPulseSummary,
   ProjectSummary,
   Snapshot,
 } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
-
-export type { FrontierCardPulse, GlobalPulseResponse, ProjectPulseSummary };
 
 export type ThemeMode = "light" | "dark";
 export type SpatialScope = "universe" | "project";
@@ -24,7 +19,6 @@ export interface SpatialSceneProps {
   activeProjectId: string;
   snapshot: Snapshot | null;
   universeGraphs: Record<string, UniverseCardGraph>;
-  pulse: GlobalPulseResponse | null;
   scope: SpatialScope;
   landingActive: boolean;
   suspended?: boolean;

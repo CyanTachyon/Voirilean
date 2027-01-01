@@ -56,6 +56,23 @@ class AgentUsageHourly : SqlDao<AgentUsageHourly.AgentUsageHourlyTable>(AgentUsa
         ((row[pSum] ?: 0L) + (row[cSum] ?: 0L) + (row[wSum] ?: 0L) + (row[oSum] ?: 0L)).coerceAtLeast(0L)
     }
 
+    suspend fun sumTokensByHour(hours: List<Instant>): Map<Instant, Long> {
+        if (hours.isEmpty()) return emptyMap()
+        return query {
+            val pSum = table.promptTokens.sum()
+            val cSum = table.cachedTokens.sum()
+            val wSum = table.cacheWriteTokens.sum()
+            val oSum = table.completionTokens.sum()
+            table.select(table.bucketHour, pSum, cSum, wSum, oSum)
+                .where { table.bucketHour inList hours }
+                .groupBy(table.bucketHour)
+                .associate { row ->
+                    val total = (row[pSum] ?: 0L) + (row[cSum] ?: 0L) + (row[wSum] ?: 0L) + (row[oSum] ?: 0L)
+                    row[table.bucketHour] to total.coerceAtLeast(0L)
+                }
+        }
+    }
+
     suspend fun listInRange(from: Instant, to: Instant, userId: UserId? = null, model: String? = null, projectId: ProjectId? = null): List<UsageHourlyRow> = query {
         selectAll().where {
             var cond: Op<Boolean> = (table.bucketHour greaterEq from) and (table.bucketHour less to)

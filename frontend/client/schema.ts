@@ -968,28 +968,9 @@ export interface UsageStatsResponse {
   byProject: UsageProjectBreakdown[]; availableUsers: UsageFilterUserOption[]; availableModels: string[];
 }
 
-export interface FrontierCardPulse {
-  code: string;
-  title: string;
-  kind: CardKind | string;
-  status: NodeStatus | string;
-}
-
-export interface ProjectPulseSummary {
-  projectId: string;
-  activeWeight: number;
-  activeSessions: number;
-  activeJobs: number;
-  frontierCards: FrontierCardPulse[];
-}
-
 export interface GlobalPulseResponse {
   totalTokens: number;
   tokensPerHour: number;
   activeAgentsCount: number;
   onlineWorkersCount: number;
-  activeJobsCount: number;
-  totalCompletedCards: number;
-  totalCards: number;
-  projects: ProjectPulseSummary[];
 }

@@ -1,7 +1,7 @@
 import { statusToShaderCode } from "../cosmos/cosmosLayout";
 import { clamp, GOLDEN_ANGLE, lerp } from "../math";
 import { buildCardHierarchy, hashStr, isDebrisNode, type CardHierarchyMoon, type CardHierarchyStar } from "../spatial/cardHierarchy";
-import type { GlobalPulseResponse, ProgressNode, ProjectSummary, Snapshot } from "../schema";
+import type { ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
 
 export interface XZ { x: number; z: number }
@@ -83,6 +83,7 @@ export interface TopoProjectLayout {
   routes: TopoStreamRoute[];
   crossDeps: Snapshot["edges"];
   cardSites: Map<string, XZ>;
+  frontierIds: Set<string>;
 }
 export interface TopoLayoutResult { projects: TopoProjectLayout[]; terrainSize: number }
 
@@ -247,13 +248,12 @@ function focusBox(ridges: TopoRidge[], knolls: TopoKnoll[], cards: TopoCardSite[
 
 export function buildTopographyLayout(
   projects: ProjectSummary[], universeGraphs: Record<string, UniverseCardGraph>, snapshot: Snapshot | null,
-  pulse: GlobalPulseResponse | null, portrait = false, valleyDepth = 1,
+  portrait = false, valleyDepth = 1,
 ): TopoLayoutResult {
   const inputs = projects.map(project => {
     const graph = universeGraphs[project.id] ?? (snapshot?.project.id === project.id ? snapshot : undefined);
     return { project, graph, size: Math.max(project.totalCards, graph?.nodes.length ?? 0) };
   }).sort((a, b) => b.size - a.size || a.project.id.localeCompare(b.project.id));
-  const pulses = new Map(pulse?.projects.map(p => [p.projectId, p]));
   const horizontal = portrait ? 0.84 : 1;
   const basins: { centre: XZ; basinRadius: number; mass: number }[] = [];
   for (const [slot, { project }] of inputs.entries()) {
@@ -268,7 +268,6 @@ export function buildTopographyLayout(
   let extent = 0;
 
   for (const [slot, { project, graph }] of inputs.entries()) {
-    const activity = pulses.get(project.id);
     const { mass, basinRadius, centre } = basins[slot];
     const { activeTerminal: terminal, genesis, liveStars, genesisHubs, liveParentOf, liveCount, completedCount } =
       buildCardHierarchy(graph?.nodes ?? [], graph?.edges ?? []);
@@ -423,17 +422,21 @@ export function buildTopographyLayout(
     const nodes = cards.map(c => c.node);
     const edges = graph?.edges ?? [];
     const pins: TopoPin[] = [], specs: TopoSpecMark[] = [];
-    const frontier = new Map(activity?.frontierCards.map((n, i) => [n.code, i]));
-    const hot = new Set(nodes.filter(n => n.status === "active" || (n.status === "ready" && frontier.has(n.id))).map(n => n.id));
+    const active = nodes.filter(n => n.status === "active")
+      .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
+    const readyLimit = project.status === "ARCHIVED" ? 0 : Math.max(0, 12 - active.length);
+    const ready = readyLimit > 0
+      ? nodes.filter(n => n.status === "ready")
+        .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id))
+        .slice(0, readyLimit)
+      : [];
+    const frontierIds = new Set([...active.slice(0, 12), ...ready].map(n => n.id));
+    const hot = new Set([...active, ...ready].map(n => n.id));
     const adjacent = new Set<string>();
     for (const { source, target } of edges) {
       if (hot.has(source)) adjacent.add(target);
       if (hot.has(target)) adjacent.add(source);
     }
-    const active = nodes.filter(n => n.status === "active")
-      .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
-    const ready = nodes.filter(n => n.status === "ready" && frontier.has(n.id))
-      .sort((a, b) => frontier.get(a.id)! - frontier.get(b.id)!);
     const review = nodes.filter(n => n.status === "needs_human_review");
     const blocked = [...nodes.filter(n => n.status === "error"), ...review,
       ...nodes.filter(n => n.status === "blocked" && adjacent.has(n.id))];
@@ -481,7 +484,7 @@ export function buildTopographyLayout(
     result.push({ project, slot, centre, entry, summit, summitCrownRadius, mass, basinRadius, terminalState,
       completion, summitFullHeight, summitMaturity, terminalNode: terminal, terminalHoverHeight, milestones,
       ridges, knolls, cards, focusBox: focusBox(ridges, knolls, cards, entry, summit), landmarks, pins, specs,
-      routes, crossDeps, cardSites });
+      routes, crossDeps, cardSites, frontierIds });
     extent = Math.max(extent, Math.max(Math.abs(centre.x), Math.abs(centre.z)) + ridges[0].length * 1.6);
   }
   return { projects: result, terrainSize: projects.length ? clamp(extent * 2 + 12, 38, 68) : 36 };

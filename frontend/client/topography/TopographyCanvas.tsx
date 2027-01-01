@@ -116,7 +116,7 @@ function placeTooltip(tag: HTMLElement, host: HTMLElement, x: number, y: number,
 }
 
 export function TopographyCanvas(props: SpatialSceneProps) {
-  const { projects, universeGraphs, snapshot, pulse, activeProjectId, scope, landingActive } = props;
+  const { projects, universeGraphs, snapshot, activeProjectId, scope, landingActive } = props;
   const stage = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const labels = useRef(new Map<string, HTMLButtonElement>());
@@ -138,8 +138,8 @@ export function TopographyCanvas(props: SpatialSceneProps) {
     ? Math.min(2.6, Math.max(1, stageSize.h / stageSize.w * 1.14)) : 1;
   const fallbackSnapshot = snapshot && !universeGraphs[snapshot.project.id] ? snapshot : null;
   const layout = useMemo(
-    () => buildTopographyLayout(projects, universeGraphs, fallbackSnapshot, pulse, portrait, valleyDepth),
-    [projects, universeGraphs, fallbackSnapshot, pulse, portrait, valleyDepth],
+    () => buildTopographyLayout(projects, universeGraphs, fallbackSnapshot, portrait, valleyDepth),
+    [projects, universeGraphs, fallbackSnapshot, portrait, valleyDepth],
   );
 
   useLayoutEffect(() => {

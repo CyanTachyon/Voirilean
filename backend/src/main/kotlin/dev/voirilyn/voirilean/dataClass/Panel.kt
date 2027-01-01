@@ -187,32 +187,11 @@ data class OperationsSnapshot(
 )
 
 @Serializable
-data class FrontierCardPulse(
-    val code: String,
-    val title: String,
-    val kind: String,
-    val status: String,
-)
-
-@Serializable
-data class ProjectPulseSummary(
-    val projectId: String,
-    val activeWeight: Double,
-    val activeSessions: Int,
-    val activeJobs: Int,
-    val frontierCards: List<FrontierCardPulse> = emptyList(),
-)
-
-@Serializable
 data class GlobalPulseResponse(
     val totalTokens: Long,
     val tokensPerHour: Long,
     val activeAgentsCount: Int,
     val onlineWorkersCount: Int,
-    val activeJobsCount: Int,
-    val totalCompletedCards: Int,
-    val totalCards: Int,
-    val projects: List<ProjectPulseSummary> = emptyList(),
 )
 
 @Serializable

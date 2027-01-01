@@ -1327,7 +1327,7 @@ stateDiagram-v2
 | Method & Path | 认证 | 说明 | Response `data` 结构 |
 | --- | --- | --- | --- |
 | `GET /api/projects` | 依 `publicDashboardRead` | 获取全部可用项目摘要列表（通过 SQL `GROUP BY` 一次性汇总 `completedCards`/`totalCards`/`activeSessions` 与就绪节点数，并统一按 `ACTIVE` 进行中 → `COMPLETED` 完成 → `ARCHIVED` 存档、同状态按 `createdAt` 创建先后排列；`ProjectAdmins` 与前端列表/下拉/命令面板/3D 星系群保持一致） | `{ "projects": List<ProjectSummary> }` |
-| `GET /api/pulse` | 依 `publicDashboardRead` | 聚合全平台实时脉搏（总 Token、近 1h 滚动 Token 速率、去重活跃 Agent 数、在线节点、在途作业、完成/总卡数）与各项目活跃权重/前沿任务卡（服务端 10s TTL + `Mutex` singleflight 缓存；总 Token 与近 1h 速率统一复用 `agent_usage_hourly` 聚合，活跃托管 Run 仅查 `ACTIVE` 状态，前沿卡以单次批量查询按非归档项目各取前 12 张并直拼 `GlobalPulseResponse`；前端 `usePulse` SSE 防抖 3s；供空间首页 `LandingOverlay` 与底部 `SpatialTelemetryBar` 消费） | `GlobalPulseResponse` |
+| `GET /api/pulse` | 依 `publicDashboardRead` | 聚合全平台 4 个全局实时标量（`totalTokens`、`tokensPerHour`、`activeAgentsCount`、`onlineWorkersCount`；服务端 10s TTL + `Mutex` singleflight 缓存；总 Token 与近 1h 速率通过 `agent_usage_hourly` 聚合，活跃托管 Run 仅查 `QUEUED`/`STARTING`/`RUNNING` 并对外部 `ACTIVE` 会话去重；各项目前沿卡摘要改由前端直接从 `universeGraphs`/`snapshot` 过滤排序，不再由 `/api/pulse` 查询 `cards` 表；前端 `usePulse` SSE 防抖 3s；供空间首页 `LandingOverlay` 与底部 `SpatialTelemetryBar` 消费） | `GlobalPulseResponse` |
 | `GET /api/projects/{id}/cards?status=...` | 同上 | 轻量拉取指定项目任务卡元数据列表（SQL 仅投影 `code`/`title`/`kind`/`status`/`dependsOn`/`ownedPaths`/`targetPath`/`updatedAt`，剔除 `description`；支持可选 `?status=READY` 等状态过滤供运行台直拉可领取卡，不解析任何 Lean AST 或主线文档） | `List<ProjectCardItem>` |
 | `GET /api/cards/{id}/detail?projectId=...` | 同上 | 按需在 `REPEATABLE READ` 只读事务内聚合单卡完整上下文（关系解析采用轻量 9 列 `listGraphNodesByProject` 投影，仅单卡读取完整 `CardRecord`）：全部活跃/历史会话（含 `endedAt`/`durationMs`、单次查询汇总的作业数、最近作业类型/状态与失败原因，未登录自动隐藏 `email`）、按原因拆分的放弃与会话统计（`INVALID_STATEMENT`/`TOO_HARD`/`OTHER`/`TIMED_OUT`/`ROLLED_BACK`/`COMPLETED`）、拆卡父卡与同次拆卡兄弟卡、前后置双向依赖、`ownedPaths` 及完成者/耗时归属 | `PanelCardDetailResponse` |
 | `GET /api/sessions/{id}` | 同上 | 按需只读拉取单个会话的完整生命周期详情与按创建时间倒序（最新在上）排列的作业流水线 `jobs`（每条含 `waitMs`/`prepareMs`/`buildMs`/`auditMs`/`durationMs`/`totalMs`、`workerNodeName`/`buildSeedUsed`/`targetPaths`/`failureReason`）；未登录请求自动隐藏 `email` | `PanelSessionDetailResponse` |
@@ -1770,7 +1770,7 @@ stateDiagram-v2
 ```text
 Voirilean/
 ├── backend/src/test/kotlin/dev/voirilyn/voirilean/
-│   ├── GlobalPulseAggregationTest.kt   # [Git 跟踪 + CI] 全局脉搏接口单元测试（覆盖空/空闲态、托管与外部 Agent 去重计数、基于 `agent_usage_hourly` 的近 1h 滚动折算与上限夹紧、活跃权重归一化、前沿卡截断排序与 `/api/pulse` 鉴权/camelCase 序列化）
+│   ├── GlobalPulseAggregationTest.kt   # [Git 跟踪 + CI] 全局脉搏接口单元测试（覆盖近 1h 滚动速率折算、上限夹紧与负值保护，以及 `/api/pulse` 鉴权与精简 `camelCase` JSON 序列化）
 │   └── UnitChecksTest.kt               # [Git 跟踪 + CI] 标准 JUnit/kotlin.test 后端核心单元测试（58 个 @Test 用例，经 `./gradlew test` 运行，含内置 Agent 加密/SSRF/临时 agt_ 令牌工作区/6 类帧/防 Docker 泄露参数与 JAR 内嵌资产验证、本地 Mock SMTP 真实发信与邮箱验证码 HMAC/Fat JAR Jakarta Mail 校验、系统设置脱敏与热重载校验，以及 UsageStatsService 时间分桶/环比/Top5 模型聚合校验，自动依赖 shadowJar 验证真实 voirilean.jar 自更新并可选探测本地 test/toolchain，零侵入生产 JAR）
 ├── agent-sidecar/test/
 │   └── sidecar.test.ts                 # [Git 跟踪 + CI] 内置 Agent Sidecar 单元测试（`bun test`，覆盖 Bearer 鉴权、SSRF 防护、6 大 LLM 协议映射、沙箱多模态回调与 AUTO_LOOP 同 runId 连续续跑/累计统计）

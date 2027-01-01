@@ -33,8 +33,8 @@ export function LandingOverlay({
 
   const metrics = useMemo(() => {
     const activeProjects = projects.filter(p => p.status === "ACTIVE").length;
-    const completedCards = pulse?.totalCompletedCards ?? projects.reduce((s, p) => s + p.completedCards, 0);
-    const totalCards = pulse?.totalCards ?? projects.reduce((s, p) => s + p.totalCards, 0);
+    const completedCards = projects.reduce((s, p) => s + p.completedCards, 0);
+    const totalCards = projects.reduce((s, p) => s + p.totalCards, 0);
     const onlineWorkers = pulse?.onlineWorkersCount ?? Math.max(0, ...projects.map(p => p.readyWorkers || 0));
     const activeAgents = pulse?.activeAgentsCount ?? projects.reduce((s, p) => s + (p.activeSessions || 0), 0);
     const tokensPerHour = pulse?.tokensPerHour ?? 0;
