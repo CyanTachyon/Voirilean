@@ -227,9 +227,9 @@
   .st-ledger-4 .st-metric-cell::before,
   .st-kpi-5 .st-metric-cell::before { display: none; }
   .st-ledger-4 .st-metric-cell:nth-child(even),
-  .st-kpi-5 .st-metric-cell:nth-child(even) { padding-right: 0; border-left: 1px solid var(--vl-m-line); }
+  .st-kpi-5 .st-metric-cell:nth-child(even) { padding-left: 14px; padding-right: 0; border-left: 1px solid var(--vl-m-line); }
   .st-ledger-4 .st-metric-cell:nth-child(odd),
-  .st-kpi-5 .st-metric-cell:nth-child(odd) { padding-left: 0; border-left: none; }
+  .st-kpi-5 .st-metric-cell:nth-child(odd) { padding-left: 0; padding-right: 14px; border-left: none; }
   .st-ledger-4 .st-metric-cell:nth-child(n + 3),
   .st-kpi-5 .st-metric-cell:nth-child(n + 3) { border-top: 1px solid var(--vl-m-line); }
   .st-ledger-4 .st-metric-cell:nth-child(even) .st-metric-pop,
