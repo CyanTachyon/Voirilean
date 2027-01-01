@@ -490,7 +490,7 @@ export default function App() {
   const showLiveBadge = domain === "cosmos" || domain === "mission" || domain === "grid" || hubConnection === "live";
   const effectiveLiveConn = inProjectView ? connection : hubConnection;
   const universeGraphs = useUniverseCardGraphs(
-    domain === "cosmos" && subview === "cards" && cardMode === "cosmos" && cosmosScope === "universe" && projectsLoaded,
+    isSpatialStage && projectsLoaded,
     projects,
     snapshot,
     authVersion,

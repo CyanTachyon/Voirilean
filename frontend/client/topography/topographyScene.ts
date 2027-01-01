@@ -27,8 +27,8 @@ const curve = (route: TopoStreamRoute) => {
   return new THREE.CubicBezierCurve(a, b, c, d);
 };
 
-function floatMap(width: number, height: number) {
-  const texture = new THREE.DataTexture(new Float32Array(width * height * 4), width, height, THREE.RGBAFormat, THREE.FloatType);
+function floatMap(width: number, height: number, data?: Float32Array) {
+  const texture = new THREE.DataTexture(data ?? new Float32Array(width * height * 4), width, height, THREE.RGBAFormat, THREE.FloatType);
   texture.internalFormat = "RGBA32F";
   texture.minFilter = texture.magFilter = THREE.NearestFilter;
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
@@ -37,8 +37,8 @@ function floatMap(width: number, height: number) {
   return texture;
 }
 
-function maturityMap(size: number) {
-  const texture = new THREE.DataTexture(new Uint8Array(size * size), size, size, THREE.RedFormat, THREE.UnsignedByteType);
+function maturityMap(size: number, data?: Uint8Array) {
+  const texture = new THREE.DataTexture(data ?? new Uint8Array(size * size), size, size, THREE.RedFormat, THREE.UnsignedByteType);
   texture.internalFormat = "R8";
   texture.minFilter = texture.magFilter = THREE.LinearFilter;
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
@@ -491,10 +491,10 @@ function growthWorker() {
 // Both meshes and CPU picking address the same texel centres, including the outer row.
 class HeightField {
   readonly texture: THREE.DataTexture;
-  readonly data: Float32Array;
+  data: Float32Array;
   readonly maturityTex: THREE.DataTexture;
-  readonly maturity: Uint8Array;
-  readonly full: Float32Array;
+  maturity: Uint8Array;
+  full: Float32Array;
   private cache?: BakeInput["cache"];
   prevTexture?: THREE.DataTexture;
   prevMaturityTex?: THREE.DataTexture;
@@ -502,12 +502,16 @@ class HeightField {
   cz = 0;
   step = 1;
 
-  constructor(readonly size: number, readonly growth = { value: 1 }) {
-    this.texture = floatMap(size, size);
+  constructor(
+    readonly size: number,
+    readonly growth = { value: 1 },
+    initial?: { data: Float32Array; maturity: Uint8Array; full: Float32Array },
+  ) {
+    this.texture = floatMap(size, size, initial?.data);
     this.data = this.texture.image.data as Float32Array;
-    this.maturityTex = maturityMap(size);
+    this.maturityTex = maturityMap(size, initial?.maturity);
     this.maturity = this.maturityTex.image.data as Uint8Array;
-    this.full = new Float32Array(size * size);
+    this.full = initial?.full ?? new Float32Array(size * size);
   }
 
   capture() {
@@ -585,48 +589,47 @@ class HeightField {
 }
 
 class FocusField extends HeightField {
-  readonly ids = floatMap(FOCUS_GRID, FOCUS_GRID);
-  readonly edges = floatMap(FOCUS_GRID, FOCUS_GRID);
+  readonly ids: THREE.DataTexture;
+  readonly edges: THREE.DataTexture;
   readonly hoverSdfTex = floatMap(HOVER_GRID, HOVER_GRID);
   // Warped XZ, skirt, then (nearest index, first distance, second distance) for all sites and Tier 1.
-  private samples = new Float32Array(HOVER_GRID * HOVER_GRID * 9);
-  private sx = new Float32Array(0);
-  private sz = new Float32Array(0);
-  private cost = new Float32Array(0);
+  private samples: Float32Array;
+  private sx: Float32Array;
+  private sz: Float32Array;
+  private cost: Float32Array;
   private lastCard = 0;
   private lastParent = 0;
-  focusCardGrid = new Uint16Array(FOCUS_GRID * FOCUS_GRID);
+  focusCardGrid: Uint16Array;
   private statuses: number[] = [];
   readonly cardIndex = new Map<string, number>();
   readonly box = new THREE.Box3();
+  boxSize = 1;
   appliedKey = "";
+  uploadStage: 0 | 1 | 2 = 0;
 
-  constructor(private terrain: Terrain) { super(FOCUS_GRID, terrain.growth); }
-
-  applyPayload(project: TopoProjectLayout, payload: FocusBakePayload, key: string) {
+  constructor(private terrain: Terrain, project: TopoProjectLayout, payload: FocusBakePayload, key: string) {
+    super(FOCUS_GRID, terrain.growth, { data: payload.data, maturity: payload.maturity, full: payload.full });
+    this.ids = floatMap(FOCUS_GRID, FOCUS_GRID, payload.ids);
+    this.edges = floatMap(FOCUS_GRID, FOCUS_GRID, payload.edges);
+    this.samples = payload.samples;
+    this.sx = payload.sx;
+    this.sz = payload.sz;
+    this.cost = payload.cost;
+    this.focusCardGrid = payload.focusCardGrid;
     this.cx = payload.cx;
     this.cz = payload.cz;
     this.step = payload.step;
+    this.boxSize = payload.size;
     this.appliedKey = key;
-    this.data.set(payload.data);
-    this.maturity.set(payload.maturity);
-    this.full.set(payload.full);
-    this.texture.needsUpdate = this.maturityTex.needsUpdate = true;
-    (this.ids.image.data as Float32Array).set(payload.ids);
-    (this.edges.image.data as Float32Array).set(payload.edges);
-    this.ids.needsUpdate = this.edges.needsUpdate = true;
-    this.focusCardGrid.set(payload.focusCardGrid);
-    this.samples.set(payload.samples);
-    this.sx = new Float32Array(payload.sx);
-    this.sz = new Float32Array(payload.sz);
-    this.cost = new Float32Array(payload.cost);
     this.cardIndex.clear();
     project.cards.forEach((c, i) => this.cardIndex.set(c.id, i + 1));
     this.statuses = project.cards.map(c => c.statusCode);
-    this.lastCard = this.lastParent = 0;
     this.box.min.set(payload.cx - payload.size / 2, -0.01, payload.cz - payload.size / 2);
     this.box.max.set(payload.cx + payload.size / 2, payload.top + 0.01, payload.cz + payload.size / 2);
-    // Re-sync status codes in case cards transitioned while the structural payload was cached.
+    this.syncIdsStatus();
+  }
+
+  private syncIdsStatus() {
     const ids = this.ids.image.data as Float32Array;
     let statusDirty = false;
     for (let i = 0; i < this.focusCardGrid.length; i++) {
@@ -641,15 +644,34 @@ class FocusField extends HeightField {
     if (statusDirty) this.ids.needsUpdate = true;
   }
 
+  containsXZ(x: number, z: number): boolean {
+    const half = this.boxSize * 0.5;
+    return Math.abs(x - this.cx) <= half && Math.abs(z - this.cz) <= half;
+  }
+
+  // Spread 5x RGBA32F/R8 uploads across 2 frames so first entry into a large project stays hitch-free.
+  uploadStep(renderer: THREE.WebGLRenderer): boolean {
+    if (this.uploadStage === 0) {
+      this.texture.needsUpdate = this.maturityTex.needsUpdate = true;
+      renderer.initTexture(this.texture);
+      renderer.initTexture(this.maturityTex);
+      this.uploadStage = 1;
+      return false;
+    }
+    if (this.uploadStage === 1) {
+      this.ids.needsUpdate = this.edges.needsUpdate = true;
+      renderer.initTexture(this.ids);
+      renderer.initTexture(this.edges);
+      this.uploadStage = 2;
+      return true;
+    }
+    return true;
+  }
+
   syncStatus({ cards }: TopoProjectLayout) {
     if (!cards.some((c, i) => this.statuses[i] !== c.statusCode)) return;
     this.statuses = cards.map(c => c.statusCode);
-    const ids = this.ids.image.data as Float32Array;
-    for (let i = 0; i < this.focusCardGrid.length; i++) {
-      const index = this.focusCardGrid[i];
-      if (index) ids[i * 4 + 3] = this.statuses[index - 1];
-    }
-    this.ids.needsUpdate = true;
+    this.syncIdsStatus();
   }
 
   bakeHover({ cards }: TopoProjectLayout, index: number, parent: number) {
@@ -786,16 +808,17 @@ class Terrain extends HeightField {
     }
   }
 
-  applyFocusPayload(project: TopoProjectLayout, payload: FocusBakePayload, key: string) {
-    const f = this.focus ??= new FocusField(this);
+  bindFocus(f: FocusField) {
+    this.focus = f;
     const u = this.uniforms;
-    f.applyPayload(project, payload, key);
-    u.uFocusBox.value.set(f.cx, f.cz, payload.size);
+    u.uFocusBox.value.set(f.cx, f.cz, f.boxSize);
     u.uFocusHeightTex.value = f.texture;
     u.uFocusMaturityTex.value = f.maturityTex;
     u.uFocusCellIdTex.value = f.ids;
     u.uFocusCellEdgeTex.value = f.edges;
     u.uHoverSdfTex.value = f.hoverSdfTex;
+    u.uPrevFocusHeightTex.value = f.prevTexture ?? f.texture;
+    u.uPrevFocusMaturityTex.value = f.prevMaturityTex ?? f.maturityTex;
   }
 
   // Mirror the displaced stone vertices for markers and ray intersections.
@@ -814,7 +837,10 @@ class Terrain extends HeightField {
 
   baseHeight(p: XZ, mix = this.uniforms.uFocusMix.value, full = false) {
     const growth = full ? 1 : this.growth.value;
-    const local = this.focus && mix > 0 ? this.focus.sample(p.x, p.z, this.uniforms.uReliefMix.value, growth, full) : 0;
+    if (!this.focus || mix <= 0 || !this.focus.containsXZ(p.x, p.z)) {
+      return this.sample(p.x, p.z, 0, growth, full);
+    }
+    const local = this.focus.sample(p.x, p.z, this.uniforms.uReliefMix.value, growth, full);
     return mix === 1 ? local : lerp(this.sample(p.x, p.z, 0, growth, full), local, mix);
   }
 
@@ -876,7 +902,7 @@ const field = sampling + /* glsl */ `
   uniform sampler2D uTerrainTex, uFocusHeightTex, uPrevTerrainTex, uPrevFocusHeightTex;
   uniform float uTime, uStep, uFocusMix, uReliefMix, uSpringFade, uSlot, uZoomFactor, uPixelWorld;
   uniform vec2 uViewport;
-  float visibility(float slot) { return abs(slot-uSlot)<0.5 ? 1.0 : 1.0-uFocusMix; }
+  float visibility(float slot) { return 1.0; }
   vec4 growingField(sampler2D tex,sampler2D prev,vec2 grid) {
     vec4 h=bilinear(tex,grid);
     if(uGrowthMix<.999) h=mix(bilinear(prev,grid),h,uGrowthMix);
@@ -984,6 +1010,11 @@ function stone(terrain: Terrain, focus = false) {
   return new THREE.ShaderMaterial({
     uniforms: terrain.uniforms, defines: { MAX_LABELS, FOCUS: focus ? 1 : 0 },
     transparent: focus,
+    depthTest: true,
+    depthWrite: true,
+    polygonOffset: focus,
+    polygonOffsetFactor: focus ? -2 : 0,
+    polygonOffsetUnits: focus ? -2 : 0,
     vertexShader: field + microKnolls + `
       varying vec2 vXZ;
       varying vec3 vN;
@@ -999,6 +1030,7 @@ function stone(terrain: Terrain, focus = false) {
           vec4 macro=vec4(l.x,r.x,t.x,b.x);
           vec4 sides=macro+uReliefMix*vec4(l.y,r.y,t.y,b.y);
           vHeight+=moundAt(vXZ,1.,d.x,sides);
+          vec4 eye=modelViewMatrix*vec4(position.x,vHeight+0.0025*uFocusMix,position.z,1.);
         #else
           vXZ=position.xz*(511.*uStep);
           vec4 h=overview(vXZ);
@@ -1007,13 +1039,13 @@ function stone(terrain: Terrain, focus = false) {
           vec4 macro=vec4(overview(vXZ-d).r,overview(vXZ+d).r,overview(vXZ-d.yx).r,overview(vXZ+d.yx).r);
           vec4 sides=macro;
           vHeight+=moundAt(vXZ,.40,d.x,sides);
+          vec4 eye=modelViewMatrix*vec4(position.x,vHeight,position.z,1.);
         #endif
         vN=normalize(vec3(sides.x-sides.y,2.*d.x,sides.z-sides.w));
         float crest=(4.*h.r-dot(macro,vec4(1.)))/(d.x*d.x);
         vRidge=smoothstep(1.5,6.,crest);
         vShade=h.b;
         vContourRelax=h.a;
-        vec4 eye=modelViewMatrix*vec4(position.x,vHeight,position.z,1.);
         vDepth=-eye.z;
         gl_Position=projectionMatrix*eye;
       }
@@ -1125,14 +1157,17 @@ function stone(terrain: Terrain, focus = false) {
         #if FOCUS
           color=mix(color,ink,focusRim);
           vec2 edge=abs(vXZ-uFocusBox.xy)/uFocusBox.z;
-          float rim=smoothstep(.39,.50,max(edge.x,edge.y));
-          float alpha=uFocusMix;
+          float boxMask=1.-smoothstep(.39,.50,max(edge.x,edge.y));
+          float footMask=smoothstep(.004,.055,vHeight);
+          float alpha=uFocusMix*boxMask*footMask;
+          if(alpha<0.004) discard;
+          reverseRipples(color);
+          gl_FragColor=vec4(mix(color,mist,fog),alpha);
         #else
-          float rim=max(smoothstep(.39,.5,max(abs(vXZ.x),abs(vXZ.y))/(511.*uStep)),smoothstep(.65,1.,uFocusMix));
-          float alpha=1.;
+          float rim=smoothstep(.39,.5,max(abs(vXZ.x),abs(vXZ.y))/(511.*uStep));
+          reverseRipples(color);
+          gl_FragColor=vec4(mix(color,mist,mix(fog,1.,rim)),1.);
         #endif
-        reverseRipples(color);
-        gl_FragColor=vec4(mix(color,mist,mix(fog,1.,rim)),alpha);
       }
     `,
   });
@@ -1205,8 +1240,8 @@ const screenRibbon = /* glsl */ `
   uniform float uDpr;
   centroid varying vec2 vStrip;
   varying float vCoverage;
-  void stroke(float width) {
-    vec4 center=projectionMatrix*modelViewMatrix*vec4(position,1.);
+  void strokeAt(vec3 pos, float width) {
+    vec4 center=projectionMatrix*modelViewMatrix*vec4(pos,1.);
     vec2 along=(projectionMatrix*modelViewMatrix*vec4(aTangent,0.)).xy*uViewport;
     vec2 normal2D=vec2(-along.y,along.x)/max(length(along),1.e-6);
     // Gaussian half maximum is at |across| = 0.416. Preserve coverage below a device pixel.
@@ -1216,6 +1251,7 @@ const screenRibbon = /* glsl */ `
     center.xy+=normal2D*extent*uv.y*2.*center.w/uViewport;
     gl_Position=center;
   }
+  void stroke(float width) { strokeAt(position, width); }
 `;
 const ribbonEdge = /* glsl */ `
   centroid varying vec2 vStrip;
@@ -1324,15 +1360,16 @@ function buildDependencyBrooks(projects: TopoProjectLayout[], terrain: Terrain, 
     for (const stream of streams) stream.mesh.visible = stream.slot === slot;
     if (slot === undefined) return;
     // The shaders animate the wave and the slope without uploading ribbon attributes.
+    const mixOn = uFocusMix.value > 0.02 ? 1 : 0;
     const surface = [slot, terrain.texture.version, terrain.focus?.texture.version,
-      uFocusMix.value, uGrowthMix.value, uTime.value === 0].join("/");
-    if (surface === lastSurface && Math.abs(uReliefMix.value - lastRelief) <= 0.005) return;
+      mixOn, Math.round(uGrowthMix.value * 20), uTime.value === 0].join("/");
+    if (surface === lastSurface && Math.abs(uReliefMix.value - lastRelief) <= 0.01) return;
     lastSurface = surface;
     lastRelief = uReliefMix.value;
     uSampleTime.value = uTime.value;
     for (const stream of streams) {
       if (!stream.mesh.visible) continue;
-      for (const q of stream.points) q.y = terrain.height(q) + 0.011;
+      for (const q of stream.points) q.y = terrain.height(q, mixOn) + 0.011;
       stream.ribbon.update();
     }
   };
@@ -1407,25 +1444,31 @@ function mistWafer(points: THREE.Vector3[], opacity: { value: number }, alpha: n
 
 // Evaluate clearance once per centreline so both edges share exactly the same lift.
 function silkFilament(terrain: Terrain, group: THREE.Group, peak: THREE.Group, canopy: THREE.Group,
-  anchor: THREE.Vector3, opacity: { value: number }, phase: number, density: number, finished: boolean, wisp: boolean) {
+  anchor: THREE.Vector3, opacity: { value: number }, canopyBreath: { value: number },
+  phase: number, density: number, finished: boolean, wisp: boolean) {
   const { uViewport, uDpr, uTime, uHasHoverSdf, uFocusMix } = terrain.uniforms;
   const segments = 128;
   const points = Array.from({ length: segments + 1 }, () => new V3());
   const ribbon = ribbonGeometry(points, false, true);
+  const uLateral = { value: new V3() };
   const thread = new THREE.Mesh(ribbon.geometry, new THREE.ShaderMaterial({
     ...porcelainMatte,
     uniforms: { uViewport, uDpr, uTime, uHasHoverSdf, uFocusMix, uOpacity: opacity,
+      uLateral, uEndLift: canopyBreath,
       uDensity: { value: density }, uPhase: { value: phase }, uWisp: { value: wisp }, uFinished: { value: finished } },
     vertexShader: screenRibbon + `
-      uniform float uTime,uPhase,uFocusMix;
+      uniform float uTime,uPhase,uFocusMix,uEndLift;
+      uniform vec3 uLateral;
       uniform bool uWisp;
       varying float vMote;
       void main() {
         float wave=.5+.5*cos(6.283185*(uv.x-uTime/7.5+uPhase));
         vMote=uTime>0. ? pow(wave,18.) : 0.;
+        float sway=uTime>0. ? .012*sin(uTime*.45+uPhase*6.283185+3.14159265*uv.x)*pow(sin(3.14159265*uv.x),2.) : 0.;
+        vec3 pos=position+uLateral*sway+vec3(0.,uEndLift*uv.x*uv.x,0.);
         float taper=pow(max(0.,sin(3.14159265*uv.x)),.65);
         float width=uWisp ? mix(.42,.56,uFocusMix) : mix(.64,.96,uFocusMix);
-        stroke(width*taper*(1.+.18*vMote));
+        strokeAt(pos, width*taper*(1.+.18*vMote));
       }
     `,
     fragmentShader: ribbonEdge + `
@@ -1447,12 +1490,18 @@ function silkFilament(terrain: Terrain, group: THREE.Group, peak: THREE.Group, c
   group.add(thread);
 
   const path = new THREE.CubicBezierCurve3();
-  const { v0, v1, v2, v3 } = path, lateral = new V3();
-  return (peel: THREE.Vector3, side: number) => {
+  const { v0, v1, v2, v3 } = path, lateral = uLateral.value;
+  let lastScaleY = -1;
+  return (peel: THREE.Vector3, side: number, rebuild: boolean) => {
     thread.visible = canopy.visible;
     if (!thread.visible) return;
+    const scaleY = canopy.scale.y;
+    if (!rebuild && Math.abs(scaleY - lastScaleY) <= 0.0005) return;
+    lastScaleY = scaleY;
     v0.copy(peel).add(peak.position);
+    // Subtract the canopy's live breath so GPU uEndLift animates breathing with zero CPU uploads.
     v3.copy(anchor).multiply(canopy.scale).add(canopy.position);
+    v3.y -= canopyBreath.value;
     lateral.set(v0.z - v3.z, 0, v3.x - v0.x);
     const dist = lateral.length(), archLift = 0.10 + 0.06 * dist;
     lateral.normalize();
@@ -1462,11 +1511,9 @@ function silkFilament(terrain: Terrain, group: THREE.Group, peak: THREE.Group, c
     const drift = dist * (0.14 + 0.12 * phase);
     v2.lerpVectors(v0, v3, 0.68).addScaledVector(lateral, -side * (0.44 * drift + (wisp ? 0.05 : 0)));
     v2.y = v3.y + Math.min(0.07, archLift * 0.20);
-    const angle = uTime.value * 0.45 + phase * 2 * Math.PI;
     let lift = 0;
     for (let i = 0; i <= segments; i++) {
       const t = i / segments, q = path.getPoint(t, points[i]);
-      if (uTime.value) q.addScaledVector(lateral, 0.012 * Math.sin(angle + Math.PI * t) * Math.sin(Math.PI * t) ** 2);
       // Leave the crest smoothly over the first 1/16, then clear every intervening ridge.
       if (t >= 1 / 16 && t < 1) lift = Math.max(lift, (terrain.height(q) + 0.11 - q.y) / (3 * t * (1 - t)));
     }
@@ -1483,7 +1530,7 @@ function buildMonumentSystem(projects: TopoProjectLayout[], terrain: Terrain, gr
   const uAnchor = 0.78;
   for (const project of projects) {
     const { summit, slot, terminalHoverHeight } = project;
-    const canopy = new THREE.Group(), opacity = { value: 1 };
+    const canopy = new THREE.Group(), opacity = { value: 1 }, canopyBreath = { value: 0 };
     const tiers = canopyTiers(project), finished = tiers === 9, faint = tiers === 4;
     const yTip = terminalHoverHeight * 0.56, yBrim = terminalHoverHeight * CANOPY_BRIM;
     // Put a real rim at the common arrival height at every maturity.
@@ -1505,7 +1552,7 @@ function buildMonumentSystem(projects: TopoProjectLayout[], terrain: Terrain, gr
     const plumb = hairline(terrain, opacity, axis, 0x7c8fa1, 0.64, 0.24, 2, true);
     group.add(canopy, plumb);
     targets.push({ project, site: summit, node: project.terminalNode, monument: {
-      body: canopy, opacity, canopy: { plumb, yTip }, anchorY: terminalHoverHeight * CANOPY_MID, topY: yBrim, radius: 0.24,
+      body: canopy, opacity, canopy: { plumb, yTip, breath: canopyBreath }, anchorY: terminalHoverHeight * CANOPY_MID, topY: yBrim, radius: 0.24,
     } });
 
     const count = project.milestones.filter(m => m.completed).length;
@@ -1560,7 +1607,7 @@ function buildMonumentSystem(projects: TopoProjectLayout[], terrain: Terrain, gr
       const azimuth = Math.atan2(m.z - summit.z, m.x - summit.x);
       const anchor = circlePoint(canopyRadius(uAnchor), lerp(yTip, yBrim, uAnchor), azimuth);
       const pulse = (index * 0.61803398875 + slot * 0.37) % 1;
-      const strand = (wisp: boolean) => silkFilament(terrain, group, peak, canopy, anchor, opacity, pulse, density, finished, wisp);
+      const strand = (wisp: boolean) => silkFilament(terrain, group, peak, canopy, anchor, opacity, canopyBreath, pulse, density, finished, wisp);
       const primary = strand(false), companion = strand(true);
       const sign = index % 2 ? -1 : 1;
       const tangents = [sign, -sign].map(side => [0.40, 0.52].map(delta =>
@@ -1569,9 +1616,11 @@ function buildMonumentSystem(projects: TopoProjectLayout[], terrain: Terrain, gr
       let peel = tangents[0];
       monument.updatePeak = key => {
         core.material.opacity = monument.opacity.value;
+        let rebuild = false;
         // In overview the rings disappear, but both strands still need the cleared outer height.
         if ((peak.visible || canopy.visible) && surface !== key) {
           surface = key;
+          rebuild = true;
           const ringY = outer();
           monument.anchorY = middle();
           monument.topY = Math.max(ringY, monument.anchorY, inner(), contact());
@@ -1581,8 +1630,8 @@ function buildMonumentSystem(projects: TopoProjectLayout[], terrain: Terrain, gr
           peel[0].y = peel[1].y = ringY;
         }
         const side = peel === tangents[0] ? sign : -sign;
-        primary(peel[0], side);
-        companion(peel[1], side);
+        primary(peel[0], side, rebuild);
+        companion(peel[1], side, rebuild);
       };
     }
   }
@@ -1638,7 +1687,7 @@ interface Monument {
   anchorY: number;
   topY: number;
   radius: number;
-  canopy?: { plumb: THREE.Mesh; yTip: number };
+  canopy?: { plumb: THREE.Mesh; yTip: number; breath: { value: number } };
   updatePeak?: (surface: string) => void;
 }
 interface Target {
@@ -1776,7 +1825,12 @@ export class TopographySceneController {
   private focusBakeSeq = 0;
   private focusBakeInFlightKey = "";
   private focusReadyProjectId: string | null = null;
-  private focusCache = new Map<string, FocusBakePayload>();
+  private focusPool = new Map<string, FocusField>();
+  private uploadingFocus: {
+    field: FocusField;
+    project: TopoProjectLayout;
+    keys: { structKey: string; reliefKey: string; cacheKey: string };
+  } | null = null;
   private zoomLatch: TopoZoomLatch | null = null;
   private zoomLatchedAt = 0;
   private readonly pinchTracker = new MultiTouchTracker();
@@ -1806,11 +1860,11 @@ export class TopographySceneController {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.scene.background = new THREE.Color(0xf6f7f9);
     this.scene.fog = new THREE.FogExp2(0xf6f7f9, 0.022);
-    // Keep independent depth buffers while the two resolutions crossfade.
+    // Keep real 3D depth testing so neighboring mountains occlude accurately without clearDepth().
     this.ground.frustumCulled = false;
+    this.ground.renderOrder = -2;
     this.focusGround.frustumCulled = false;
     this.focusGround.renderOrder = -1;
-    this.focusGround.onBeforeRender = renderer => { if (this.ground.visible) renderer.clearDepth(); };
     this.scene.add(this.ground, this.focusGround, this.overlay, this.arcs);
     Object.assign(this.controls, {
       minPolarAngle: degToRad(44), maxPolarAngle: degToRad(72), enableDamping: true,
@@ -1870,14 +1924,57 @@ export class TopographySceneController {
     return { structKey, reliefKey, cacheKey: `${structKey}|${reliefKey}` };
   }
 
-  private putFocusCache(cacheKey: string, payload: FocusBakePayload) {
-    this.focusCache.delete(cacheKey);
-    this.focusCache.set(cacheKey, payload);
+  private syncPulses() {
+    if (!this.layout) return;
+    const u = this.terrain.uniforms;
+    const weights = u.uPulseWeights.value;
+    weights.fill(0);
+    const buildQueue = (project: TopoProjectLayout) => [
+      ...statusPins(project).filter(p => p.type === "active"),
+      ...activeMilestones(project),
+    ].sort((a, b) => Number(b.node.status === "active") - Number(a.node.status === "active")
+      || b.node.priority - a.node.priority || a.node.id.localeCompare(b.node.id));
+    let i = 0;
+    if (this.focused) {
+      const fQueue = buildQueue(this.focused);
+      const reserve = Math.min(5, fQueue.length);
+      for (let k = 0; k < reserve && i < weights.length; k++, i++) {
+        u.uPulseCenters.value[i].set(fQueue[k].x, fQueue[k].z);
+        weights[i] = fQueue[k].node.status === "active" ? 1 : 0.6;
+      }
+    }
+    const others = this.layout.projects.filter(p => p !== this.focused).map(buildQueue);
+    for (let round = 0; i < weights.length; round++) {
+      let added = false;
+      for (const queue of others) {
+        const p = queue[round];
+        if (!p) continue;
+        u.uPulseCenters.value[i].set(p.x, p.z);
+        weights[i] = p.node.status === "active" ? 1 : 0.6;
+        added = true;
+        if (++i === weights.length) break;
+      }
+      if (!added) break;
+    }
+  }
+
+  private putFocusPool(cacheKey: string, field: FocusField) {
+    this.focusPool.delete(cacheKey);
+    this.focusPool.set(cacheKey, field);
     const limit = this.focusCacheLimit();
-    while (this.focusCache.size > limit) {
-      const oldest = this.focusCache.keys().next().value;
-      if (!oldest) break;
-      this.focusCache.delete(oldest);
+    while (this.focusPool.size > limit) {
+      let evictedKey: string | undefined;
+      for (const [k, f] of this.focusPool) {
+        // Protect the just-inserted entry, currently bound GPU field, and in-flight uploader.
+        if (k !== cacheKey && f !== this.terrain.focus && f !== this.uploadingFocus?.field) {
+          evictedKey = k;
+          break;
+        }
+      }
+      if (!evictedKey) break;
+      const evicted = this.focusPool.get(evictedKey);
+      this.focusPool.delete(evictedKey);
+      evicted?.dispose();
     }
   }
 
@@ -1903,15 +2000,17 @@ export class TopographySceneController {
     this.cachedProjectPoses.clear();
   }
 
-  private applyCachedFocus(project: TopoProjectLayout, payload: FocusBakePayload, keys: { structKey: string; reliefKey: string; cacheKey: string }) {
-    this.terrain.applyFocusPayload(project, payload, keys.cacheKey);
-    this.focusGround.position.set(payload.cx, 0, payload.cz);
-    this.focusGround.scale.set(payload.size, 1, payload.size);
+  private bindReadyFocus(project: TopoProjectLayout, field: FocusField, keys: { structKey: string; reliefKey: string; cacheKey: string }) {
+    this.terrain.bindFocus(field);
+    field.syncStatus(project);
+    this.focusGround.position.set(field.cx, 0, field.cz);
+    this.focusGround.scale.set(field.boxSize, 1, field.boxSize);
     this.focusStructureKey = keys.structKey;
     this.focusKey = keys.reliefKey;
     this.focusReadyProjectId = project.project.id;
     this.terrain.uniforms.uSlot.value = project.slot;
     this.invalidatePoseCache();
+    this.syncPulses();
     this.pillsDirty = true;
     this.arcCode = undefined;
     this.invalidate();
@@ -1919,7 +2018,6 @@ export class TopographySceneController {
 
   private finishFocusBake(seq: number, key: string, targetProjectId: string, payload: FocusBakePayload) {
     if (this.focusBakeInFlightKey === key) this.focusBakeInFlightKey = "";
-    this.putFocusCache(key, payload);
     if (seq !== this.focusBakeSeq) return;
     const active = this.focused;
     const latched = this.zoomLatch?.kind === "project" && this.zoomLatch.projectId === targetProjectId;
@@ -1934,11 +2032,51 @@ export class TopographySceneController {
       this.ensureFocusBaked(applyProject, false);
       return;
     }
-    if (this.focusReadyProjectId && this.focusReadyProjectId !== targetProjectId && this.terrain.uniforms.uFocusMix.value > 0.15) {
+    const existing = this.focusPool.get(key);
+    if (existing) {
+      this.putFocusPool(key, existing);
+      if (existing.uploadStage === 2 && this.canSwapFocusNow(targetProjectId)) {
+        this.bindReadyFocus(applyProject, existing, curKeys);
+      }
+      return;
+    }
+    // Zero-copy attach Worker buffers; upload textures across 2 frames in draw().
+    if (this.uploadingFocus && this.uploadingFocus.field !== this.terrain.focus && !this.hasPoolField(this.uploadingFocus.field)) {
+      this.uploadingFocus.field.dispose();
+    }
+    const field = new FocusField(this.terrain, applyProject, payload, key);
+    this.uploadingFocus = { field, project: applyProject, keys: curKeys };
+    this.invalidate();
+  }
+
+  private hasPoolField(field: FocusField): boolean {
+    for (const f of this.focusPool.values()) if (f === field) return true;
+    return false;
+  }
+
+  private canSwapFocusNow(targetProjectId: string): boolean {
+    return !this.focusReadyProjectId || this.focusReadyProjectId === targetProjectId || this.terrain.uniforms.uFocusMix.value <= 0.15;
+  }
+
+  private advanceFocusUpload() {
+    const job = this.uploadingFocus;
+    if (!job) return;
+    const done = job.field.uploadStep(this.renderer);
+    if (!done) {
       this.invalidate();
       return;
     }
-    this.applyCachedFocus(applyProject, payload, curKeys);
+    this.uploadingFocus = null;
+    this.putFocusPool(job.keys.cacheKey, job.field);
+    const active = this.focused;
+    if (active && active.project.id === job.project.project.id && this.canSwapFocusNow(job.project.project.id)) {
+      const curKeys = this.computeFocusKeys(active);
+      if (curKeys.cacheKey === job.keys.cacheKey) {
+        this.bindReadyFocus(active, job.field, curKeys);
+      } else {
+        this.ensureFocusBaked(active, false);
+      }
+    }
   }
 
   private focusBakeMeta = new Map<number, string>();
@@ -1946,28 +2084,29 @@ export class TopographySceneController {
   private ensureFocusBaked(project: TopoProjectLayout, sync: boolean) {
     const keys = this.computeFocusKeys(project);
     const u = this.terrain.uniforms;
-    // Already applied to GPU for this exact project & relief.
-    if (this.terrain.focus && this.terrain.focus.appliedKey === keys.cacheKey) {
+    // Already bound to GPU for this exact project & relief.
+    if (this.terrain.focus && this.terrain.focus.appliedKey === keys.cacheKey && this.terrain.focus.uploadStage === 2) {
       this.focusReadyProjectId = project.project.id;
       u.uSlot.value = project.slot;
       return;
     }
-    const deferForCrossFade =
-      !sync &&
-      this.focusReadyProjectId !== null &&
-      this.focusReadyProjectId !== project.project.id &&
-      u.uFocusMix.value > 0.15;
+    if (this.uploadingFocus?.keys.cacheKey === keys.cacheKey) return;
 
-    const cached = this.focusCache.get(keys.cacheKey);
-    if (cached) {
-      this.putFocusCache(keys.cacheKey, cached);
-      if (!deferForCrossFade) this.applyCachedFocus(project, cached, keys);
+    const pooled = this.focusPool.get(keys.cacheKey);
+    if (pooled && pooled.uploadStage === 2) {
+      this.putFocusPool(keys.cacheKey, pooled);
+      if (sync || this.canSwapFocusNow(project.project.id)) {
+        this.bindReadyFocus(project, pooled, keys);
+      }
       return;
     }
     if (sync) {
       const payload = bakeFocusPayload(buildFocusInput(project), bakeMacro);
-      this.putFocusCache(keys.cacheKey, payload);
-      this.applyCachedFocus(project, payload, keys);
+      const field = new FocusField(this.terrain, project, payload, keys.cacheKey);
+      field.uploadStep(this.renderer);
+      field.uploadStep(this.renderer);
+      this.putFocusPool(keys.cacheKey, field);
+      this.bindReadyFocus(project, field, keys);
       return;
     }
     if (this.focusBakeInFlightKey === keys.cacheKey) return;
@@ -2022,9 +2161,10 @@ export class TopographySceneController {
     if (!target || this.focusReadyProjectId === target.project.id) return;
     if (this.terrain.uniforms.uFocusMix.value > 0.15) return;
     const keys = this.computeFocusKeys(target);
-    const cached = this.focusCache.get(keys.cacheKey);
-    if (cached) {
-      this.applyCachedFocus(target, cached, keys);
+    const pooled = this.focusPool.get(keys.cacheKey);
+    if (pooled && pooled.uploadStage === 2) {
+      this.putFocusPool(keys.cacheKey, pooled);
+      this.bindReadyFocus(target, pooled, keys);
     }
   }
 
@@ -2573,25 +2713,12 @@ export class TopographySceneController {
           if (idx) this.hovered = { project: focused, site: focused.cards[idx - 1], node: focused.cards[idx - 1].node };
         }
       }
-      const queues = (focused ? [focused] : layout.projects).map(project => [
-        ...statusPins(project).filter(p => p.type === "active"), ...activeMilestones(project),
-      ].sort((a, b) => Number(b.node.status === "active") - Number(a.node.status === "active")
-        || b.node.priority - a.node.priority || a.node.id.localeCompare(b.node.id)));
-      const weights = u.uPulseWeights.value;
-      weights.fill(0);
-      // Give each project a turn before spending another pulse on the same mountain.
-      for (let round = 0, i = 0; round < weights.length && i < weights.length; round++) {
-        for (const queue of queues) {
-          const p = queue[round];
-          if (!p) continue;
-          u.uPulseCenters.value[i].set(p.x, p.z);
-          weights[i] = p.node.status === "active" ? 1 : 0.6;
-          if (++i === weights.length) break;
-        }
-      }
+      this.syncPulses();
       this.pillsDirty = true;
       this.arcCode = undefined;
       disposeTree(this.arcs);
+    } else if (focusChanged) {
+      this.syncPulses();
     }
     if (scopeChanged || cmd || focusChanged || structureChanged) this.clearHover();
     if (first) {
@@ -2599,7 +2726,7 @@ export class TopographySceneController {
         if (focused && this.isFocusReady(focused.project.id)) {
           this.baseFocusSpan = this.computeProjectPose(focused).baseFocusSpan;
           u.uFocusMix.value = computeMistFocusMix(this.reportedScope, this.span, this.currentThresholds(focused), true);
-          u.uSpringFade.value = 1 - u.uFocusMix.value;
+          u.uSpringFade.value = 1;
         }
         if (cmd || resolvedPendingCard) {
           this.frameView({ crossProject: false, landingTransition: false, isCardCmd: Boolean(cmd?.kind === "card" || resolvedPendingCard) });
@@ -2637,7 +2764,7 @@ export class TopographySceneController {
       this.applyPose(pose.azimuth, pose.elevation, pose.span, pose.aim);
       const u = this.terrain.uniforms;
       u.uFocusMix.value = this.isFocusReady(this.focused.project.id) ? 1 : 0;
-      u.uSpringFade.value = 1 - u.uFocusMix.value;
+      u.uSpringFade.value = 1;
     } else {
       const pose = this.computeOverviewPose();
       this.applyPose(pose.azimuth, pose.elevation, pose.span, pose.aim);
@@ -2997,13 +3124,13 @@ export class TopographySceneController {
   private drawMarks() {
     const u = this.terrain.uniforms, mix = u.uFocusMix.value;
     this.updateBrooks?.(this.focused);
-    const weight = (p: TopoProjectLayout) => p.slot === u.uSlot.value ? 1 : 1 - mix;
     const fade = 1 - smoothstep(u.uZoomScale.value, 2.15, 3.35);
-    const surface = [this.terrain.texture.version, this.terrain.focus?.texture.version, mix,
-      u.uGrowthMix.value, u.uReliefMix.value].join("/");
+    const macroSurface = `${this.terrain.texture.version}/${Math.round(u.uGrowthMix.value * 20)}`;
+    const focusSurface = `${macroSurface}/${this.terrain.focus?.texture.version ?? 0}/${Math.round(mix * 6)}/${Math.round(u.uReliefMix.value * 8)}`;
     for (const t of this.targets) {
+      const isFocusedProject = t.project.slot === u.uSlot.value;
       if (t.zenith) {
-        const scale = weight(t.project) * fade;
+        const scale = fade;
         t.zenith.visible = scale > 0.001;
         t.zenith.scale.setScalar(0.024 * scale);
         t.zenith.position.set(t.site.x, this.terrain.height(t.site) + 0.014, t.site.z);
@@ -3012,38 +3139,39 @@ export class TopographySceneController {
         const { body, canopy, opacity, updatePeak } = t.monument;
         const ground = this.terrain.height(t.site);
         body.position.set(t.site.x, ground, t.site.z);
-        opacity.value = canopy ? weight(t.project) * lerp(0.74, 1, mix) * fade : t.project.slot === u.uSlot.value ? mix : 0;
+        opacity.value = canopy
+          ? (isFocusedProject ? lerp(0.74, 1, mix) : 0.74) * fade
+          : isFocusedProject ? mix : 0;
         body.visible = opacity.value > 0.001;
         if (canopy) {
           const breath = u.uTime.value ? 0.008 * Math.sin(u.uTime.value * 0.8 + t.project.slot * 1.1) : 0;
+          canopy.breath.value = breath;
           body.position.y += breath;
-          body.scale.setScalar(lerp(0.72, 1, mix));
+          body.scale.setScalar(isFocusedProject ? lerp(0.72, 1, mix) : 0.72);
           const { plumb, yTip } = canopy;
           plumb.visible = body.visible;
           plumb.position.set(t.site.x, ground + 0.036, t.site.z);
           plumb.scale.y = yTip * body.scale.y + breath - 0.036;
         }
-        updatePeak?.(surface);
+        updatePeak?.(isFocusedProject ? focusSurface : macroSurface);
       }
       const { site, pin } = t;
       if (pin?.type !== "blocked") continue;
       const { bead, halo } = pin;
-      const scale = weight(t.project);
       const ground = this.terrain.height(site);
       const radius = 0.015;
       const dim = this.labeled.has(t.node!.id) ? 0 : smoothstep(u.uZoomScale.value, 1.85, 4);
       bead.material.opacity = lerp(1, 0.68, dim);
-      bead.scale.setScalar(radius * scale);
+      bead.scale.setScalar(radius);
       bead.position.set(site.x, ground + radius, site.z);
-      halo.visible = scale > 0.001;
-      if (!halo.visible) continue;
+      halo.visible = true;
       let maxGround = -Infinity;
       for (const p of blockedLoop) {
         this.point.set(site.x + p.x, 0, site.z + p.z);
         maxGround = Math.max(maxGround, this.terrain.height(this.point));
       }
       halo.position.set(site.x, Math.max(ground + radius, maxGround + 0.010), site.z);
-      pin.opacity.value = scale;
+      pin.opacity.value = 1;
     }
     const projects = this.layout.projects;
     for (const label of u.uLabels.value) label.set(-500, -500);
@@ -3127,16 +3255,17 @@ export class TopographySceneController {
     } else {
       this.controls.enableDamping = !still;
     }
+    this.advanceFocusUpload();
     this.tryCommitPendingFocus();
     const thresholds = this.currentThresholds(this.focused);
     const goal = computeMistFocusMix(this.reportedScope, this.span, thresholds, this.isFocusReady());
     u.uFocusMix.value = lerp(u.uFocusMix.value, goal, focusBlend);
     if (Math.abs(goal - u.uFocusMix.value) < 0.002) u.uFocusMix.value = goal;
-    u.uSpringFade.value = 1 - u.uFocusMix.value;
+    u.uSpringFade.value = 1;
     this.lastOverviewLabelAlpha = computeUniverseLabelAlpha(this.reportedScope, this.span, u.uFocusMix.value, thresholds);
-    this.ground.visible = u.uFocusMix.value < 0.998;
+    this.ground.visible = true;
     this.focusGround.visible = Boolean(this.terrain.focus && u.uFocusMix.value > 0.002);
-    if (this.threads) this.threads.visible = this.ground.visible;
+    if (this.threads) this.threads.visible = true;
     if (!u.uFocusMix.value && !this.focused) u.uSlot.value = -1;
     camera.top = this.span / 2;
     camera.bottom = -camera.top;
@@ -3178,7 +3307,13 @@ export class TopographySceneController {
     this.worker?.terminate();
     this.fWorker?.terminate();
     this.focusBakeMeta.clear();
-    this.focusCache.clear();
+    if (this.uploadingFocus && !this.hasPoolField(this.uploadingFocus.field)) {
+      this.uploadingFocus.field.dispose();
+    }
+    this.uploadingFocus = null;
+    for (const f of this.focusPool.values()) f.dispose();
+    this.focusPool.clear();
+    this.terrain.focus = undefined;
     this.cachedProjectPoses.clear();
     this.pinchTracker.clear();
     this.observer.disconnect();
@@ -3194,7 +3329,6 @@ export class TopographySceneController {
     disposeTree(this.scene);
     disposeTree(this.retired);
     this.terrain.dispose();
-    this.terrain.focus?.dispose();
     this.renderer.renderLists.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();

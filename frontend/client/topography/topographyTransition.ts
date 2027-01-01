@@ -70,6 +70,45 @@ export interface SavedTopographyView {
 
 export const ZOOM_LATCH_WINDOW_MS = 450;
 
+export function computeMarkerWorldScale(
+  pixelWorld: number,
+  minPx: number,
+  maxPx: number,
+  baseWorld: number,
+): number {
+  const safePx = Math.max(1e-6, pixelWorld);
+  return clamp(baseWorld, minPx * safePx, maxPx * safePx);
+}
+
+/**
+ * Orthographic zero-jump pivot re-anchor:
+ * Given a surface intersection point lying on the current camera optical axis NDC (0,0),
+ * move both target and camera along the view direction so the orbit pivot lands on
+ * the surface while every projected screen coordinate remains unchanged.
+ */
+export function computeOrthographicReanchor(
+  cameraPos: Vec3Tuple,
+  target: Vec3Tuple,
+  surfaceHit: Vec3Tuple,
+  orbitDistance: number,
+): { target: Vec3Tuple; cameraPos: Vec3Tuple } {
+  const fx = target[0] - cameraPos[0];
+  const fy = target[1] - cameraPos[1];
+  const fz = target[2] - cameraPos[2];
+  const len = Math.hypot(fx, fy, fz) || 1;
+  const dx = fx / len;
+  const dy = fy / len;
+  const dz = fz / len;
+  return {
+    target: [surfaceHit[0], surfaceHit[1], surfaceHit[2]],
+    cameraPos: [
+      surfaceHit[0] - dx * orbitDistance,
+      surfaceHit[1] - dy * orbitDistance,
+      surfaceHit[2] - dz * orbitDistance,
+    ],
+  };
+}
+
 function shortestAzimuthTarget(fromAzimuth: number, rawToAzimuth: number): number {
   return fromAzimuth + Math.atan2(Math.sin(rawToAzimuth - fromAzimuth), Math.cos(rawToAzimuth - fromAzimuth));
 }
@@ -113,10 +152,10 @@ export function computeZoomThresholds(
 }
 
 /**
- * Option 1A mist pre-reveal:
+ * Option 1A detail-layer fade:
  * Across [enterSpan, exitSpan] while zooming out in project scope, uFocusMix
- * eases smoothly from 1.0 down to 0.42 so neighboring ranges & the central spring
- * emerge gently through宣纸 mist before scope transitions to universe (0).
+ * eases smoothly from 1.0 down to 0.42 for the focused mountain's high-resolution
+ * detail mesh while surrounding mountains, spring, rivers, and canopies stay visible.
  */
 export function computeMistFocusMix(
   scope: "universe" | "project",

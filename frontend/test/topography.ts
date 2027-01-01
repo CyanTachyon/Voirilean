@@ -188,7 +188,7 @@ function verify(graph: UniverseCardGraph, p: TopoProjectLayout) {
 }
 
 const one = fixture(1);
-const solo = buildTopographyLayout([project(one)], { "PNT+": one }, null, null, "PNT+", "project").projects[0];
+const solo = buildTopographyLayout([project(one)], { "PNT+": one }, null, null).projects[0];
 verify(one, solo);
 assert.equal(solo.terminalState, "missing");
 assert.equal(solo.milestones.length, 0);
@@ -202,7 +202,7 @@ function stage(done: number, upstream: string[] = []) {
     node("B", { cardKind: "MILESTONE" }), node("T", { cardKind: "TERMINAL" })];
   for (const n of nodes.slice(done)) n.status = n.id === "B" ? "active" : "ready";
   const graph = { ...one, nodes, edges: upstream.map(source => ({ source, target: "B" })) };
-  return buildTopographyLayout([project(graph)], { "PNT+": graph }, null, null, "PNT+", "project").projects[0];
+  return buildTopographyLayout([project(graph)], { "PNT+": graph }, null, null).projects[0];
 }
 const [draft, early, middle, late, pending, complete] = [0, 2, 9, 17, 19, 20].map(done => stage(done));
 assert.deepEqual(middle.brooks.map(b => [b.source, b.target]), [[middle.cardSites.get("T"), middle.cardSites.get("B")]]);
@@ -243,13 +243,13 @@ const pulse: GlobalPulseResponse = {
   totalCompletedCards: project(pnt).completedCards, totalCards: 314,
   projects: [{ projectId: "PNT+", activeWeight: 1, activeSessions: 8, activeJobs: 0, frontierCards }],
 };
-const layout = () => buildTopographyLayout([project(pnt)], { "PNT+": pnt }, null, pulse, "PNT+", "project").projects[0];
+const layout = () => buildTopographyLayout([project(pnt)], { "PNT+": pnt }, null, pulse).projects[0];
 const focused = layout();
 const sites = verify(pnt, focused);
 assert(focused.ridges.slice(2).filter(r => !r.isMilestone && r.macroVisible).length >= 4);
 assert.deepEqual(layout(), focused);
 const finished = { ...pnt, nodes: pnt.nodes.map(n => n.status === "active" ? { ...n, status: "completed" as const } : n) };
-const after = buildTopographyLayout([project(finished)], { "PNT+": finished }, null, pulse, "PNT+", "project").projects[0];
+const after = buildTopographyLayout([project(finished)], { "PNT+": finished }, null, pulse).projects[0];
 assert.deepEqual(after.cardSites, focused.cardSites);
 assert.equal(distance(sites.get("TERMINAL")!, focused.summit), 0);
 assert.equal(sites.get("M1P2L1a")!.parentId, "M1P2");
@@ -260,8 +260,8 @@ assert.deepEqual(focused.crossDeps, pnt.edges.filter(e => e.source !== e.target 
   sites.has(e.target) && sites.get(e.target)!.parentId !== e.source));
 assert(focused.crossDeps.length > 16);
 const graphs = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [String(i), { ...pnt, projectId: String(i) }]));
-const overview = buildTopographyLayout(Object.values(graphs).map(project), graphs, null, null, "", "universe", true, 1.7);
-const portrait = buildTopographyLayout(Object.values(graphs).slice(0, 3).map(project), graphs, null, null, "", "universe", true, 2);
+const overview = buildTopographyLayout(Object.values(graphs).map(project), graphs, null, null, true, 1.7);
+const portrait = buildTopographyLayout(Object.values(graphs).slice(0, 3).map(project), graphs, null, null, true, 2);
 assert.deepEqual(portrait.projects.map(p => p.centre), [{ x: -1.85, z: -11.2 }, { x: 1.95, z: -1.6 }, { x: -1.35, z: 10.4 }]);
 const pinCount = (p: TopoProjectLayout, type: "active" | "blocked") => p.pins.filter(pin => pin.type === type).length;
 assert.equal(pinCount(focused, "active"), 8);
@@ -270,15 +270,15 @@ assert(focused.pins.filter(pin => pin.type === "active").every(pin =>
   focused.brooks.some(b => distance(b.target, pin) === 0)));
 assert.equal(pinCount(focused, "blocked"), 5);
 assert.equal(focused.specs.length, 5);
-assert.deepEqual(overview.projects.map(p => pinCount(p, "active")), [5, 5, 5, 5, 4, 0]);
-assert.deepEqual(overview.projects.map(p => pinCount(p, "blocked")), [3, 3, 3, 3, 0, 0]);
+assert.deepEqual(overview.projects.map(p => pinCount(p, "active")), [8, 8, 8, 8, 8, 8]);
+assert.deepEqual(overview.projects.map(p => pinCount(p, "blocked")), [5, 5, 5, 5, 5, 5]);
 
 const orphan: UniverseCardGraph = { ...one,
   nodes: [...one.nodes, node("a", { parentCardCode: "b" }), node("b", { parentCardCode: "a" }),
     node("tail"), node("spec", { cardKind: "SPEC" }), node("child")],
   edges: [{ source: "tail", target: "a" }, { source: "child", target: "spec" }],
 };
-const missing = buildTopographyLayout([project(orphan)], { "PNT+": orphan }, null, null, "PNT+", "project").projects[0];
+const missing = buildTopographyLayout([project(orphan)], { "PNT+": orphan }, null, null).projects[0];
 const parents = new Map(missing.cards.map(c => [c.id, c.parentId]));
 for (const id of ["a", "b", "tail"]) assert.equal(parents.get(id), SYNTHETIC_TERMINAL_ID);
 assert.equal(parents.get("spec"), "GENESIS");
@@ -288,7 +288,7 @@ assert(!parents.has(SYNTHETIC_TERMINAL_ID));
 const stress = fixture(1282);
 const projects = [project(stress)];
 const start = performance.now();
-const large = buildTopographyLayout(projects, { "PNT+": stress }, null, null, "PNT+", "project").projects[0];
+const large = buildTopographyLayout(projects, { "PNT+": stress }, null, null).projects[0];
 const ms = performance.now() - start;
 assert(ms < 30, `1,282-card layout took ${ms.toFixed(2)} ms`);
 verify(stress, large);

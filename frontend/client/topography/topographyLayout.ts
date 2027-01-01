@@ -2,7 +2,6 @@ import { statusToShaderCode } from "../cosmos/cosmosLayout";
 import { clamp, GOLDEN_ANGLE, lerp } from "../math";
 import { buildCardHierarchy, hashStr, isDebrisNode, type CardHierarchyMoon, type CardHierarchyStar } from "../spatial/cardHierarchy";
 import type { GlobalPulseResponse, ProgressNode, ProjectSummary, Snapshot } from "../schema";
-import type { SpatialScope } from "../spatial/SpatialSceneAdapter";
 import type { UniverseCardGraph } from "../useSnapshot";
 
 export interface XZ { x: number; z: number }
@@ -58,7 +57,6 @@ interface TopoMilestoneSite extends XZ {
 export interface TopoStreamRoute {
   points: [XZ, XZ, XZ, XZ];
 }
-interface TopoBrook { source: XZ; target: XZ; seed: number }
 export interface TopoProjectLayout {
   project: ProjectSummary;
   slot: number;
@@ -83,7 +81,6 @@ export interface TopoProjectLayout {
   pins: TopoPin[];
   specs: TopoSpecMark[];
   routes: TopoStreamRoute[];
-  brooks: TopoBrook[];
   crossDeps: Snapshot["edges"];
   cardSites: Map<string, XZ>;
 }
@@ -191,8 +188,8 @@ export function focusView(centre: XZ, ridges: TopoRidge[], sites: XZ[], aspect =
   if (measure) ({ left, right, low, high } = measure(azimuth));
   const span = Math.max((right - left) / (aspect * 0.72), (high - low) / 0.60);
   const u = (left + right) / 2;
-  const v = clamp((low + high) * 0.5 - span * 0.065, high - span * 0.34, low + span * 0.27);
-  const aimY = ridges[0].fullHeight * 0.78;
+  const v = clamp((low + high) * 0.5 - span * 0.055, high - span * 0.34, low + span * 0.27);
+  const aimY = ridges[0].fullHeight * 0.68;
   const depth = (aimY * cos - v) / sin;
   return { aimX: u * c + depth * s, aimY, aimZ: depth * c - u * s, span, azimuth };
 }
@@ -250,7 +247,7 @@ function focusBox(ridges: TopoRidge[], knolls: TopoKnoll[], cards: TopoCardSite[
 
 export function buildTopographyLayout(
   projects: ProjectSummary[], universeGraphs: Record<string, UniverseCardGraph>, snapshot: Snapshot | null,
-  pulse: GlobalPulseResponse | null, activeProjectId: string, scope: SpatialScope, portrait = false, valleyDepth = 1,
+  pulse: GlobalPulseResponse | null, portrait = false, valleyDepth = 1,
 ): TopoLayoutResult {
   const inputs = projects.map(project => {
     const graph = universeGraphs[project.id] ?? (snapshot?.project.id === project.id ? snapshot : undefined);
@@ -268,10 +265,9 @@ export function buildTopographyLayout(
   // Stretch the intervals between seats, keeping each ridge and survey circle in world units.
   for (const basin of basins) basin.centre.z *= valleyDepth;
   const result: TopoProjectLayout[] = [];
-  let extent = 0, activeBudget = 24, blockedBudget = 12;
+  let extent = 0;
 
   for (const [slot, { project, graph }] of inputs.entries()) {
-    const focused = scope === "project" && activeProjectId === project.id;
     const activity = pulses.get(project.id);
     const { mass, basinRadius, centre } = basins[slot];
     const { activeTerminal: terminal, genesis, liveStars, genesisHubs, liveParentOf, byId, liveCount, completedCount } =
@@ -464,12 +460,8 @@ export function buildTopographyLayout(
       }
       return used;
     }
-    const rustCount = addPins(blocked, "blocked", focused ? 5 : Math.min(3, blockedBudget));
-    const amberCount = addPins(amber, "active", focused ? 8 : Math.min(5, activeBudget));
-    if (!focused) {
-      blockedBudget -= rustCount;
-      activeBudget -= amberCount;
-    }
+    addPins(blocked, "blocked", 5);
+    addPins(amber, "active", 8);
     for (const n of nodes) {
       if (specs.length === 5) break;
       if (n.cardKind !== "SPEC" || marked.has(n.id)) continue;
@@ -477,30 +469,6 @@ export function buildTopographyLayout(
     }
     const crossDeps = edges.filter(e => e.source !== e.target && liveParentOf.get(e.target) !== e.source &&
       cardSites.has(e.source) && cardSites.has(e.target));
-    const targets = [...pins.filter(p => p.type === "active"), ...milestones.filter(m => m.active && !m.completed)];
-    const upstream = new Map(targets.map(t => [t.node.id, new Set<string>()]));
-    for (const { source, target } of edges) {
-      if (source !== target && cardSites.has(source)) upstream.get(target)?.add(source);
-    }
-    const brooks: TopoBrook[] = [], secondary: TopoBrook[] = [];
-    for (const [id, sources] of upstream) {
-      const target = cardSites.get(id)!;
-      const candidates = [...sources].map(source => ({
-        source, dist: distance(cardSites.get(source)!, target), completed: byId.get(source)!.status === "completed",
-      })).filter(c => c.dist >= 0.20 && c.dist <= 3.8)
-        .sort((a, b) => Number(b.completed) - Number(a.completed) || a.dist - b.dist);
-      const selected = candidates.slice(0, 2).map(c => c.source);
-      if (!selected.length) {
-        const parent = liveParentOf.get(id);
-        if (parent && cardSites.has(parent) && distance(cardSites.get(parent)!, target) >= 0.20) selected.push(parent);
-      }
-      // Give each target its first tributary before spending the remaining budget.
-      for (const [i, source] of selected.entries()) {
-        (i ? secondary : brooks).push({ source: cardSites.get(source)!, target, seed: hashStr(source + "\0" + id) / 2 ** 32 });
-      }
-      if (brooks.length === 8) break;
-    }
-    brooks.push(...secondary.slice(0, 8 - brooks.length));
     const r = length(entry);
     const x = r > 1e-4 ? entry.x / r : 0;
     const z = r > 1e-4 ? entry.z / r : -1;
@@ -513,7 +481,7 @@ export function buildTopographyLayout(
     result.push({ project, slot, centre, entry, summit, summitCrownRadius, mass, basinRadius, terminalState,
       completion, summitFullHeight, summitMaturity, terminalNode: terminal, terminalHoverHeight, milestones,
       ridges, knolls, cards, focusBox: focusBox(ridges, knolls, cards, entry, summit), landmarks, pins, specs,
-      routes, brooks, crossDeps, cardSites });
+      routes, crossDeps, cardSites });
     extent = Math.max(extent, Math.max(Math.abs(centre.x), Math.abs(centre.z)) + ridges[0].length * 1.6);
   }
   return { projects: result, terrainSize: projects.length ? clamp(extent * 2 + 12, 38, 68) : 36 };

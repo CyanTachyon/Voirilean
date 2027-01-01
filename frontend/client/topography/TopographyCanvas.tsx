@@ -26,20 +26,30 @@ interface PillBox {
 
 function positionPills(buttons: Map<string, HTMLButtonElement>, { points, width, height }: PillFrame) {
   const mobile = width <= 640, padX = 22, padY = 16;
-  const placed: PillBox[] = [];
+  // Batch all layout reads before any style writes to avoid forced reflow per pill.
+  const measured: { point: PillFrame["points"][number]; id: string; button: HTMLButtonElement; w: number; h: number }[] = [];
   for (const point of points) {
     const id = point.node.id, button = buttons.get(id);
     if (!button) continue;
-    const half = button.offsetWidth / 2, bottom = point.y - point.gap;
-    const left = point.x - half, right = point.x + half, top = bottom - button.offsetHeight;
+    measured.push({ point, id, button, w: button.offsetWidth, h: button.offsetHeight });
+  }
+  const placed: PillBox[] = [];
+  const updates: { button: HTMLButtonElement; hidden: boolean; x: number; bottom: number }[] = [];
+  for (const { point, id, button, w, h } of measured) {
+    const half = w / 2, bottom = point.y - point.gap;
+    const left = point.x - half, right = point.x + half, top = bottom - h;
     const hidden = placed.length >= (mobile ? 3 : 5) || left < (mobile ? 8 : 76) || right > width - 8
       || top < 76 || bottom > height - (mobile ? 152 : 108)
       || placed.some(b => left < b.right + padX && right + padX > b.left && top < b.bottom + padY && bottom + padY > b.top)
       || points.some(p => p.node.id !== id && p.x > left - 8 && p.x < right + 8 && p.y < bottom + 8 && p.baseY > top - 8);
-    button.style.visibility = hidden ? "hidden" : "visible";
-    if (hidden) continue;
-    placed.push({ id, button, left, right, top, bottom });
-    button.style.transform = `translate3d(${point.x}px,${bottom}px,0) translate(-50%,-100%)`;
+    updates.push({ button, hidden, x: point.x, bottom });
+    if (!hidden) placed.push({ id, button, left, right, top, bottom });
+  }
+  for (const u of updates) {
+    u.button.style.visibility = u.hidden ? "hidden" : "visible";
+    if (!u.hidden) {
+      u.button.style.transform = `translate3d(${u.x}px,${u.bottom}px,0) translate(-50%,-100%)`;
+    }
   }
   return placed;
 }
@@ -126,9 +136,10 @@ export function TopographyCanvas(props: SpatialSceneProps) {
   const portrait = stageSize.w > 0 && stageSize.h > 0 && stageSize.w / stageSize.h < 0.85;
   const valleyDepth = portrait && projects.length > 1 && projects.length <= 4
     ? Math.min(2.6, Math.max(1, stageSize.h / stageSize.w * 1.14)) : 1;
+  const fallbackSnapshot = snapshot && !universeGraphs[snapshot.project.id] ? snapshot : null;
   const layout = useMemo(
-    () => buildTopographyLayout(projects, universeGraphs, snapshot, pulse, activeProjectId, scope, portrait, valleyDepth),
-    [projects, universeGraphs, snapshot, pulse, activeProjectId, scope, portrait, valleyDepth],
+    () => buildTopographyLayout(projects, universeGraphs, fallbackSnapshot, pulse, portrait, valleyDepth),
+    [projects, universeGraphs, fallbackSnapshot, pulse, portrait, valleyDepth],
   );
 
   useLayoutEffect(() => {
