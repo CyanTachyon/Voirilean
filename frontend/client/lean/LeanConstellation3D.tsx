@@ -124,9 +124,39 @@ export function LeanConstellation3D({
   const [searchOpen, setSearchOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState("");
 
-  const layout = useMemo(() => getCachedLeanLayout(projectId, modules), [projectId, modules]);
+  // Defer heavy layout + WebGL upload by two animation frames on project/module switch
+  // so the loading animation paints immediately instead of freezing on the old frame.
+  const targetLayoutKey = `${projectId}:${modules.length}:${computeModulesFingerprint(modules)}`;
+  const [committed, setCommitted] = useState<{ key: string; projectId: string; layout: LeanBloomLayout }>(() => ({
+    key: targetLayoutKey,
+    projectId,
+    layout: getCachedLeanLayout(projectId, modules),
+  }));
+  const isLayoutStale = committed.key !== targetLayoutKey;
+  const isSwitching = loading || isLayoutStale;
+  const layout = committed.layout;
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+
+  useEffect(() => {
+    if (committed.key === targetLayoutKey) return;
+    if (loading) return;
+    let cancelled = false;
+    let innerRaf = 0;
+    const outerRaf = window.requestAnimationFrame(() => {
+      innerRaf = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        const nextLayout = getCachedLeanLayout(projectId, modules);
+        controllerRef.current?.setLayout(nextLayout);
+        setCommitted({ key: targetLayoutKey, projectId, layout: nextLayout });
+      });
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(outerRaf);
+      if (innerRaf) window.cancelAnimationFrame(innerRaf);
+    };
+  }, [committed.key, targetLayoutKey, loading, projectId, modules]);
 
   const selectedBloomNode = useMemo(() => {
     if (!selectedModId) return null;
@@ -451,13 +481,20 @@ export function LeanConstellation3D({
     ];
   }, [colorMode, theme, layout.maxDepth]);
 
-  const showHoverCard = Boolean(hoveredNode && detailedSelected?.id !== hoveredNode.id);
+  const showHoverCard = Boolean(!isSwitching && hoveredNode && detailedSelected?.id !== hoveredNode.id);
 
   return (
     <div className="lean-bloom-stage" aria-label="Lean 3D 依赖拓扑图">
-      <div ref={hostRef} className="lean-bloom-host" />
+      <div
+        ref={hostRef}
+        className="lean-bloom-host"
+        style={{
+          opacity: isSwitching ? 0.35 : 1,
+          transition: isSwitching ? "opacity 160ms ease" : "opacity 240ms ease",
+        }}
+      />
 
-      {modules.length === 0 && loading && <LeanLoadingOverlay />}
+      {isSwitching && <LeanLoadingOverlay dark={theme === "dark"} />}
 
       {webglError && (
         <div className="lean-fallback-card vl-glass" role="alert">
@@ -474,46 +511,50 @@ export function LeanConstellation3D({
       )}
 
       {/* Quiet outer namespace compass labels */}
-      <div className="lean-sector-layer" aria-hidden="true">
-        {layout.sectors.slice(0, 8).map(s =>
-          s.key === "其他" ? null : (
-            <span
-              key={s.key}
-              ref={el => {
-                if (el) sectorElsRef.current.set(s.key, el);
-                else sectorElsRef.current.delete(s.key);
-              }}
-              className="lean-sector-tag mono"
-            >
-              {s.label}
-            </span>
-          ),
-        )}
-      </div>
+      {!isSwitching && (
+        <div className="lean-sector-layer" aria-hidden="true">
+          {layout.sectors.slice(0, 8).map(s =>
+            s.key === "其他" ? null : (
+              <span
+                key={s.key}
+                ref={el => {
+                  if (el) sectorElsRef.current.set(s.key, el);
+                  else sectorElsRef.current.delete(s.key);
+                }}
+                className="lean-sector-tag mono"
+              >
+                {s.label}
+              </span>
+            ),
+          )}
+        </div>
+      )}
 
       {/* Collision-free hub landmark pills */}
-      <div className="lean-pin-layer">
-        {landmarkNodes.map(nd => {
-          const isSel = nd.id === selectedModId;
-          const dotCol = rgbCss(resolveLeanNodeRgb(nd, colorMode, theme));
-          return (
-            <button
-              key={nd.id}
-              type="button"
-              ref={el => {
-                if (el) pinElsRef.current.set(nd.id, el);
-                else pinElsRef.current.delete(nd.id);
-              }}
-              className={`lean-pin-pill mono${isSel ? " is-selected" : ""}`}
-              onClick={() => handlePickNode(nd.id)}
-              title={`${nd.id} · D${nd.topoDepth} · ${nd.mod.declarationCount} 声明`}
-            >
-              <span className="lean-pin-dot" style={{ background: dotCol }} />
-              <span>{nd.shortName}</span>
-            </button>
-          );
-        })}
-      </div>
+      {!isSwitching && (
+        <div className="lean-pin-layer">
+          {landmarkNodes.map(nd => {
+            const isSel = nd.id === selectedModId;
+            const dotCol = rgbCss(resolveLeanNodeRgb(nd, colorMode, theme));
+            return (
+              <button
+                key={nd.id}
+                type="button"
+                ref={el => {
+                  if (el) pinElsRef.current.set(nd.id, el);
+                  else pinElsRef.current.delete(nd.id);
+                }}
+                className={`lean-pin-pill mono${isSel ? " is-selected" : ""}`}
+                onClick={() => handlePickNode(nd.id)}
+                title={`${nd.id} · D${nd.topoDepth} · ${nd.mod.declarationCount} 声明`}
+              >
+                <span className="lean-pin-dot" style={{ background: dotCol }} />
+                <span>{nd.shortName}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Top-right restrained mineral legend (hidden while inspector open) */}
       {!detailedSelected && modules.length > 0 && (
@@ -619,7 +660,7 @@ export function LeanConstellation3D({
           <span className="vl-telemetry-seg vl-telemetry-proj-title" title={projectTitle || projectId}>
             <strong>{projectTitle || projectId || "Lean 图谱"}</strong>
             <span className="vl-telemetry-val mono lean-hide-sm">
-              {modules.length === 0 && loading
+              {isSwitching
                 ? "加载中…"
                 : `${modules.length.toLocaleString()} 模块 · ${totalDecls.toLocaleString()} 声明 · ${layout.maxDepth + 1} 层`}
             </span>

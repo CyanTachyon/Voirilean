@@ -14,12 +14,14 @@ import { PaginationBar, SearchInput, VlCheckbox, VlSelect } from "../FormControl
 import { useClientPagination, useMediaQuery } from "../hooks";
 import type { CardViewMode } from "../navigation";
 import type { NodeStatus, ProgressNode, Snapshot } from "../schema";
+import { LeanLoadingOverlay } from "../lean/LeanShared";
 import { CardDagCanvas, type CardDagCanvasHandle } from "./CardDagCanvas";
 import { buildCardDagLayout, type DagLayoutResult } from "./cosmosLayout";
 import "./cardAtlas.css";
 
 interface CardPracticalViewsProps {
   snapshot: Snapshot | null;
+  loading?: boolean;
   mode: Exclude<CardViewMode, "cosmos">;
   onOpenDossier: (cardCode: string) => void;
   onLocateIn3D: (cardCode: string) => void;
@@ -75,6 +77,7 @@ function kindToneClass(kind: string): string {
 
 export function CardPracticalViews({
   snapshot,
+  loading = false,
   mode,
   onOpenDossier,
   onLocateIn3D,
@@ -423,8 +426,10 @@ export function CardPracticalViews({
         )
       )}
 
-      {!snapshot ? (
-        <div className="vl-loading">正在加载项目卡片视图…</div>
+      {!snapshot || loading ? (
+        <div style={{ position: "relative", minHeight: 360, flex: 1 }}>
+          <LeanLoadingOverlay label="正在加载项目卡片视图…" />
+        </div>
       ) : mode === "dag" ? (
         <div className={`ca-dag-stage-wrap${isTouchLike ? " is-mobile-dag" : ""}`}>
           <div className="vlm-row-wrap vlm-row-between ca-dag-float-bar">

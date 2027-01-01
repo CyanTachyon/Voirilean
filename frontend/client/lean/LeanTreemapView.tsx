@@ -5,7 +5,7 @@ import { PaginationBar } from "../FormControls";
 import { useClientPagination, useMediaQuery } from "../hooks";
 import type { LeanModule } from "../schema";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
-import { classifyModuleLayer, layerColor, layerLabel, LeanLayerFilterTabs, useLayerFilterStats, type ModuleLayer } from "./LeanShared";
+import { classifyModuleLayer, layerColor, layerLabel, LeanLayerFilterTabs, LeanLoadingOverlay, useLayerFilterStats, type ModuleLayer } from "./LeanShared";
 
 const GENERIC_MODULE_LEAVES = new Set([
   "Basic", "Defs", "Solve", "Main", "Core", "Lemma", "Lemmas", "Aux", "Utils", "Types", "Spec", "Impl",
@@ -324,8 +324,12 @@ export function LeanTreemapView({
   const maxDecls = Math.max(1, sortedModules[0]?.declarationCount ?? 1);
   const { page: safePage, setPage, totalPages, pageItems } = useClientPagination(sortedModules, PAGE_SIZE, `${layerFilter}|${searchMatchedIds?.size ?? -1}|${modules.length}`);
 
-  if (modules.length === 0 && loading) {
-    return <div className="vl-loading">正在加载项目 Lean 模块分布…</div>;
+  if (loading) {
+    return (
+      <div className="vlm-stack vlm-gap-md" style={{ position: "relative", minHeight: 320 }}>
+        <LeanLoadingOverlay label="正在加载项目 Lean 模块分布…" />
+      </div>
+    );
   }
 
   return (

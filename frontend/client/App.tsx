@@ -486,6 +486,8 @@ export default function App() {
     authVersion,
     subview !== "lean" && !cmdkOpen,
   );
+  const isProjectSwitching = Boolean(selectedProjectId && snapshot && snapshot.project.id !== selectedProjectId);
+  const effectiveSnapshotLoading = snapshotLoading || isProjectSwitching;
   const hubConnection = useSseConnectionState();
   const showLiveBadge = domain === "cosmos" || domain === "mission" || domain === "grid" || hubConnection === "live";
   const effectiveLiveConn = inProjectView ? connection : hubConnection;
@@ -1238,6 +1240,7 @@ export default function App() {
           {domain === "cosmos" && subview === "cards" && cardMode !== "cosmos" && (
             <CardPracticalViews
               snapshot={snapshot}
+              loading={effectiveSnapshotLoading}
               mode={cardMode}
               onOpenDossier={code => openCardDossier(code)}
               onLocateIn3D={code => locateIn3D(code)}
@@ -1247,7 +1250,7 @@ export default function App() {
           {domain === "cosmos" && subview === "lean" && (
             <LeanAtlasView
               snapshot={snapshot}
-              loading={snapshotLoading}
+              loading={effectiveSnapshotLoading}
               theme={theme}
               mode={leanMode}
               suspended={spatialOccluded}
@@ -1576,7 +1579,7 @@ export default function App() {
         open={cmdkOpen}
         theme={theme}
         canAccessGovernance={canAccessGovernance}
-        loadingModules={snapshotLoading && (snapshot?.modules.length ?? 0) === 0}
+        loadingModules={effectiveSnapshotLoading && (isProjectSwitching || (snapshot?.modules.length ?? 0) === 0)}
         projects={projects}
         snapshot={snapshot}
         onClose={() => setCmdkOpen(false)}

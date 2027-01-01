@@ -365,10 +365,16 @@ export function ModuleInspectorAside({
   );
 }
 
-export function LeanLoadingOverlay({ dark = false }: { dark?: boolean }) {
+export function LeanLoadingOverlay({
+  dark = false,
+  label = "正在加载 Lean 模块图谱…",
+}: {
+  dark?: boolean;
+  label?: string;
+}) {
   return (
     <div className={`lean-loading-overlay${dark ? " is-dark cosmos-hud-dark" : ""}`}>
-      <div className="lean-loading-core" role="status" aria-label="正在加载 Lean 模块图谱">
+      <div className="lean-loading-core" role="status" aria-label={label}>
         <svg className="lean-loading-orbit" viewBox="0 0 44 44" fill="none" aria-hidden="true">
           <circle className="lean-orbit-track" cx="22" cy="22" r="17" strokeWidth="1" />
           <g className="lean-orbit-outer">
@@ -393,7 +399,7 @@ export function LeanLoadingOverlay({ dark = false }: { dark?: boolean }) {
           </g>
           <circle className="lean-orbit-dot" cx="22" cy="22" r="2.2" />
         </svg>
-        <span className="lean-loading-label">正在加载 Lean 模块图谱…</span>
+        <span className="lean-loading-label">{label}</span>
       </div>
     </div>
   );

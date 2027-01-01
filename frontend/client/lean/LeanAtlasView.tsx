@@ -121,7 +121,7 @@ export function LeanAtlasView({
           <span className="vlm-masthead-sep la-masthead-sep" aria-hidden="true" />
           <span className="vlm-masthead-meta la-masthead-meta mono">
             <span className="la-masthead-context">Lean 形式化图谱 ·</span>
-            {modules.length === 0 && loading ? (
+            {loading ? (
               "正在加载…"
             ) : (
               <>

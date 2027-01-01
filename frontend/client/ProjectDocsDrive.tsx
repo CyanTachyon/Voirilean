@@ -182,6 +182,7 @@ export function ProjectDocsDrive({
     autoOpenedRef.current = false;
     setCwd(initialPath ? parentDirOf(initialPath) : "");
     setSelectedPath(null);
+    setEntries([]);
     setActiveTargetLine(undefined);
     setTextContent("");
     setSavedContent("");
