@@ -29,14 +29,14 @@ export function compareProjects(
 }
 
 export const CARD_STATUS_META: Record<NodeStatus, { label: string; color: string }> = {
-  completed: { label: "已完成", color: "#10B981" },
-  active: { label: "进行中", color: "#3B82F6" },
-  ready: { label: "就绪", color: "#D4D4D8" },
-  blocked: { label: "待依赖", color: "#71717A" },
-  pending_approval: { label: "待审批", color: "#F59E0B" },
-  needs_human_review: { label: "需复核", color: "#F59E0B" },
-  error: { label: "命题错误", color: "#EF4444" },
-  canceled: { label: "已取消", color: "#52525B" },
+  completed: { label: "已完成", color: "#4FA893" },
+  active: { label: "进行中", color: "#7EA6C2" },
+  ready: { label: "就绪", color: "#C4CCD8" },
+  blocked: { label: "待依赖", color: "#7C8798" },
+  pending_approval: { label: "待审批", color: "#DFA55B" },
+  needs_human_review: { label: "需复核", color: "#DFA55B" },
+  error: { label: "命题错误", color: "#D96B5A" },
+  canceled: { label: "已取消", color: "#5A6673" },
 };
 
 export const CARD_STATUS_NAMES: Record<string, string> = Object.fromEntries(
@@ -136,6 +136,7 @@ interface JobProgressFields {
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
+  activeStepStartedAt?: number | null;
 }
 
 export function patchJobProgressRow<T extends JobProgressFields>(
@@ -146,11 +147,28 @@ export function patchJobProgressRow<T extends JobProgressFields>(
   const nextCur = ev.activeStepProgressCurrent ?? null;
   const nextTot = ev.activeStepProgressTotal ?? null;
   const nextUnit = ev.activeStepProgressUnit ?? null;
+  const nextStartedAt =
+    ev.activeStepStartedAt ??
+    (cur.activeStepLabel === nextLabel && cur.phase === ev.phase ? (cur.activeStepStartedAt ?? null) : null);
   if (
-    cur.phase === ev.phase && cur.attempt === ev.attempt && cur.activeStepLabel === nextLabel &&
-    cur.activeStepProgressCurrent === nextCur && cur.activeStepProgressTotal === nextTot && cur.activeStepProgressUnit === nextUnit
+    cur.phase === ev.phase &&
+    cur.attempt === ev.attempt &&
+    cur.activeStepLabel === nextLabel &&
+    cur.activeStepProgressCurrent === nextCur &&
+    cur.activeStepProgressTotal === nextTot &&
+    cur.activeStepProgressUnit === nextUnit &&
+    cur.activeStepStartedAt === nextStartedAt
   ) return null;
-  return { ...cur, phase: ev.phase, attempt: ev.attempt, activeStepLabel: nextLabel, activeStepProgressCurrent: nextCur, activeStepProgressTotal: nextTot, activeStepProgressUnit: nextUnit };
+  return {
+    ...cur,
+    phase: ev.phase,
+    attempt: ev.attempt,
+    activeStepLabel: nextLabel,
+    activeStepProgressCurrent: nextCur,
+    activeStepProgressTotal: nextTot,
+    activeStepProgressUnit: nextUnit,
+    activeStepStartedAt: nextStartedAt,
+  };
 }
 
 export const SESSION_STATE_LABELS: Record<string, string> = {

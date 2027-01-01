@@ -259,7 +259,7 @@ export function AgentProfilesTab() {
         ) : (
           <div className="vl-ext-dep-list">
             {profiles.map(p => (
-              <div key={p.id} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
+              <div key={p.id} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
                 <div className="vl-dep-head">
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong>{p.name}</strong>

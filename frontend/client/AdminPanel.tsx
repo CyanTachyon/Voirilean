@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, FileText, FolderKanban, GitBranch, GitCommitHorizontal, Layers, Lock, Plus, RefreshCw, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronDown, ChevronRight, FileText, FolderKanban, GitBranch, GitCommitHorizontal, Layers, Lock, Plus, RefreshCw, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
 import { apiFetch } from "./api";
-import { badgeToneClass, buildCacheBadgeMeta, isProjectAdmin, PROJECT_STATUS_LABELS, projectStatusTone } from "./domain";
+import { badgeToneClass, buildCacheBadgeMeta, CARD_KIND_LABELS, isProjectAdmin, PROJECT_STATUS_LABELS, projectStatusTone } from "./domain";
 import { errorMessage, formatBytes } from "./format";
 import { SlidingTabs } from "./FormControls";
 import { replaceQueryParams } from "./navigation";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import { ProjectOverviewEditor } from "./ProjectOverviewEditor";
 import { toast } from "./ToastHost";
-import type { ProjectCardItem, ProjectSummary, RebuildProjectResponse, UserProfile } from "./schema";
+import type { AdminInboxResponse, ProjectCardItem, ProjectSummary, RebuildProjectResponse, UserProfile } from "./schema";
+import "./admin/settingsAdmin.css";
 import { CardsTab } from "./admin/CardsTab";
 import { CreateCardModal } from "./admin/CreateCardModal";
 import { CreateProjectModal } from "./admin/CreateProjectModal";
@@ -41,6 +42,7 @@ function readGovLocation() {
 export function AdminPanel({
   user,
   projects,
+  inbox = null,
   hasPendingProjects = false,
   pendingApprovalProjectIds = [],
   resetProjectSeq = 0,
@@ -52,6 +54,7 @@ export function AdminPanel({
 }: {
   user: UserProfile | null;
   projects: ProjectSummary[];
+  inbox?: AdminInboxResponse | null;
   hasPendingProjects?: boolean;
   pendingApprovalProjectIds?: readonly string[];
   resetProjectSeq?: number;
@@ -76,6 +79,7 @@ export function AdminPanel({
   const [repairTargetCard, setRepairTargetCard] = useState<ProjectCardItem | null>(null);
 
   const [rebuildingProjectId, setRebuildingProjectId] = useState<string | null>(null);
+  const [inboxOpen, setInboxOpen] = useState(true);
 
   const isGlobalAdmin = user?.permission === "ADMIN";
   const canCreateProject = isGlobalAdmin || Boolean(user?.canCreateProject);
@@ -147,6 +151,14 @@ export function AdminPanel({
     window.scrollTo?.(0, 0);
   };
 
+  const openProjectTabById = (projectId: string, nextTab: ProjectConfigTab) => {
+    setJumpFilePath(null);
+    setSection("projects");
+    setEditingProjectId(projectId);
+    setProjectTab(nextTab);
+    window.scrollTo?.(0, 0);
+  };
+
   const openProjectFile = (path: string) => {
     setJumpFilePath(path);
     setProjectTab("docs");
@@ -188,22 +200,19 @@ export function AdminPanel({
   const attentionCount = (projectCards || []).filter(
     n => n.status === "pending_approval" || n.status === "needs_human_review",
   ).length;
+  const showInbox = Boolean(
+    !(section === "projects" && activeProject) &&
+    inbox &&
+    inbox.totalPendingCount > 0,
+  );
 
   return (
-    <section className="vl-panel" aria-label="管理员控制台">
+    <section className="vl-panel vl-gov-panel" aria-label="管理员控制台">
       <div className={`vl-panel-head${section === "projects" && activeProject ? " is-project-open" : ""}`}>
         <div>
-          <div className="eyebrow">
-            {section === "users"
-              ? "平台治理 · 用户与权限"
-              : section === "settings"
-                ? "平台治理 · 系统设置"
-                : activeProject
-                  ? `项目治理 · ${activeProject.id}`
-                  : isGlobalAdmin
-                    ? "平台治理 · 多项目管理"
-                    : "项目治理"}
-          </div>
+          {section === "projects" && activeProject && (
+            <div className="eyebrow">{activeProject.id}</div>
+          )}
           <h1>
             <Shield size={20} />
             <span>
@@ -244,6 +253,103 @@ export function AdminPanel({
           </div>
         )}
       </div>
+
+      {showInbox && inbox && (
+        <div className="sa-inbox" role="region" aria-label="待办审批收件箱">
+          <button
+            type="button"
+            className="sa-inbox-head"
+            aria-expanded={inboxOpen}
+            onClick={() => setInboxOpen(v => !v)}
+          >
+            <span className="sa-inbox-head-left">
+              <span className="sa-dot tone-warn" aria-hidden="true" />
+              <span className="sa-inbox-title">待办审批收件箱</span>
+              <span className="sa-pill is-strong">{inbox.totalPendingCount}</span>
+              <span className="sa-inbox-summary">
+                {inbox.pendingCards.length > 0 && `待审卡片 ${inbox.pendingCards.length}`}
+                {inbox.pendingCards.length > 0 && inbox.dependencyRequests.length > 0 && " · "}
+                {inbox.dependencyRequests.length > 0 && `依赖申请 ${inbox.dependencyRequests.length}`}
+              </span>
+            </span>
+            <span className="sa-inbox-toggle">
+              {inboxOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <span>{inboxOpen ? "收起" : "展开"}</span>
+            </span>
+          </button>
+
+          {inboxOpen && (
+            <div className="sa-inbox-body">
+              {inbox.pendingCards.length > 0 && (
+                <>
+                  <div className="sa-inbox-group">
+                    <span>待审 / 需人工复核任务卡</span>
+                    <span>{inbox.pendingCards.length}</span>
+                  </div>
+                  {inbox.pendingCards.map(item => {
+                    const isReview = item.status.toUpperCase() === "NEEDS_HUMAN_REVIEW";
+                    return (
+                      <div className="sa-inbox-row" key={`${item.projectId}:${item.cardCode}`}>
+                        <div className="sa-inbox-main">
+                          <div className="sa-inbox-row-top">
+                            <span className={`sa-dot ${isReview ? "tone-danger" : "tone-warn"}`} aria-hidden="true" />
+                            <code className="sa-inbox-code">{item.cardCode}</code>
+                            <span className="sa-inbox-row-title">{item.title}</span>
+                          </div>
+                          <div className="sa-inbox-meta">
+                            <span>{item.projectTitle || item.projectId}</span>
+                            <span className="sa-pill">{CARD_KIND_LABELS[item.kind] || item.kind}</span>
+                            <span className="sa-pill">{isReview ? "需人工复核" : "待审批"}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="vl-btn sm sa-inbox-action"
+                          onClick={() => openProjectTabById(item.projectId, "cards")}
+                        >
+                          前往审核 <ArrowUpRight size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+
+              {inbox.dependencyRequests.length > 0 && (
+                <>
+                  <div className="sa-inbox-group">
+                    <span>跨项目依赖变更申请</span>
+                    <span>{inbox.dependencyRequests.length}</span>
+                  </div>
+                  {inbox.dependencyRequests.map(req => (
+                    <div className="sa-inbox-row" key={req.id}>
+                      <div className="sa-inbox-main">
+                        <div className="sa-inbox-row-top">
+                          <span className="sa-dot tone-warn" aria-hidden="true" />
+                          <span className="sa-inbox-row-title">
+                            {req.projectTitle || req.projectId} → <code className="sa-inbox-code">{req.dependsOnProjectId}</code>
+                          </span>
+                        </div>
+                        <div className="sa-inbox-meta">
+                          {req.requestedByUsername && <span>申请人 @{req.requestedByUsername}</span>}
+                          {req.reason && <span className="sa-inbox-reason">· {req.reason}</span>}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="vl-btn sm sa-inbox-action"
+                        onClick={() => openProjectTabById(req.projectId, "dependencies")}
+                      >
+                        前往审批 <ArrowUpRight size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {section === "projects" && !activeProject && (
         <ProjectListView

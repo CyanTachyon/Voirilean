@@ -936,7 +936,7 @@ export function AgentRunDrawer({
           ) : <div className="agent-sys-pill"><span>终止原因：<code>{run.stopReason}</code></span></div>)}
 
           {!isActive && isOwner && run?.resumable && (
-            <div className="vl-dep-box" style={{ padding: "12px 14px", borderRadius: 14, background: "var(--surface-2)" }}>
+            <div className="vl-dep-box" style={{ padding: "12px 14px", borderRadius: 10, background: "var(--surface-2)" }}>
               <div className="vl-dep-head">
                 <span className="vl-dep-hint">
                   当前运行尚未完成目标（已完成 {run.cardsCompleted}/{run.maxCards}），可原地接续、延续步数与 Token 累计
@@ -958,7 +958,6 @@ export function AgentRunDrawer({
                 placeholder="给运行中的 Agent 发送实时引导消息…" aria-label="发送实时引导消息"
               />
               <div className="agent-composer-bar">
-                <span className="agent-composer-hint">Enter 发送 · Shift+Enter 换行 · 将在下一轮注入对话上下文</span>
                 <div className="agent-composer-actions">
                   {run && (
                     <div className={`agent-popover-anchor${pinnedPopover === "ctx" ? " is-open" : ""}`} onClick={e => e.stopPropagation()}>

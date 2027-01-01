@@ -1,8 +1,10 @@
 import { triggerBlobDownload } from "./browser";
 import type {
+  AdminInboxResponse,
   AdminMarkCardStatusResponse,
   AgentRunsPageResponse,
   ApiResponse,
+  GlobalPulseResponse,
   JobLogSlice,
   OpsJobRow,
   PanelCardDetailResponse,
@@ -378,3 +380,9 @@ export const cancelJob = (jobId: string, reason?: string): Promise<void> =>
 
 export const forceCloseSession = (sessionId: string, reason?: string): Promise<void> =>
   postJson(`/api/admin/sessions/${encodeURIComponent(sessionId)}/force_close`, { reason: reason?.trim() || undefined });
+
+export const fetchGlobalPulse = (signal?: AbortSignal): Promise<GlobalPulseResponse> =>
+  apiFetch<GlobalPulseResponse>("/api/pulse", { cache: "no-store", signal });
+
+export const fetchAdminInbox = (signal?: AbortSignal): Promise<AdminInboxResponse> =>
+  apiFetch<AdminInboxResponse>("/api/admin/inbox", { cache: "no-store", signal });

@@ -532,7 +532,7 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
           outputParts.push(highlightCodeBlockHtml(codeBody.replace(/^\r?\n/, ""), codeLang));
         } else {
           context.warnings.add(`环境 ${environment} 使用原文展示。`);
-          outputParts.push(`<details class="tex-fallback"><summary>TeX 原始环境：${escapeHtml(environment)}（点击展开源码）</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
+          outputParts.push(`<details class="tex-fallback"><summary>TeX 原始环境：${escapeHtml(environment)}</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
         }
         index = content.end; continue;
       }

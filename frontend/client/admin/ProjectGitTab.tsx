@@ -62,7 +62,7 @@ export function GitConfigFields({ config, onChange }: {
           {config.remotes.length > 0 && (
             <div className="vl-ext-dep-list">
               {config.remotes.map((r, idx) => (
-                <div key={idx} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
+                <div key={idx} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
                   <div className="vl-ext-dep-row" style={{ padding: 0, border: "none", background: "transparent" }}>
                     <label><span>名称</span><input required value={r.name} onChange={e => patchRemote(idx, { name: e.target.value })} placeholder="origin" /></label>
                     <label><span>HTTPS URL</span><input required value={r.url} onChange={e => patchRemote(idx, { url: e.target.value })} placeholder="https://github.com/owner/repo.git" /></label>
@@ -225,7 +225,7 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
                   {liveCfg.remotes.map((r, idx) => {
                     const rst = st?.remoteStates?.[r.name];
                     return (
-                      <div key={idx} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
+                      <div key={idx} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
                         <div className="vl-dep-head">
                           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                             <strong>{r.name}</strong>

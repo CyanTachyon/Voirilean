@@ -6,7 +6,8 @@ import {
   tokenizeCodeLines,
 } from "../client/highlight";
 import { renderInlineMathHtml, renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
-import { buildModuleImportEdges } from "../client/lean/LeanShared";
+import { buildModuleImportEdges, layerColor } from "../client/lean/LeanShared";
+import { buildLeanBloomLayout, computeDirectionalCone, resolveLeanNodeRgb } from "../client/lean/leanLayout";
 import { computeProgressPercent, formatProgressPercent, formatTokens, liveDuration, middleTruncatePath } from "../client/format";
 import {
   CARD_KIND_LABELS,
@@ -27,6 +28,14 @@ import {
   buildCardDagLayout,
   buildGalaxyBodies,
   buildUniverseGalaxies,
+  buildGalaxyOrientationBasis,
+  evaluateUniverseGalaxyCenter,
+  transformLocalToGalaxyWorld,
+  evaluateSpacetimeWellY,
+  evaluateSpacetimeSlopeAngle,
+  UNIVERSE_REF_BASIN_SCALE,
+  UNIVERSE_ORIGIN_POS,
+  UNIVERSE_ORBIT_SPEED,
   CARD_DAG_NODE_H,
   CARD_DAG_NODE_W,
   effectiveOrbitRadius,
@@ -36,6 +45,7 @@ import {
 } from "../client/cosmos/cosmosLayout";
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
 import { agentRunElapsedSec, durationInputToMinutes, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
+import { formatCompactElapsed, formatModelShort, inferModelFamily, resolveDispatchCardStatus, resolveExecutionBandTone } from "../client/mission/DispatchCardIcons";
 import type { AgentRunEventDto, ProgressNode, ProjectSummary } from "../client/schema";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -418,10 +428,43 @@ for (let i = 0; i < galaxies.length; i++) {
     );
   }
 }
-const avgX = galaxies.reduce((s, g) => s + g.center[0], 0) / galaxies.length;
-const avgY = galaxies.reduce((s, g) => s + g.center[1], 0) / galaxies.length;
-const avgZ = galaxies.reduce((s, g) => s + g.center[2], 0) / galaxies.length;
-assert(Math.hypot(avgX, avgY, avgZ) < 1e-5, `galaxy cluster centroid must be centered near origin, got (${avgX},${avgY},${avgZ})`);
+// The primordial well is independent of the galaxy centroid, including for one project.
+const solo = buildUniverseGalaxies([sampleProjects[0]!])[0]!;
+assert(solo.orbitR >= 3200 && Math.hypot(...UNIVERSE_ORIGIN_POS) === 0, "single project must orbit the origin");
+const quarter = evaluateUniverseGalaxyCenter(solo, Math.PI / (2 * UNIVERSE_ORBIT_SPEED));
+assert(Math.hypot(quarter[0] + solo.center[2], quarter[2] - solo.center[0]) < 1e-8, "quarter orbit must rotate XZ");
+const crowded = buildUniverseGalaxies(Array.from({ length: 50 }, (_, i) => ({
+  ...sampleProjects[0]!, id: "large-" + i, totalCards: 4000,
+})));
+for (const g of [solo, ...galaxies, ...crowded]) {
+  const height = (r: number) => evaluateSpacetimeWellY(r, UNIVERSE_REF_BASIN_SCALE);
+  assert(Math.abs(g.orbitY - height(g.orbitR)) < 1e-6, "galaxy center must sit on the same basin at every scale");
+  const slope = Math.atan((height(g.orbitR + 0.01) - height(g.orbitR - 0.01)) / 0.02);
+  assert(Math.abs(slope - evaluateSpacetimeSlopeAngle(g.orbitR, UNIVERSE_REF_BASIN_SCALE)) < 1e-8, "radial derivative");
+  assert(g.tilt >= 0 && g.tilt <= Math.PI * 6.5 / 180 && Math.abs(g.tilt - Math.min(Math.PI / 30, slope * 0.38)) < 1e-8, "damped inclination");
+}
+for (const [i, g] of crowded.entries()) {
+  assert(g.orbitR >= Math.max(3200, g.radius + 1600), "orbital bounds");
+  for (const time of [0, 1324, 1e9]) {
+    const p = evaluateUniverseGalaxyCenter(g, time);
+    assert(Math.abs(Math.hypot(p[0], p[2]) - g.orbitR) < 1e-8 && p[1] === g.orbitY, "orbit must preserve radius and height");
+    const normal = buildGalaxyOrientationBasis(g, 1, time)[1];
+    assert(Math.abs((normal[0] * p[0] + normal[2] * p[2]) / g.orbitR + Math.sin(g.tilt)) < 1e-8, "orbiting normal must face inward");
+    for (let j = 0; j < i; ++j) {
+      const other = crowded[j]!;
+      const q = evaluateUniverseGalaxyCenter(other, time);
+      assert(Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > g.radius + other.radius + 1500, "orbit clearance");
+    }
+  }
+}
+for (const weight of [0, 1e-8, 0.5, 1]) {
+  const basis = buildGalaxyOrientationBasis(solo, weight);
+  const p = transformLocalToGalaxyWorld([3, 4, 12], quarter, basis);
+  const delta = p.map((x, i) => x - quarter[i]!);
+  assert(Math.abs(Math.hypot(...delta) - 13) < 1e-8, "tilt must preserve local distances");
+  assert(Math.abs(basis[1][1] - Math.cos(weight * solo.tilt)) < 1e-8, "tilt must level smoothly");
+  if (weight < 1e-6) assert(delta[0] === 3 && delta[1] === 4 && delta[2] === 12, "level basis must be identity");
+}
 
 // 7d2. Unified project ordering: ACTIVE -> COMPLETED -> ARCHIVED, then createdAt ASC, tie-break by id
 const mixedProjects: ProjectSummary[] = [
@@ -877,9 +920,14 @@ for (const t of [0, 31.4, 173.8]) {
   }
 }
 
-// 8. All 9 WebGL2 shaders syntax sanity (#version 300 es + balanced braces + zero fake skybox star dots)
+// 8. WebGL2 shaders syntax sanity (#version 300 es + balanced braces + zero fake skybox star dots)
 const shaderEntries = Object.entries(SHADER_SOURCES);
-assert(shaderEntries.length === 9, `expected 9 shaders (no fake spiral shaders), got ${shaderEntries.length}`);
+assert(shaderEntries.length === 15, "missing WebGL2 shader stages");
+assert(!("COSMIC_ORIGIN_FS" in SHADER_SOURCES) && !("TIME_SLICE_FS" in SHADER_SOURCES) && !("TIME_SLICE_VS" in SHADER_SOURCES), "no origin billboard or sky slices");
+assert(SHADER_SOURCES.BULK_STRATA_FS.includes("fwidth("), "strata need derivative antialiasing");
+for (const [name, src] of shaderEntries) {
+  assert(src.includes("acesToneMap(") === (name === "COMPOSITE_FS"), "only the composite may tone map " + name);
+}
 assert(
   !SHADER_SOURCES.SKYBOX_FS.includes("cell1") && !SHADER_SOURCES.SKYBOX_FS.includes("220.0"),
   "SKYBOX_FS must not draw procedural white background dots",
@@ -946,8 +994,12 @@ for (const file of walkFiles(clientDir)) {
 // 9b. Automated CSS Class Completeness Gate (0 undefined static classes in frontend/client/**/*.tsx)
 const stylesCss = readFileSync(join(clientDir, "styles.css"), "utf8");
 const definedClasses = new Set<string>();
-for (const m of stylesCss.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
-  definedClasses.add(m[1]!);
+for (const file of walkFiles(clientDir)) {
+  if (!file.endsWith(".css")) continue;
+  const cssSrc = readFileSync(file, "utf8");
+  for (const m of cssSrc.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+    definedClasses.add(m[1]!);
+  }
 }
 const missingCssByFile: string[] = [];
 for (const file of walkFiles(clientDir)) {
@@ -996,11 +1048,12 @@ const cardDagCanvasSrc = readFileSync(join(clientDir, "cosmos/CardDagCanvas.tsx"
 const leanSpectralSrc = readFileSync(join(clientDir, "lean/LeanSpectralGraph2D.tsx"), "utf8");
 const panZoomSrc = readFileSync(join(clientDir, "usePanZoom2D.ts"), "utf8");
 const cardDownBody = cardDagCanvasSrc.match(/const onPointerDown =[\s\S]*?\n  \};/)?.[0] || "";
-const leanDownBody = leanSpectralSrc.match(/const on2DDown =[\s\S]*?\n  \};/)?.[0] || "";
+const leanDownBody = leanSpectralSrc.match(/const onDown =[\s\S]*?\n    \};/)?.[0] || "";
 const panZoomDownBody = panZoomSrc.match(/const onPointerDown =[\s\S]*?\n  \};/)?.[0] || "";
 assert(cardDagCanvasSrc.includes("<canvas"), "CardDagCanvas must render 2D card DAG via HTML5 <canvas>");
 assert(cardDownBody.length > 0 && !cardDownBody.includes("setPointerCapture"), "CardDagCanvas onPointerDown must not eagerly call setPointerCapture (swallows clicks)");
-assert(leanDownBody.length > 0 && !leanDownBody.includes("setPointerCapture"), "LeanSpectralGraph2D on2DDown must not eagerly call setPointerCapture (swallows SVG <g> clicks)");
+assert(leanSpectralSrc.includes("<canvas"), "LeanSpectralGraph2D must render 2D module graph via HTML5 <canvas>");
+assert(leanDownBody.length > 0 && !leanDownBody.includes("setPointerCapture"), "LeanSpectralGraph2D onDown must not eagerly call setPointerCapture (swallows clicks)");
 assert(panZoomDownBody.length > 0 && !panZoomDownBody.includes("setPointerCapture"), "usePanZoom2D onPointerDown must not eagerly call setPointerCapture (swallows SVG <g> clicks)");
 
 // 9f. Semantic tone mappers (CardDossierDrawer reads feedbackId/feedbackKind/feedbackReason directly from API)
@@ -1084,9 +1137,113 @@ assert(projectListSrc.includes("重编译预热") && projectListSrc.includes("bu
 assert(settingsTabSrc.includes("一键重编译校验 + 预热缓存") && settingsTabSrc.includes("强制全量重编"), "ProjectSettingsTab must expose rebuild and clean-rebuild controls");
 assert(missionSrc.includes("if (!j.sessionId) continue;"), "MissionControlView must guard null sessionId for REBUILD jobs");
 
-// 11. Verify redesigned full-width MissionControl card board & JobDetailDrawer
+// 11. Verify redesigned Dispatch Center (调度中心) lightweight two-column layout, signature cards & JobDetailDrawer
 const jobDrawerSrc = readFileSync(resolve(clientDir, "mission/JobDetailDrawer.tsx"), "utf8");
-assert(missionSrc.includes("mission-card-grid") && !missionSrc.includes("mission-split"), "MissionControlView must use full-width card grid layout");
+const dispatchCssSrc = readFileSync(resolve(clientDir, "mission/dispatchCenter.css"), "utf8");
+const dispatchJobsSrc = readFileSync(resolve(clientDir, "mission/DispatchJobsView.tsx"), "utf8");
+const dispatchJobsCssSrc = readFileSync(resolve(clientDir, "mission/dispatchJobs.css"), "utf8");
+assert(
+  missionSrc.includes("dc-cards-grid") &&
+    missionSrc.includes("dc-ready-rail") &&
+    missionSrc.includes("dc-ready-group") &&
+    missionSrc.includes("readyKindFilter") &&
+    missionSrc.includes("dc-agent-band") &&
+    missionSrc.includes("dc-exec-band") &&
+    missionSrc.includes("dc-exec-deck") &&
+    missionSrc.includes("dc-exec-pager") &&
+    missionSrc.includes("dc-filter-popover") &&
+    missionSrc.includes("dc-stamp") &&
+    missionSrc.includes("dc-hist-ledger") &&
+    missionSrc.includes("dc-hist-row") &&
+    missionSrc.includes("dc-hist-gantt") &&
+    missionSrc.includes("DispatchJobsView") &&
+    missionSrc.includes("dc-view-tabs") &&
+    missionSrc.includes('"jobs"') &&
+    missionSrc.includes("证明卡") &&
+    missionSrc.includes("作业") &&
+    missionSrc.includes("jobKindShortLabel") &&
+    missionSrc.includes("formatCompactElapsed") &&
+    missionSrc.includes("DispatchCardIcons") &&
+    !missionSrc.includes("CardCornerPattern") &&
+    !missionSrc.includes("ProviderAvatar") &&
+    !missionSrc.includes("mission-split"),
+  "MissionControlView must render v6+ Dispatch Center unified cards grid, managed agent telemetry band, multi-job flip deck, execution band, filter popover, managed stamp, hairline history ledger with mineral timing bar, grouped READY rail, and DispatchJobsView switcher without corner watermark or circle avatar",
+);
+assert(
+  dispatchJobsSrc.includes("dj-grid") &&
+    dispatchJobsSrc.includes("dj-card") &&
+    dispatchJobsSrc.includes("dj-stage-pill") &&
+    dispatchJobsSrc.includes("dj-bar") &&
+    dispatchJobsSrc.includes("activeStepStartedAt") &&
+    dispatchJobsSrc.includes("fetchOperationsHistory") &&
+    dispatchJobsSrc.includes('lane: "formal"') &&
+    dispatchJobsSrc.includes('lane: "other"') &&
+    dispatchJobsSrc.includes("dj-divider") &&
+    dispatchJobsSrc.includes("dj-result-pill") &&
+    dispatchJobsSrc.includes("is-finished") &&
+    dispatchJobsSrc.includes("验收") &&
+    dispatchJobsSrc.includes("诊断与检查"),
+  "DispatchJobsView must render two-column acceptance/other layout with flat cards, stage-timer pills, progress bars, exact activeStepStartedAt, and per-column finished history",
+);
+assert(
+  !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(dispatchCssSrc) &&
+    !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(dispatchJobsCssSrc),
+  "dispatchCenter.css and dispatchJobs.css must not use thick (>=2px) directional accent-stripe borders",
+);
+assert(
+  formatCompactElapsed(42) === "42s" &&
+    formatCompactElapsed(3264) === "54m 24s" &&
+    formatCompactElapsed(12785) === "3h 33m" &&
+    formatCompactElapsed(93600) === "1d 2h" &&
+    formatCompactElapsed(null) === "—",
+  "formatCompactElapsed must format seconds, minutes, hours, days, and null cleanly",
+);
+assert(
+  inferModelFamily("anthropic/claude-sonnet-4") === "claude" &&
+    inferModelFamily("gpt-5.3-codex") === "openai" &&
+    inferModelFamily("gemini-3-pro") === "gemini" &&
+    inferModelFamily("deepseek-reasoner") === "deepseek" &&
+    inferModelFamily("kimi-k2") === "kimi" &&
+    inferModelFamily("qwen3-coder") === "qwen" &&
+    inferModelFamily("glm-4.5") === "glm" &&
+    inferModelFamily(null) === "external",
+  "inferModelFamily must classify known model families and fallback to external",
+);
+assert(
+  formatModelShort("anthropic/claude-sonnet-4", "high") === "claude-sonnet-4 · high" &&
+    formatModelShort("gpt-5.3-codex", "off") === "gpt-5.3-codex" &&
+    formatModelShort(null) === "外部工作区",
+  "formatModelShort must strip vendor prefix and hide off reasoning effort",
+);
+const accStatus = resolveDispatchCardStatus(
+  "active",
+  { kind: "ACCEPTANCE", state: "running", phase: "compiling" },
+  { label: "编译主库", pct: 68, countText: "142 / 210 (68%)" },
+);
+const queuedStatus = resolveDispatchCardStatus(
+  "active",
+  { kind: "CHECK", state: "queued", phase: "queued" },
+  { label: "排队等待", pct: 8 },
+);
+const idleStatus = resolveDispatchCardStatus("active", null, null);
+const splitStatus = resolveDispatchCardStatus("active", { kind: "SPLIT_TYPECHECK", state: "queued", phase: "queued" }, null);
+assert(
+  accStatus.tone === "ochre" && accStatus.ringMode === "progress" && accStatus.pct === 68 &&
+    queuedStatus.ringMode === "queued" && queuedStatus.pct === null &&
+    splitStatus.tone === "plum" && splitStatus.ringMode === "queued" &&
+    idleStatus.tone === "jade" && idleStatus.ringMode === "active",
+  "resolveDispatchCardStatus must map acceptance/split/queued/idle claims to accurate ring modes and tones",
+);
+assert(
+  resolveExecutionBandTone({ kind: "ACCEPTANCE", state: "queued", phase: "queued", activeStepLabel: "排队等待" }) === "muted" &&
+    resolveExecutionBandTone({ kind: "CHECK", state: "running", phase: "source_check", activeStepLabel: "源码安全检查" }) === "sage" &&
+    resolveExecutionBandTone({ kind: "CHECK", state: "running", phase: "syncing", activeStepLabel: "同步源码" }) === "sage" &&
+    resolveExecutionBandTone({ kind: "CHECK", state: "running", phase: "seeding", activeStepLabel: "同步构建缓存" }) === "plum" &&
+    resolveExecutionBandTone({ kind: "CHECK", state: "running", phase: "compiling", activeStepLabel: "目标文件编译" }) === "celadon" &&
+    resolveExecutionBandTone({ kind: "ACCEPTANCE", state: "running", phase: "full_build", activeStepLabel: "编译主库与目标契约" }) === "ochre" &&
+    resolveExecutionBandTone({ kind: "ACCEPTANCE", state: "running", phase: "axiom_audit", activeStepLabel: "显式公理审计" }) === "jade",
+  "resolveExecutionBandTone must assign distinct mineral tones to each execution stage",
+);
 assert(missionSrc.includes("JobDetailDrawer") && missionSrc.includes("handleOpenCardFromMission"), "MissionControlView must wire both JobDetailDrawer and CardDossierDrawer");
 assert(schemaSrc.includes("interface PanelJobDetailResponse") && schemaSrc.includes("interface JobAttemptRecord") && schemaSrc.includes("interface JobStepRecord"), "schema.ts must define PanelJobDetailResponse, JobAttemptRecord, and JobStepRecord");
 assert(jobDrawerSrc.includes("useSseResource") && jobDrawerSrc.includes("/detail") && jobDrawerSrc.includes("查看日志") && jobDrawerSrc.includes("job-stepper") && jobDrawerSrc.includes("job-step-progress-track"), "JobDetailDrawer must render collapsible attempts, vertical stepper progress bars, and log toggle");
@@ -1100,6 +1257,28 @@ assert(computeProgressPercent(8687, 8687) === 100 && formatProgressPercent(100) 
 
 // 12. Verify admin TERMINAL rollback-to-GENESIS controls in CardDossierDrawer & CardsTab
 const cardDossierSrc = readFileSync(resolve(clientDir, "dossier/CardDossierDrawer.tsx"), "utf8");
+const cardDossierCssSrc = readFileSync(resolve(clientDir, "dossier/cardDossier.css"), "utf8");
+const jobDetailCssSrc = readFileSync(resolve(clientDir, "mission/jobDetail.css"), "utf8");
+assert(
+  cardDossierSrc.includes('import "./cardDossier.css"') &&
+    cardDossierSrc.includes("cd-drawer") &&
+    cardDossierSrc.includes("cd-tabs") &&
+    cardDossierSrc.includes("cd-ledger") &&
+    cardDossierSrc.includes("cd-lineage") &&
+    !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(cardDossierCssSrc) &&
+    !cardDossierCssSrc.includes("border-left-color:"),
+  "CardDossierDrawer must use cardDossier.css flat mineral hairline layout without thick directional accent stripes",
+);
+assert(
+  jobDrawerSrc.includes('import "./jobDetail.css"') &&
+    jobDrawerSrc.includes("jd-drawer") &&
+    jobDrawerSrc.includes("jd-tabs") &&
+    jobDrawerSrc.includes("jd-timing-hero") &&
+    jobDrawerSrc.includes("jd-attempts") &&
+    !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(jobDetailCssSrc) &&
+    !jobDetailCssSrc.includes("border-left-color:"),
+  "JobDetailDrawer must use jobDetail.css flat mineral hairline layout without thick directional accent stripes",
+);
 const cardsTabSrc = readFileSync(resolve(clientDir, "admin/CardsTab.tsx"), "utf8");
 assert(
   cardDossierSrc.includes("canRollbackToGenesis") && cardDossierSrc.includes('handleRollback("rollback_to_genesis")') && cardDossierSrc.includes("退回 GENESIS"),
@@ -1208,12 +1387,24 @@ const computeGridSrc = readFileSync(resolve(clientDir, "grid/ComputeGridView.tsx
 const agentProfilesSrc = readFileSync(resolve(clientDir, "AgentProfilesTab.tsx"), "utf8");
 const appSrc = readFileSync(resolve(clientDir, "App.tsx"), "utf8");
 assert(
-  parseAccountTab("agent") === "agent" &&
-    parseAccountTab("unknown") === "profile" &&
-    viewURL("account", { tab: "worker" }) === "/?view=account&tab=worker" &&
-    parseInitialLocation("?view=account&tab=mcp").view === "account" &&
-    parseInitialLocation("?view=account&tab=mcp").accountTab === "mcp",
-  "navigation helpers must parse and format account view & tabs cleanly",
+  parseAccountTab("onboarding") === "onboarding" &&
+    parseAccountTab("llm") === "llm" &&
+    parseAccountTab("security") === "security" &&
+    parseAccountTab("unknown") === "security" &&
+    viewURL("account", { tab: "onboarding" }) === "/?view=account&tab=onboarding" &&
+    parseInitialLocation("?view=account&tab=llm").view === "account" &&
+    parseInitialLocation("?view=account&tab=llm").accountTab === "llm",
+  "navigation helpers must parse and format 3-group settings view & tabs cleanly",
+);
+assert(
+  schemaSrc.includes("interface AdminInboxResponse") &&
+    readFileSync(resolve(clientDir, "api.ts"), "utf8").includes("fetchAdminInbox") &&
+    appSrc.includes("canAccessGovernance") &&
+    readFileSync(resolve(clientDir, "CommandPalette.tsx"), "utf8").includes("canAccessGovernance") &&
+    adminPanelSrc.includes("sa-inbox") &&
+    accountViewSrc.includes("接入配置") &&
+    accountViewSrc.includes("OpenJDK 17 JRE 预准备"),
+  "Settings 3-group onboarding, role-scoped governance, and admin inbox wiring must stay intact",
 );
 assert(
   schemaSrc.includes("interface UserLlmProfileView") &&
@@ -1239,7 +1430,7 @@ assert(
     cardDossierSrc.includes("回滚整次拆卡") &&
     adminPanelSrc.includes("SystemSettingsTab") &&
     !appSrc.includes("WorkspaceModal") &&
-    !appSrc.includes("参与协作") &&
+    appSrc.includes('<span className="vl-login-full">参与协作</span>') &&
     agentProfilesSrc.includes("/api/agent/providers") &&
     agentProfilesSrc.includes("/api/agent/oauth/start") &&
     agentDrawerSrc.includes("export function StartAgentModal") &&
@@ -1262,6 +1453,12 @@ assert(
     appSrc.includes("onConsumeCameraCmd") &&
     computeGridSrc.includes("Lean 作业并发槽位") &&
     computeGridSrc.includes("算力配额与本地缓存") &&
+    computeGridSrc.includes("grid-ledger") &&
+    computeGridSrc.includes("grid-lanes") &&
+    computeGridSrc.includes("grid-job-row") &&
+    computeGridSrc.includes("grid-tele-grid") &&
+    readFileSync(resolve(clientDir, "grid/computeGrid.css"), "utf8").includes("--grid-celadon") &&
+    readFileSync(resolve(clientDir, "grid/computeGrid.css"), "utf8").includes("@keyframes grid-row-surge") &&
     computeGridSrc.includes("<Modal") &&
     schemaSrc.includes("interface WorkerCapacityConfig") &&
     schemaSrc.includes("capacityConfig: WorkerCapacityConfig;") &&
@@ -1356,10 +1553,36 @@ assert(
   "SystemSettingsTab must expose DEEPSEEK webSearch provider, mcpServers editor, and /api/admin/mcp/test",
 );
 assert(
-  leaderboardSrc.includes("算力贡献") && leaderboardSrc.includes("/api/leaderboard/compute") && leaderboardSrc.includes("SlidingTabs"),
-  "Leaderboard must provide tasks/compute SlidingTabs and wire /api/leaderboard/compute",
+  leaderboardSrc.includes("算力贡献") &&
+    leaderboardSrc.includes("/api/leaderboard/compute") &&
+    leaderboardSrc.includes('role="tablist"') &&
+    leaderboardSrc.includes("vl-lb-tab"),
+  "Leaderboard must provide tasks/compute borderless tabs and wire /api/leaderboard/compute",
+);
+assert(
+  leaderboardSrc.includes("SlideOverDrawer") &&
+    leaderboardSrc.includes("vl-lb-ledger") &&
+    leaderboardSrc.includes("vl-lb-popover") &&
+    leaderboardSrc.includes("vl-lb-podium") &&
+    leaderboardSrc.includes("user?: UserProfile | null") &&
+    leaderboardSrc.includes("theme?: ThemeMode") &&
+    !leaderboardSrc.includes("leaderboard-rank") &&
+    !leaderboardSrc.includes("formatCompactBreakdown") &&
+    !leaderboardSrc.includes("RealmMotifSvg"),
+  "Leaderboard must use open hairline ledger, floating hover popover without single-kanji abbreviations or corner motifs, SlideOverDrawer, podium, and user/theme props",
+);
+assert(
+  navSrc.includes('title: "贡献榜"') &&
+    stylesCss.includes(".vl-lb-podium") &&
+    stylesCss.includes(".vl-lb-comp-bar") &&
+    stylesCss.includes(".leaderboard-pagination") &&
+    stylesCss.includes(".leaderboard-note-disclosure") &&
+    stylesCss.includes(".leaderboard-title-clamp") &&
+    !stylesCss.includes(".leaderboard-rank.rank-1"),
+  "Navigation must rename people domain to 贡献榜, styles.css must define .vl-lb-* rules, drop glowing rank badges, and preserve cross-page .leaderboard-* classes",
 );
 const statsViewSrc = readFileSync(resolve(clientDir, "stats/StatsView.tsx"), "utf8");
+const statsCssPath = resolve(clientDir, "stats/statsView.css");
 assert(
   formatTokens(0) === "0" &&
     formatTokens(950) === "950" &&
@@ -1369,11 +1592,17 @@ assert(
     viewURL("stats") === "/?view=stats" &&
     parseInitialLocation("?view=stats").view === "stats" &&
     navSrc.includes('id: "stats"') &&
-    appSrc.includes('StatsView') &&
+    appSrc.includes("StatsView") &&
+    existsSync(statsCssPath) &&
+    statsViewSrc.includes('import "./statsView.css"') &&
+    statsViewSrc.includes("st-workspace") &&
     statsViewSrc.includes("/api/stats/usage") &&
     statsViewSrc.includes("StackedBarChart") &&
-    stylesCss.includes(".vl-stats-root"),
-  "StatsView 6th domain, formatTokens, navigation, and /api/stats/usage wiring must stay intact",
+    !statsViewSrc.includes("/ {ov.cardsTotal") &&
+    !statsViewSrc.includes("cardsTotal") &&
+    !stylesCss.includes(".vl-stats-grid-5") &&
+    !stylesCss.includes(".vl-stats-chart-svg"),
+  "StatsView 6th domain, statsView.css, sharp-bar StackedBarChart, no total card denominator, formatTokens, navigation, and /api/stats/usage wiring must stay intact",
 );
 assert(
   appSrc.includes("<ToastHost />") &&
@@ -1388,17 +1617,164 @@ assert(
   "Global ToastHost and 3D CosmosCanvas camera snapshot persistence must stay intact",
 );
 
-// 18b. patchJobProgressRow clears stale previous-step counts on step transition
+// 18b. patchJobProgressRow clears stale previous-step counts & updates/preserves activeStepStartedAt cleanly
 const patchedProgress = patchJobProgressRow(
-  { phase: "seeding", attempt: 1, activeStepLabel: "同步构建缓存", activeStepProgressCurrent: 169, activeStepProgressTotal: 169, activeStepProgressUnit: "modules" },
-  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译" },
+  {
+    phase: "seeding",
+    attempt: 1,
+    activeStepLabel: "同步构建缓存",
+    activeStepProgressCurrent: 169,
+    activeStepProgressTotal: 169,
+    activeStepProgressUnit: "modules",
+    activeStepStartedAt: 1000,
+  },
+  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译", activeStepStartedAt: 1042 },
+);
+const patchedSameStepNoTs = patchJobProgressRow(
+  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译", activeStepProgressCurrent: 1, activeStepProgressTotal: 4, activeStepStartedAt: 1042 },
+  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译", activeStepProgressCurrent: 2, activeStepProgressTotal: 4 },
+);
+const patchedStepClearedTs = patchJobProgressRow(
+  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译", activeStepStartedAt: 1042 },
+  { phase: "axiom_audit", attempt: 1, activeStepLabel: "显式公理审计" },
 );
 assert(
   patchedProgress?.activeStepLabel === "目标文件编译" &&
     patchedProgress.activeStepProgressCurrent === null &&
     patchedProgress.activeStepProgressTotal === null &&
-    patchedProgress.activeStepProgressUnit === null,
-  `patchJobProgressRow must clear stale progress counts on step transition: ${JSON.stringify(patchedProgress)}`,
+    patchedProgress.activeStepProgressUnit === null &&
+    patchedProgress.activeStepStartedAt === 1042 &&
+    patchedSameStepNoTs?.activeStepStartedAt === 1042 &&
+    patchedStepClearedTs?.activeStepStartedAt === null,
+  `patchJobProgressRow must clear stale progress counts on step transition and manage activeStepStartedAt: ${JSON.stringify({ patchedProgress, patchedSameStepNoTs, patchedStepClearedTs })}`,
+);
+
+// 18c. MissionAnalyticsTab Guofeng Mineral Hairline Cockpit structure & legacy cleanup
+const missionAnalyticsCssPath = resolve(clientDir, "mission/missionAnalytics.css");
+const missionAnalyticsSrc = readFileSync(resolve(clientDir, "mission/MissionAnalyticsTab.tsx"), "utf8");
+assert(
+  existsSync(missionAnalyticsCssPath) &&
+    missionAnalyticsSrc.includes('import "./missionAnalytics.css"') &&
+    missionAnalyticsSrc.includes("ma-workspace") &&
+    missionAnalyticsSrc.includes("onBack") &&
+    missionAnalyticsSrc.includes("scaleMode") &&
+    missionAnalyticsSrc.includes("selectedNodeName") &&
+    missionAnalyticsSrc.includes("ma-wf-detail") &&
+    !missionAnalyticsSrc.includes("vl-card") &&
+    !missionAnalyticsSrc.includes("dossier-kpi") &&
+    !missionAnalyticsSrc.includes("vl-slow-row") &&
+    missionSrc.includes('onBack={() => setView("board")}') &&
+    !stylesCss.includes(".mission-analytics-grid") &&
+    !stylesCss.includes(".vl-slow-detail-box") &&
+    !stylesCss.includes(".vl-slow-row"),
+  "MissionAnalyticsTab hairline cockpit, missionAnalytics.css, onBack single-row masthead, shared-scale toggle, node cross-filter, and legacy CSS removal must stay intact",
+);
+
+// 18d. Lean 3D Phyllotaxis Proof Bloom (墨莲涌泉) DAG layout, cycle safety, high-scale budget & dual-realm palette
+const bloomDagMods: import("../client/schema").LeanModule[] = [
+  { id: "src.Demo.Specs.Base", path: "src/Demo/Specs/Base.lean", imports: ["Mathlib.Data.Nat.Basic"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 12, declarationIndex: [] },
+  { id: "src.Demo.Impl.Sieve.A", path: "src/Demo/Impl/Sieve/A.lean", imports: ["Demo.Specs.Base"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 20, declarationIndex: [] },
+  { id: "src.Demo.Impl.Sieve.B", path: "src/Demo/Impl/Sieve/B.lean", imports: ["Demo.Impl.Sieve.A", "Demo.Specs.Base"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 18, declarationIndex: [] },
+  { id: "src.Targets.Main", path: "src/Targets/Main.lean", imports: ["Demo.Impl.Sieve.B"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 6, declarationIndex: [] },
+  { id: "docs.Scratch", path: "docs/Scratch.lean", imports: [], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 3, declarationIndex: [] },
+];
+const bloomLayout = buildLeanBloomLayout(bloomDagMods);
+assert(
+  bloomLayout.maxDepth === 3 &&
+    bloomLayout.nodes.every(nd => Number.isFinite(nd.x) && Number.isFinite(nd.y) && Number.isFinite(nd.z)),
+  `bloom layout must compute true DAG depth 3 with finite coords, got maxDepth=${bloomLayout.maxDepth}`,
+);
+const baseIdx = bloomLayout.nodeIndexById.get("src.Demo.Specs.Base")!;
+const sieveAIdx = bloomLayout.nodeIndexById.get("src.Demo.Impl.Sieve.A")!;
+const sieveBIdx = bloomLayout.nodeIndexById.get("src.Demo.Impl.Sieve.B")!;
+const mainIdx = bloomLayout.nodeIndexById.get("src.Targets.Main")!;
+const scratchIdx = bloomLayout.nodeIndexById.get("docs.Scratch")!;
+assert(
+  bloomLayout.nodes[baseIdx]!.topoDepth === 0 &&
+    bloomLayout.nodes[baseIdx]!.externalImportCount === 1 &&
+    bloomLayout.nodes[sieveAIdx]!.topoDepth === 1 &&
+    bloomLayout.nodes[sieveBIdx]!.topoDepth === 2 &&
+    bloomLayout.nodes[mainIdx]!.topoDepth === 3 &&
+    bloomLayout.nodes[scratchIdx]!.isolated === true,
+  "bloom layout must track exact topoDepth, external imports, and isolated modules",
+);
+const coneA = computeDirectionalCone(bloomLayout.edges, sieveAIdx);
+assert(
+  coneA.upstreamNodes.has(baseIdx) &&
+    coneA.downstreamNodes.has(sieveBIdx) &&
+    coneA.downstreamNodes.has(mainIdx) &&
+    !coneA.upstreamNodes.has(mainIdx),
+  "computeDirectionalCone must separate upstream and downstream modules",
+);
+// Cycle safety check
+const cyclicLayout = buildLeanBloomLayout([
+  { id: "src.C.A", path: "src/C/A.lean", imports: ["C.B"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 2, declarationIndex: [] },
+  { id: "src.C.B", path: "src/C/B.lean", imports: ["C.A"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 2, declarationIndex: [] },
+]);
+assert(
+  cyclicLayout.nodes.length === 2 &&
+    cyclicLayout.nodes.every(nd => Number.isFinite(nd.x) && Number.isFinite(nd.y) && Number.isFinite(nd.z) && Number.isFinite(nd.depthNorm)),
+  "cyclic Lean modules must never produce NaN coordinates",
+);
+// High-scale 600-module backbone budget check
+const denseMods: import("../client/schema").LeanModule[] = Array.from({ length: 600 }, (_, i) => ({
+  id: `src.Big.Br${i % 6}.M${i}`,
+  path: `src/Big/Br${i % 6}/M${i}.lean`,
+  imports: i >= 6 ? [`Big.Br${i % 6}.M${i - 6}`, `Big.Br${(i + 1) % 6}.M${Math.floor(i / 2)}`] : [],
+  declarations: [],
+  taskIds: [],
+  notePaths: [],
+  blobHash: "",
+  declarationCount: (i % 17) + 1,
+  declarationIndex: [],
+}));
+const denseLayout = buildLeanBloomLayout(denseMods);
+const denseBackbone = denseLayout.edges.filter(e => e.backbone).length;
+assert(
+  denseLayout.nodes.length === 600 &&
+    denseLayout.sectors.length <= 10 &&
+    denseBackbone > 0 &&
+    denseBackbone <= 680 &&
+    denseLayout.edges.every(e => Number.isFinite(e.fromDepthNorm) && Number.isFinite(e.toDepthNorm)) &&
+    denseLayout.nodes.every(nd => Number.isFinite(nd.x) && Number.isFinite(nd.y) && Number.isFinite(nd.z)),
+  `dense 600-module bloom layout must cap backbone <= 680 (got ${denseBackbone}) and sectors <= 10`,
+);
+// Dual-realm palette & forced-dark removal check
+const lightDepthRoot = resolveLeanNodeRgb({ depthNorm: 0, hubScore: 0, layer: "specs" }, "depth", "light");
+const darkDepthRoot = resolveLeanNodeRgb({ depthNorm: 0, hubScore: 0, layer: "specs" }, "depth", "dark");
+assert(
+  layerColor("impl", "light") === "#4A6B82" &&
+    layerColor("impl", "dark") === "#7EA6C2" &&
+    lightDepthRoot[0] !== darkDepthRoot[0] &&
+    !appSrc.includes("isDarkLean3D") &&
+    !stylesCss.includes(".vl-theme-3d-pill"),
+  "Lean dual-realm mineral colors must differ cleanly by theme and App.tsx/styles.css must drop legacy isDarkLean3D/.vl-theme-3d-pill",
+);
+
+// 18e. Verify 4 Universe Practical Views Guofeng editorial folio & seamless Canvas module graph
+const cardAtlasCssPath = resolve(clientDir, "cosmos/cardAtlas.css");
+const cardAtlasCssSrc = readFileSync(cardAtlasCssPath, "utf8");
+const leanAtlasCssSrc = readFileSync(resolve(clientDir, "lean/leanAtlas.css"), "utf8");
+const leanAtlasViewSrc = readFileSync(resolve(clientDir, "lean/LeanAtlasView.tsx"), "utf8");
+assert(
+  existsSync(cardAtlasCssPath) &&
+    practicalViewsSrc.includes('import "./cardAtlas.css"') &&
+    practicalViewsSrc.includes("ca-workspace") &&
+    practicalViewsSrc.includes("ca-utab") &&
+    practicalViewsSrc.includes("ca-ledger-table") &&
+    practicalViewsSrc.includes("ca-kind-stamp") &&
+    cardAtlasCssSrc.includes("ca-title-clamp") &&
+    !practicalViewsSrc.includes("vl-practical-filter-bar") &&
+    leanAtlasViewSrc.includes('import "./leanAtlas.css"') &&
+    leanAtlasCssSrc.includes(".la-workspace") &&
+    leanAtlasCssSrc.includes(".la-sq-stage") &&
+    leanAtlasCssSrc.includes(".la-utab") &&
+    leanSpectralSrc.includes("<canvas") &&
+    leanSpectralSrc.includes("easeOutCubic") &&
+    leanSpectralSrc.includes("triggerDrillIntoCluster") &&
+    !stylesCss.includes(".lean-sq-stage") &&
+    !stylesCss.includes(".vl-practical-filter-bar"),
+  "CardPracticalViews and Lean 2D/Treemap views must use scoped editorial folio CSS, Canvas seamless drill transitions, and clean styles.css",
 );
 
 // 19. Verify production dist/index.html points to the true #root-mounting JS entry-point

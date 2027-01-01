@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ChevronRight, Folder, Grid2x2, List } from "lucide-react";
 import { middleTruncate } from "../format";
-import { PaginationBar, SlidingTabs } from "../FormControls";
+import { PaginationBar } from "../FormControls";
 import { useClientPagination, useMediaQuery } from "../hooks";
 import type { LeanModule } from "../schema";
+import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
 import { classifyModuleLayer, layerColor, layerLabel, LeanLayerFilterTabs, useLayerFilterStats, type ModuleLayer } from "./LeanShared";
 
 const GENERIC_MODULE_LEAVES = new Set([
@@ -12,6 +13,7 @@ const GENERIC_MODULE_LEAVES = new Set([
 ]);
 
 interface LeanTreemapViewProps {
+  theme?: ThemeMode;
   modules: LeanModule[];
   loading?: boolean;
   searchQuery?: string;
@@ -263,6 +265,7 @@ function squarifyTreemap(items: readonly SqItem[], x: number, y: number, w: numb
 }
 
 export function LeanTreemapView({
+  theme = "dark",
   modules,
   loading = false,
   searchQuery = "",
@@ -326,44 +329,46 @@ export function LeanTreemapView({
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0 }}>
+    <div className="la-tm-wrap">
+      <div className="la-filter-strip">
+        <div className="la-filter-left">
           <LeanLayerFilterTabs
+            theme={theme}
             value={layerFilter}
             onChange={setLayerFilter}
             layerCounts={layerCounts}
             hasDocsLayer={hasDocsLayer}
           />
           {searchMatchedIds && (
-            <span className="vl-badge tone-info mono" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span>检索 “{searchQuery.trim()}” · 匹配 {layerCounts.all.toLocaleString()} 模块</span>
+            <span className="la-match-chip mono">
+              <span>“{searchQuery.trim()}” · 匹配 {layerCounts.all.toLocaleString()}</span>
               {onClearSearch && (
-                <button
-                  type="button"
-                  className="icon-button"
-                  style={{ width: 16, height: 16, minWidth: 16, minHeight: 16 }}
-                  onClick={onClearSearch}
-                  aria-label="清空模块检索"
-                  title="清空检索"
-                >
+                <button type="button" onClick={onClearSearch} aria-label="清空模块检索" title="清空检索">
                   ×
                 </button>
               )}
             </span>
           )}
         </div>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <SlidingTabs<TreemapDisplayMode>
-            variant="sm"
-            ariaLabel="模块分布展示方式"
-            value={viewMode}
-            onChange={setViewMode}
-            items={[
-              { value: "treemap", label: <><Grid2x2 size={12} /> {isCompact ? "占比分布" : "矩形树图"}</> },
-              { value: "list", label: <><List size={12} /> 密度列表</> },
-            ]}
-          />
+        <div className="la-filter-right">
+          <div className="la-seg" role="group" aria-label="模块分布展示方式">
+            <button
+              type="button"
+              aria-pressed={viewMode === "treemap"}
+              className={`la-seg-btn${viewMode === "treemap" ? " is-active" : ""}`}
+              onClick={() => setViewMode("treemap")}
+            >
+              <Grid2x2 size={12} /> {isCompact ? "占比分布" : "矩形树图"}
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "list"}
+              className={`la-seg-btn${viewMode === "list" ? " is-active" : ""}`}
+              onClick={() => setViewMode("list")}
+            >
+              <List size={12} /> 密度列表
+            </button>
+          </div>
         </div>
       </div>
 
@@ -371,12 +376,12 @@ export function LeanTreemapView({
         <div className="mission-empty-inline">没有匹配当前筛选条件的 Lean 模块。</div>
       ) : viewMode === "treemap" ? (
         <>
-          <div className="lean-sq-crumb">
+          <div className="la-tm-crumb">
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, minWidth: 0 }}>
               {breadcrumbs.length > 0 && (
                 <button
                   type="button"
-                  className="vl-btn sm"
+                  className="la-inline-link"
                   style={{ marginRight: 4 }}
                   onClick={() => setDrillPath(p => p.slice(0, -1))}
                 >
@@ -385,17 +390,17 @@ export function LeanTreemapView({
               )}
               <button
                 type="button"
-                className={`lean-sq-crumb-btn${breadcrumbs.length === 0 ? " active" : ""}`}
+                className={`la-tm-crumb-btn${breadcrumbs.length === 0 ? " active" : ""}`}
                 onClick={() => setDrillPath([])}
               >
                 {layerFilter === "all" ? "全部模块" : layerLabel(layerFilter).split(" ")[0]}
               </button>
               {breadcrumbs.map((c, idx) => (
                 <Fragment key={c.key}>
-                  <ChevronRight size={12} style={{ color: "var(--text-3)", flexShrink: 0 }} />
+                  <ChevronRight size={12} style={{ color: "var(--la-muted)", flexShrink: 0 }} />
                   <button
                     type="button"
-                    className={`lean-sq-crumb-btn mono${idx === breadcrumbs.length - 1 ? " active" : ""}`}
+                    className={`la-tm-crumb-btn mono${idx === breadcrumbs.length - 1 ? " active" : ""}`}
                     onClick={() => setDrillPath(p => p.slice(0, c.depth))}
                   >
                     {c.label}
@@ -403,25 +408,25 @@ export function LeanTreemapView({
                 </Fragment>
               ))}
             </div>
-            <span className="mono muted" style={{ fontSize: 11.5 }}>
+            <span className="mono" style={{ fontSize: 11.5, color: "var(--la-muted)" }}>
               {hoveredTip
                 ? hoveredTip
                 : isCompact
                   ? `${currentNode.moduleCount.toLocaleString()}\u00A0模块 · ${currentNode.declCount.toLocaleString()}\u00A0声明 · 按声明占比`
-                  : `${currentNode.moduleCount.toLocaleString()}\u00A0模块 · ${currentNode.declCount.toLocaleString()}\u00A0声明 · 面积按声明数占比（点击目录可下钻）`}
+                  : `${currentNode.moduleCount.toLocaleString()}\u00A0模块 · ${currentNode.declCount.toLocaleString()}\u00A0声明 · 面积按声明数占比`}
             </span>
           </div>
 
           {isCompact ? (
-            <div className="lean-sq-mobile-list" role="region" aria-label="Lean 模块声明体量占比列表">
+            <div className="la-sq-mobile-list" role="region" aria-label="Lean 模块声明体量占比列表">
               {currentItems.map(item => {
                 const pct = Math.max(0.1, (item.weight / Math.max(1, currentNode.weight)) * 100);
-                const dotBg = item.layer === "more" ? "var(--text-3)" : layerColor(item.layer);
+                const dotBg = item.layer === "more" ? "var(--la-muted)" : layerColor(item.layer, theme);
                 return (
                   <button
                     key={item.key}
                     type="button"
-                    className="lean-sq-mobile-row"
+                    className="la-sq-mobile-row"
                     aria-label={`${item.label}，占 ${pct.toFixed(1)}%，${item.isFolder || item.isOverflow ? `${item.moduleCount} 个模块，` : ""}${item.declCount} 个声明`}
                     onClick={() => {
                       if (item.isOverflow) setViewMode("list");
@@ -429,21 +434,21 @@ export function LeanTreemapView({
                       else if (item.mod) onOpenReader(item.mod.id);
                     }}
                   >
-                    <div className="lean-sq-mobile-top">
+                    <div className="la-sq-mobile-top">
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                         <span className="vl-dot" style={{ background: dotBg, flexShrink: 0 }} />
-                        {item.isFolder && <Folder size={13} style={{ color: "var(--text-3)", flexShrink: 0 }} />}
-                        <span className="lean-sq-title mono">{item.label}</span>
+                        {item.isFolder && <Folder size={13} style={{ color: "var(--la-muted)", flexShrink: 0 }} />}
+                        <span className="la-sq-title mono">{item.label}</span>
                       </span>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                        <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>{pct >= 10 ? pct.toFixed(1) : pct.toFixed(1)}%</span>
-                        {(item.isFolder || item.isOverflow) && <ChevronRight size={14} style={{ color: "var(--text-3)" }} />}
+                        <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>{pct.toFixed(1)}%</span>
+                        {(item.isFolder || item.isOverflow) && <ChevronRight size={14} style={{ color: "var(--la-muted)" }} />}
                       </span>
                     </div>
-                    <div className="lean-sq-mobile-bar" aria-hidden="true">
+                    <div className="la-sq-mobile-bar" aria-hidden="true">
                       <span style={{ width: `${Math.max(2, Math.min(100, pct))}%`, background: dotBg }} />
                     </div>
-                    <div className="lean-sq-mobile-meta mono">
+                    <div className="la-sq-mobile-meta mono">
                       <span>{item.isFolder || item.isOverflow ? `${item.moduleCount.toLocaleString()} 模块` : layerLabel(item.layer === "more" ? "impl" : item.layer).split(" ")[0]}</span>
                       <span>{item.declCount.toLocaleString()} 声明</span>
                     </div>
@@ -452,7 +457,7 @@ export function LeanTreemapView({
               })}
             </div>
           ) : (
-            <div className="lean-sq-stage" role="region" aria-label="Lean 模块声明体量矩形树图">
+            <div key={drillPath.join("/")} className="la-sq-stage" role="region" aria-label="Lean 模块声明体量矩形树图">
               {sqRects.map(({ item, x, y, w, h }) => {
                 const canNest = Boolean(item.isFolder && item.node && item.node.children.size >= 2 && w >= 20 && h >= 28);
                 if (canNest && item.node) {
@@ -462,34 +467,34 @@ export function LeanTreemapView({
                   return (
                     <div
                       key={item.key}
-                      className="lean-sq-cell"
+                      className="la-sq-cell"
                       style={{ left: `${x.toFixed(3)}%`, top: `${y.toFixed(3)}%`, width: `${w.toFixed(3)}%`, height: `${h.toFixed(3)}%` }}
                     >
-                      <div className={`lean-sq-group is-${item.layer}`}>
+                      <div className="la-sq-group">
                         <button
                           type="button"
-                          className="lean-sq-group-head"
+                          className="la-sq-group-head"
                           aria-label={`进入目录 ${item.label}，${item.moduleCount} 个模块，${item.declCount} 个声明`}
                           title={`进入目录 ${item.label}/ · ${item.moduleCount.toLocaleString()} 模块 · ${item.declCount.toLocaleString()} 声明`}
                           onClick={() => setDrillPath(p => [...p, item.key])}
                         >
                           <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-                            <span className="vl-dot" style={{ background: item.layer === "more" ? "var(--text-3)" : layerColor(item.layer), flexShrink: 0 }} />
-                            <Folder size={11} style={{ color: "var(--text-3)", flexShrink: 0 }} />
-                            <span className="lean-sq-title mono">{item.label}</span>
+                            <span className="vl-dot" style={{ background: item.layer === "more" ? "var(--la-muted)" : layerColor(item.layer, theme), flexShrink: 0 }} />
+                            <Folder size={11} style={{ color: "var(--la-muted)", flexShrink: 0 }} />
+                            <span className="la-sq-title mono">{item.label}</span>
                           </span>
-                          <span className="lean-sq-meta mono" style={{ flexShrink: 0 }}>
+                          <span className="la-sq-meta mono" style={{ flexShrink: 0 }}>
                             {item.moduleCount.toLocaleString()} 模块 · {item.declCount.toLocaleString()} 声明
                           </span>
                         </button>
-                        <div className="lean-sq-substage">
+                        <div className="la-sq-substage">
                           {subRects.map(sr => {
                             const sub = sr.item;
                             const effW = (w * sr.w) / 100;
                             const effH = (h * sr.h) / 100;
-                            const showSubTitle = effW >= 3.2 && effH >= 4.2;
-                            const showSubMeta = effW >= 7.2 && effH >= 7.5;
-                            const isTight = effH < 9.5;
+                            const showSubTitle = effW >= 4.2 && effH >= 5.2;
+                            const showSubMeta = effW >= 8.5 && effH >= 10.5;
+                            const isTight = effH < 10.5;
                             const subTip = sub.isOverflow
                               ? `${item.label} · ${sub.label}（${sub.declCount.toLocaleString()} 声明）· 点击查看全部`
                               : sub.isFolder
@@ -498,12 +503,12 @@ export function LeanTreemapView({
                             return (
                               <div
                                 key={sub.key}
-                                className="lean-sq-subcell"
+                                className="la-sq-subcell"
                                 style={{ left: `${sr.x.toFixed(3)}%`, top: `${sr.y.toFixed(3)}%`, width: `${sr.w.toFixed(3)}%`, height: `${sr.h.toFixed(3)}%` }}
                               >
                                 <button
                                   type="button"
-                                  className={`lean-sq-subtile is-${sub.layer}`}
+                                  className={`la-sq-subtile is-${sub.layer}`}
                                   style={isTight ? { padding: "2px 6px", justifyContent: "center" } : undefined}
                                   aria-label={
                                     sub.isOverflow
@@ -527,11 +532,11 @@ export function LeanTreemapView({
                                   }}
                                 >
                                   {showSubTitle && (
-                                    <span className="lean-sq-title mono" style={{ fontSize: effW < 6.5 ? 10 : isTight ? 10.5 : 11 }}>{sub.label}</span>
+                                    <span className="la-sq-title mono" style={{ fontSize: effW < 6.8 ? 10 : isTight ? 10.5 : 11, lineHeight: 1.2 }}>{sub.label}</span>
                                   )}
                                   {showSubMeta && (
-                                    <span className="lean-sq-meta mono">
-                                      {sub.isFolder && effW >= 13.5 && effH >= 7.5
+                                    <span className="la-sq-meta mono">
+                                      {sub.isFolder && effW >= 14.5 && effH >= 10.5
                                         ? `${sub.moduleCount.toLocaleString()} 模块 · ${sub.declCount.toLocaleString()} 声明`
                                         : `${sub.declCount.toLocaleString()} 声明`}
                                     </span>
@@ -546,8 +551,8 @@ export function LeanTreemapView({
                   );
                 }
 
-                const showMeta = w >= 11 && h >= 13;
-                const showTitle = w >= 4.5 && h >= 6;
+                const showMeta = w >= 11.5 && h >= 14.5;
+                const showTitle = w >= 5 && h >= 6.8;
                 const tip = item.isOverflow
                   ? `${item.label} · 共 ${item.declCount.toLocaleString()} 声明 · 点击切换密度列表查看全部`
                   : item.isFolder
@@ -556,12 +561,13 @@ export function LeanTreemapView({
                 return (
                   <div
                     key={item.key}
-                    className="lean-sq-cell"
+                    className="la-sq-cell"
                     style={{ left: `${x.toFixed(3)}%`, top: `${y.toFixed(3)}%`, width: `${w.toFixed(3)}%`, height: `${h.toFixed(3)}%` }}
                   >
                     <button
                       type="button"
-                      className={`lean-sq-tile is-${item.layer}`}
+                      className={`la-sq-tile is-${item.layer}`}
+                      style={!showMeta && showTitle ? { justifyContent: "center" } : undefined}
                       aria-label={
                         item.isOverflow
                           ? `${item.label}，共 ${item.declCount} 个声明，切换密度列表`
@@ -584,16 +590,16 @@ export function LeanTreemapView({
                     >
                       {showTitle ? (
                         <>
-                          <div className="lean-sq-head">
+                          <div className="la-sq-head">
                             <span
                               className="vl-dot"
-                              style={{ background: item.layer === "more" ? "var(--text-3)" : layerColor(item.layer), flexShrink: 0 }}
+                              style={{ background: item.layer === "more" ? "var(--la-muted)" : layerColor(item.layer, theme), flexShrink: 0 }}
                             />
-                            {item.isFolder && w >= 12 && <Folder size={11} style={{ color: "var(--text-3)", flexShrink: 0 }} />}
-                            <span className="lean-sq-title mono">{item.label}</span>
+                            {item.isFolder && w >= 12 && <Folder size={11} style={{ color: "var(--la-muted)", flexShrink: 0 }} />}
+                            <span className="la-sq-title mono">{item.label}</span>
                           </div>
                           {showMeta && (
-                            <span className="lean-sq-meta mono">
+                            <span className="la-sq-meta mono">
                               {item.isOverflow
                                 ? `${item.declCount.toLocaleString()} 声明 · 切至列表 →`
                                 : item.isFolder
@@ -607,7 +613,7 @@ export function LeanTreemapView({
                       ) : (
                         <span
                           className="vl-dot"
-                          style={{ background: item.layer === "more" ? "var(--text-3)" : layerColor(item.layer), margin: "auto" }}
+                          style={{ background: item.layer === "more" ? "var(--la-muted)" : layerColor(item.layer, theme), margin: "auto" }}
                         />
                       )}
                     </button>
@@ -619,15 +625,15 @@ export function LeanTreemapView({
         </>
       ) : (
         <>
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <span className="mono muted" style={{ fontSize: 12 }}>
+          <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 2 }}>
+            <span className="mono" style={{ fontSize: 11.5, color: "var(--la-muted)" }}>
               按声明密度降序 · 最高 {maxDecls.toLocaleString()} 声明/模块
             </span>
           </div>
-          <div className="lean-treemap-grid">
+          <div className="la-density-grid">
             {pageItems.map(mod => {
               const layer = classifyModuleLayer(mod);
-              const ratio = Math.max(0.06, Math.min(1, mod.declarationCount / maxDecls));
+              const ratio = Math.max(0.05, Math.min(1, mod.declarationCount / maxDecls));
               const cleanId = mod.id.replace(/^src\./, "");
               const parts = cleanId.split(".");
               const shortName = parts[parts.length - 1] || cleanId;
@@ -647,40 +653,40 @@ export function LeanTreemapView({
                 <button
                   key={mod.id}
                   type="button"
-                  className="lean-treemap-tile"
+                  className="la-density-card"
                   title={`${mod.id} · ${mod.path}`}
                   onClick={() => onOpenReader(mod.id)}
                 >
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                      <span className="vl-dot" style={{ background: layerColor(layer) }} />
-                      <span className="mono" style={{ fontSize: 11, color: "var(--text-3)" }}>{layerLabel(layer).split(" ")[0]}</span>
+                      <span className="vl-dot" style={{ background: layerColor(layer, theme) }} />
+                      <span className="mono" style={{ fontSize: 11, color: "var(--la-muted)" }}>{layerLabel(layer).split(" ")[0]}</span>
                     </span>
-                    <span className="mono" style={{ fontSize: 11.5, color: "var(--text-2)", whiteSpace: "nowrap" }}>
+                    <span className="mono" style={{ fontSize: 11.5, color: "var(--la-ink-2)", whiteSpace: "nowrap" }}>
                       {mod.declarationCount.toLocaleString()} 声明
                     </span>
                   </div>
-                  <code style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{displayTitle}</code>
+                  <code style={{ fontSize: 12.5, fontWeight: 600, color: "var(--la-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{displayTitle}</code>
                   <span
                     className="mono"
                     title={subNs}
-                    style={{ fontSize: 11, color: "var(--text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                    style={{ fontSize: 11, color: "var(--la-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                   >
                     {middleTruncate(subNs, 36)}
                   </span>
-                  <div className="lean-heat-bar" aria-hidden="true">
-                    <span style={{ width: `${Math.round(ratio * 100)}%`, background: layerColor(layer), opacity: 0.35 + ratio * 0.65 }} />
+                  <div className="la-heat-bar" aria-hidden="true">
+                    <span style={{ width: `${Math.round(ratio * 100)}%`, background: layerColor(layer, theme), opacity: 0.4 + ratio * 0.6 }} />
                   </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 5, minWidth: 0, width: "100%" }}>
-                    {mod.taskIds.slice(0, 2).map(tid => (
-                      <span key={tid} className="vl-badge" style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }} title={tid}>{tid}</span>
-                    ))}
-                    {mod.taskIds.length > 2 && (
-                      <span className="vl-badge tone-muted" title={mod.taskIds.slice(2).join(", ")}>
-                        +{mod.taskIds.length - 2}
-                      </span>
-                    )}
-                  </div>
+                  {mod.taskIds.length > 0 && (
+                    <div className="la-density-tasks mono">
+                      {mod.taskIds.slice(0, 2).map(tid => (
+                        <span key={tid} style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={tid}>{tid}</span>
+                      ))}
+                      {mod.taskIds.length > 2 && (
+                        <span title={mod.taskIds.slice(2).join(", ")}>+{mod.taskIds.length - 2}</span>
+                      )}
+                    </div>
+                  )}
                 </button>
               );
             })}

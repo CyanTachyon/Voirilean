@@ -175,7 +175,7 @@ export function CreateCardModal({
 
         {cardKind === "MAINTENANCE" && (
           <div className="vl-maint-picker">
-            <span>快捷选择待修复的目标卡片（点击加入 / 移除自有代码路径）</span>
+            <span>快捷选择待修复的目标卡片</span>
             {repairableTargets.length > 0 ? (
               <div className="vl-maint-chips">
                 {repairableTargets.map(c => {

@@ -261,7 +261,7 @@ export function shallowEqual<T extends Record<string, unknown>>(a: T, b: T): boo
   return keys.every(k => Object.is(a[k], b[k]));
 }
 
-export function promptCancelJob(jobId: string, jobLabel: string, defaultReason = "在运行台手动取消") {
+export function promptCancelJob(jobId: string, jobLabel: string, defaultReason = "在调度中心手动取消") {
   return promptDangerAction(
     "取消进行中作业",
     `确定取消进行中的作业 ${jobLabel} 吗？\n请输入取消原因：`,

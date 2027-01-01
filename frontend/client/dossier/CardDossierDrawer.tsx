@@ -18,7 +18,7 @@ import {
 import { CodeViewer, CopyButton } from "../CodeViewer";
 import { promptDialog } from "../DialogHost";
 import { toast } from "../ToastHost";
-import { ExpandableText, SearchInput, SkeletonLines, SlidingTabs } from "../FormControls";
+import { ExpandableText, isLongExpandableText, SearchInput, SkeletonLines } from "../FormControls";
 import {
   badgeToneClass,
   canRepairCardTarget,
@@ -51,6 +51,7 @@ import type {
   Snapshot,
   UserProfile,
 } from "../schema";
+import "./cardDossier.css";
 
 interface CardDossierDrawerProps {
   projectId: string;
@@ -103,15 +104,57 @@ function loadDocInto(
     .catch(() => { if (!signal.aborted) setter(null); });
 }
 
+function InlineBacktickText({
+  text,
+  expanded,
+  onToggle,
+}: {
+  text: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const isLong = isLongExpandableText(text);
+  const segments = useMemo(() => {
+    const out: Array<{ code: boolean; val: string }> = [];
+    const re = /`([^`\n]+)`/g;
+    let last = 0;
+    for (const m of text.matchAll(re)) {
+      const idx = m.index ?? 0;
+      if (idx > last) out.push({ code: false, val: text.slice(last, idx) });
+      out.push({ code: true, val: m[1]! });
+      last = idx + m[0].length;
+    }
+    if (last < text.length) out.push({ code: false, val: text.slice(last) });
+    return out;
+  }, [text]);
+
+  return (
+    <div>
+      <p className={`cd-prose${isLong && !expanded ? " vl-text-clamp-4" : ""}`}>
+        {segments.map((seg, i) =>
+          seg.code
+            ? <code key={i} className="cd-inline-code mono">{seg.val}</code>
+            : seg.val,
+        )}
+      </p>
+      {isLong && (
+        <button type="button" className="cd-expand-btn" onClick={onToggle}>
+          {expanded ? "收起内容" : "展开全部"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 const REF_CHIP_CAP = 24;
 
-function CardRefListCard({
-  title,
+function CardLineageRow({
+  label,
   items,
   emptyText,
   onSelectCard,
 }: {
-  title: string;
+  label: string;
   items: { code: string; status: string }[];
   emptyText?: string;
   onSelectCard: (code: string) => void;
@@ -124,38 +167,38 @@ function CardRefListCard({
   const hiddenCount = filtered.length - visible.length;
 
   return (
-    <div className="vl-card" style={{ padding: 14, minWidth: 0 }}>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
-        <div className="eyebrow">{title} ({items.length})</div>
+    <div className="cd-lineage-row">
+      <div className="cd-lineage-key">
+        <span>{label}</span>
+        <span className="cd-lineage-count mono">{items.length}</span>
+      </div>
+      <div className="cd-lineage-main">
         {items.length > REF_CHIP_CAP && (
-          <div style={{ width: 190, maxWidth: "100%" }}>
+          <div className="cd-lineage-filter">
             <SearchInput value={filter} onChange={setFilter} clearable iconSize={12} paddingLeft={26} placeholder="筛选卡片代号…" />
           </div>
         )}
-      </div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
-        {visible.map(item => (
-          <button
-            key={item.code}
-            type="button"
-            className="vl-btn sm"
-            style={{ maxWidth: "100%", minWidth: 0 }}
-            title={item.code}
-            onClick={() => onSelectCard(item.code)}
-          >
-            <span className={`vl-dot dot-${item.status}`} style={{ flexShrink: 0 }} />
-            <code style={{ fontSize: 11.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-              {middleTruncate(item.code, 32)}
-            </code>
-          </button>
-        ))}
-        {hiddenCount > 0 && (
-          <button type="button" className="vl-btn sm" onClick={() => setShowAll(true)}>
-            展开其余 {hiddenCount.toLocaleString()} 张
-          </button>
-        )}
-        {items.length === 0 && emptyText && <span className="muted" style={{ fontSize: 12.5 }}>{emptyText}</span>}
-        {items.length > 0 && filtered.length === 0 && <span className="muted" style={{ fontSize: 12.5 }}>无匹配卡片</span>}
+        <div className="cd-lineage-chips">
+          {visible.map(item => (
+            <button
+              key={item.code}
+              type="button"
+              className="cd-ref-chip"
+              title={item.code}
+              onClick={() => onSelectCard(item.code)}
+            >
+              <span className={`vl-dot dot-${item.status}`} />
+              <code className="mono">{middleTruncate(item.code, 34)}</code>
+            </button>
+          ))}
+          {hiddenCount > 0 && (
+            <button type="button" className="cd-ref-more" onClick={() => setShowAll(true)}>
+              展开其余 {hiddenCount.toLocaleString()} 张
+            </button>
+          )}
+          {items.length === 0 && emptyText && <span className="cd-lineage-empty">{emptyText}</span>}
+          {items.length > 0 && filtered.length === 0 && <span className="cd-lineage-empty">无匹配卡片</span>}
+        </div>
       </div>
     </div>
   );
@@ -313,16 +356,21 @@ export function CardDossierDrawer({
     return () => ac.abort();
   }, [detail?.targetPath, detail?.code, projectId]);
 
+  const { notePath, noteExists } = useMemo(() => {
+    const path = detail?.notesPaths[0] || "";
+    if (!detail || !path) return { notePath: path, noteExists: false };
+    const mods = snapshot?.project.id === projectId ? snapshot.modules : null;
+    const exists = detail.status === "completed" || !mods || mods.some(m => m.notePaths?.includes(path));
+    return { notePath: path, noteExists: Boolean(exists) };
+  }, [detail, projectId, snapshot]);
+
   // Load math note when entering notes tab (skip guaranteed-404 uncommitted paths)
   useEffect(() => {
-    if (tab !== "notes" || !detail || !projectId) return;
+    if (tab !== "notes" || !detail || !projectId || !noteExists) return;
     const ac = new AbortController();
-    const mods = snapshot?.project.id === projectId ? snapshot.modules : null;
-    const notePath = detail.notesPaths[0];
-    const noteExists = Boolean(notePath && (detail.status === "completed" || !mods || mods.some(m => m.notePaths?.includes(notePath))));
-    if (noteExists) loadDocInto(projectId, notePath, ac.signal, setNoteDoc);
+    loadDocInto(projectId, notePath, ac.signal, setNoteDoc);
     return () => ac.abort();
-  }, [tab, detail, projectId, snapshot]);
+  }, [tab, detail, projectId, notePath, noteExists]);
 
   const toggleSession = async (sessionId: string) => {
     const nextOpen = !expandedSessions[sessionId];
@@ -387,7 +435,7 @@ export function CardDossierDrawer({
     });
 
   const declarationLinks = useDeclarationLinks(snapshot?.modules);
-  const noteRenderKind = detectRenderableDocKind(detail?.notesPaths[0], noteDoc?.kind) ?? "tex";
+  const noteRenderKind = detectRenderableDocKind(notePath || undefined, noteDoc?.kind) ?? "tex";
   const renderedNote = useRenderedMath(
     noteDoc?.content || null,
     noteDoc ? noteRenderKind : null,
@@ -409,11 +457,8 @@ export function CardDossierDrawer({
     detail.status !== "completed" && !isVoidedCard(detail.status);
 
   const canRollbackToGenesis = Boolean(canManage && detail && canRollbackTerminalToGenesis(detail));
-
   const canRepair = Boolean(canManage && detail && canRepairCardTarget(detail));
-
   const canRollbackSplit = Boolean(canMarkTerminalState && detail?.parentCard);
-
   const canReopen = Boolean(
     canManage && detail && (isVoidedCard(detail.status) || detail.status === "needs_human_review"),
   );
@@ -424,63 +469,57 @@ export function CardDossierDrawer({
   const approvalTarget: ProjectCardItem[] =
     detail && isCardPendingReview(detail.status) ? [toProjectCardItem(detail)] : [];
 
+  const statusLabel = detail ? CARD_STATUS_META[detail.status]?.label || detail.status : "";
+  const invalidCount = detail?.giveUpStats.invalidStatementUnresolved ?? 0;
+  const activityCount = detail ? detail.sessions.length : 0;
+
   return (
     <SlideOverDrawer
       open
       ariaLabel={`卡片档案 ${cardCode}`}
+      panelClassName={`cd-drawer${!detail ? " cd-head-no-tabs" : ""}`}
       maximized={maximized}
       onToggleMaximized={onToggleMaximized}
       onEscape={previousCardCode && onBackCard ? onBackCard : onClose}
       onClose={onClose}
       headerLeft={(
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%" }}>
+        <div className="cd-crumbs">
           {previousCardCode && onBackCard && (
             <button
               type="button"
-              className="vl-btn sm"
-              style={{ maxWidth: "100%", minWidth: 0 }}
+              className="cd-crumb-btn"
               onClick={onBackCard}
               title={`返回上一张卡片 ${previousCardCode} (Esc)`}
             >
-              <ArrowLeft size={12} style={{ flexShrink: 0 }} /> <code style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{previousCardCode}</code> <kbd className="dossier-back-kbd">Esc</kbd>
+              <ArrowLeft size={13} style={{ flexShrink: 0 }} />
+              <code className="cd-crumb-code mono">{previousCardCode}</code>
+              <kbd className="dossier-back-kbd">Esc</kbd>
             </button>
           )}
-          {detail?.parentCard && (
+          {previousCardCode && onBackCard && detail?.parentCard && (
+            <span className="cd-crumb-sep" aria-hidden="true">/</span>
+          )}
+          {detail?.parentCard ? (
             <button
               type="button"
-              className="vl-btn sm"
-              style={{ maxWidth: 168, minWidth: 0 }}
+              className="cd-crumb-btn"
               onClick={() => onSelectCard(detail.parentCard!.code)}
               title={`跳转到拆出本卡的父卡档案：${detail.parentCard.code}`}
             >
-              <span style={{ flexShrink: 0 }}>拆自</span> <code style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{detail.parentCard.code}</code>
+              <span style={{ flexShrink: 0 }}>拆自</span>
+              <code className="cd-crumb-code mono">{detail.parentCard.code}</code>
             </button>
-          )}
-          <code style={{ fontSize: 14, fontWeight: 700, minWidth: 0, overflowWrap: "break-word", wordBreak: "normal" }}>{renderBreakableIdent(cardCode)}</code>
-          {detail && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "nowrap", flexShrink: 0 }}>
-              <span className="vl-badge">{CARD_KIND_LABELS[detail.kind] || detail.kind}</span>
-              <span className="vl-status-pill">
-                <span className={`vl-dot dot-${detail.status}`} />
-                {CARD_STATUS_META[detail.status]?.label || detail.status}
-              </span>
-              <span
-                className="mono"
-                style={{ fontSize: 11.5, color: "var(--text-3)", whiteSpace: "nowrap" }}
-                title={`调度优先级 P${detail.priority} · 拆卡深度 D${detail.splitDepth}`}
-              >
-                P{detail.priority} · D{detail.splitDepth}
-              </span>
-            </span>
-          )}
+          ) : !previousCardCode ? (
+            <span className="cd-crumb-fallback">卡片档案</span>
+          ) : null}
         </div>
       )}
       headerActions={(
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <div className="cd-head-actions">
           {user && detail?.status === "ready" && onLaunchAgent && (
             <button
               type="button"
-              className="vl-btn sm primary"
+              className="cd-cta-btn"
               onClick={() => onLaunchAgent(projectId, cardCode)}
               title="派发托管云电脑 Agent 自动攻克此卡"
             >
@@ -489,7 +528,7 @@ export function CardDossierDrawer({
           )}
           <button
             type="button"
-            className="vl-btn sm"
+            className="cd-action-btn"
             title="定位 3D"
             aria-label="定位 3D"
             onClick={() => {
@@ -497,92 +536,118 @@ export function CardDossierDrawer({
               onLocateIn3D(cardCode);
             }}
           >
-            <Orbit size={13} /> <span className="dossier-locate-label">定位 3D</span>
+            <Orbit size={13} />
+            <span className="dossier-locate-label">定位 3D</span>
           </button>
         </div>
       )}
       headerExtra={(
         <>
-          <h2 className="dossier-title">
+          <h2 className="dossier-title cd-title">
             {detail?.title ? <InlineMathText text={detail.title} /> : "正在加载卡片档案…"}
           </h2>
 
-          {detail && (
-            <div className="dossier-head-bar">
-              <SlidingTabs<DossierTab>
-                variant="seg"
-                ariaLabel="卡片档案页签"
-                value={tab}
-                onChange={setTab}
-                items={[
-                  { value: "overview", label: "概览与契约" },
-                  { value: "sessions", label: `会话与作业 (${detail.sessions.length})` },
-                  { value: "notes", label: "数学笔记" },
-                ]}
-              />
+          <div className="cd-meta-bar">
+            <div className="cd-meta-identity">
+              {detail && (
+                <>
+                  <span className={`cd-meta-state is-${detail.status}`}>
+                    <span className={`vl-dot dot-${detail.status}`} />
+                    {statusLabel}
+                  </span>
+                  <span className="cd-meta-dot" aria-hidden="true">·</span>
+                </>
+              )}
+              <code className="cd-meta-id mono">{renderBreakableIdent(cardCode)}</code>
+              {detail && (
+                <>
+                  <span className="cd-meta-dot" aria-hidden="true">·</span>
+                  <span>{CARD_KIND_LABELS[detail.kind] || detail.kind}</span>
+                  <span className="cd-meta-dot" aria-hidden="true">·</span>
+                  <span
+                    className="cd-meta-pd mono"
+                    title={`调度优先级 P${detail.priority} · 拆卡深度 D${detail.splitDepth}`}
+                  >
+                    P{detail.priority} · D{detail.splitDepth}
+                  </span>
+                </>
+              )}
             </div>
+
+            {detail && (
+              <button
+                type="button"
+                className="cd-meta-tele-btn mono"
+                onClick={() => setTab("sessions")}
+                title="点击查看全部会话、作业与反馈动态"
+              >
+                <span>耗时 <strong>{durationMs(detail.completionDurationMs)}</strong></span>
+                <span>会话 <strong>{detail.giveUpStats.activeSessions}/{detail.giveUpStats.totalSessions}</strong></span>
+                <span>错误 <strong className={invalidCount > 0 ? "is-err" : ""}>{invalidCount}/{detail.giveUpStats.invalidStatementThreshold}</strong></span>
+              </button>
+            )}
+          </div>
+
+          {detail && (
+            <nav className="cd-tabs" role="tablist" aria-label="卡片档案页签">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "overview"}
+                className={`cd-tab${tab === "overview" ? " is-active" : ""}`}
+                onClick={() => setTab("overview")}
+              >
+                档案与契约
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "sessions"}
+                className={`cd-tab${tab === "sessions" ? " is-active" : ""}`}
+                onClick={() => setTab("sessions")}
+              >
+                会话与动态
+                <span className="cd-tab-count mono">{activityCount}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "notes"}
+                className={`cd-tab${tab === "notes" ? " is-active" : ""}`}
+                onClick={() => setTab("notes")}
+              >
+                数学笔记
+              </button>
+            </nav>
           )}
         </>
       )}
     >
-      <div ref={bodyRef} className="dossier-body">
-          {error && <p className="vl-error" role="alert">{error}</p>}
-          {loading && !detail && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 14 }} role="status" aria-label="正在读取完整卡片上下文">
-              <div className="dossier-kpis">
-                {[1, 2, 3, 4].map(i => (
-                  <SkeletonLines key={i} className="dossier-kpi" widths={[64, [88, 16]]} gap={6} />
-                ))}
-              </div>
-              <SkeletonLines className="vl-card" style={{ padding: 16 }} gap={10} widths={[110, "92%", "76%"]} />
-              <SkeletonLines className="vl-card" style={{ padding: 16 }} gap={10} widths={[130, "64%"]} />
-            </div>
-          )}
+      <div ref={bodyRef} className="dossier-body cd-body">
+        {error && <p className="vl-error" role="alert">{error}</p>}
 
-          {detail && approvalTarget.length > 0 && tab !== "overview" && (
-            <div className="vl-notice" role="status">
-              <span>当前卡片处于待人工审批 / 复核状态，可切回「概览与契约」审阅 TCB 代码并执行操作。</span>
-              <button type="button" className="vl-btn sm" onClick={() => setTab("overview")}>
-                前往审批
-              </button>
-            </div>
-          )}
+        {loading && !detail && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 20 }} role="status" aria-label="正在读取完整卡片上下文">
+            <SkeletonLines gap={10} widths={[110, "92%", "76%"]} />
+            <SkeletonLines gap={10} widths={[90, "68%"]} />
+            <SkeletonLines gap={10} widths={[140, "100%", "84%"]} />
+          </div>
+        )}
 
-          {/* TAB 1: Overview, Dependencies, Locked Target & Feedbacks */}
-          {detail && tab === "overview" && (
-            <>
-              <div className="dossier-kpis">
-                <div className="dossier-kpi">
-                  <span>完成耗时</span>
-                  <strong className="mono">{durationMs(detail.completionDurationMs)}</strong>
-                </div>
-                <div className="dossier-kpi">
-                  <span>会话 (活跃/总计)</span>
-                  <strong className="mono">
-                    {detail.giveUpStats.activeSessions} / {detail.giveUpStats.totalSessions}
-                  </strong>
-                </div>
-                <div className="dossier-kpi">
-                  <span>命题错误（回滚阈值）</span>
-                  <strong
-                    className="mono"
-                    style={{
-                      color:
-                        detail.giveUpStats.invalidStatementUnresolved > 0
-                          ? "var(--danger-text)"
-                          : "var(--text-1)",
-                    }}
-                  >
-                    {detail.giveUpStats.invalidStatementUnresolved} / {detail.giveUpStats.invalidStatementThreshold}
-                  </strong>
-                </div>
-                <div className="dossier-kpi">
-                  <span>未完成会话</span>
-                  <strong className="mono">{detail.giveUpStats.abortedSessions}</strong>
-                </div>
-              </div>
+        {detail && approvalTarget.length > 0 && tab !== "overview" && (
+          <div className="vl-notice" role="status" style={{ marginBottom: 14 }}>
+            <span>当前卡片处于待人工审批 / 复核状态，可切回「档案与契约」审阅 TCB 代码并执行操作。</span>
+            <button type="button" className="cd-action-btn" onClick={() => setTab("overview")}>
+              前往审批
+            </button>
+          </div>
+        )}
 
-              {approvalTarget.length > 0 && (
+        {/* TAB 1: Definition, Lineage & Locked Contract */}
+        {detail && tab === "overview" && (
+          <>
+            {approvalTarget.length > 0 && (
+              <div className="cd-approval-wrap">
                 <ApprovalReviewPanel
                   projectId={projectId}
                   targets={approvalTarget}
@@ -597,80 +662,301 @@ export function CardDossierDrawer({
                   }}
                   onError={toast.error}
                 />
+              </div>
+            )}
+
+            <section className="cd-section">
+              <div className="cd-eyebrow">目标描述与范围</div>
+              <InlineBacktickText
+                text={detail.description || "暂无描述。"}
+                expanded={descExpanded}
+                onToggle={() => setDescExpanded(v => !v)}
+              />
+              {detail.completedByUsername && (
+                <div className="cd-completion-note">
+                  由 <strong>{detail.completedByDisplayName || detail.completedByUsername}</strong> (@{detail.completedByUsername}) 完成于 {formatDateTime(detail.completedAt)}
+                </div>
               )}
-              <div className="vl-card" style={{ padding: 16 }}>
-                <div className="eyebrow" style={{ marginBottom: 8 }}>目标描述与范围</div>
-                <ExpandableText
-                  text={detail.description || "暂无描述。"}
-                  expanded={descExpanded}
-                  onToggle={() => setDescExpanded(v => !v)}
-                />
-                {detail.completedByUsername && (
-                  <div style={{ marginTop: 10, fontSize: 12, color: "var(--text-2)" }}>
-                    由 <strong>{detail.completedByDisplayName || detail.completedByUsername}</strong> (@{detail.completedByUsername}) 完成于 {formatDateTime(detail.completedAt)}
-                  </div>
+            </section>
+
+            <section className="cd-section">
+              <div className="cd-eyebrow">谱系与依赖</div>
+              <div className="cd-lineage">
+                <CardLineageRow label="前置依赖" items={detail.dependsOn} emptyText="无前置依赖" onSelectCard={onSelectCard} />
+                <CardLineageRow label="下游依赖" items={detail.dependents} emptyText="暂无下游依赖" onSelectCard={onSelectCard} />
+                {detail.siblings.length > 0 && (
+                  <CardLineageRow label="同次兄弟" items={detail.siblings} onSelectCard={onSelectCard} />
                 )}
               </div>
+            </section>
 
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns:
-                    (detail.dependsOn.length === 0 && detail.dependents.length > 4) ||
-                    (detail.dependents.length === 0 && detail.dependsOn.length > 4)
-                      ? "1fr"
-                      : "repeat(auto-fit, minmax(min(260px, 100%), 1fr))",
-                  gap: 12,
-                }}
-              >
-                <CardRefListCard title="前置依赖" items={detail.dependsOn} emptyText="无前置依赖" onSelectCard={onSelectCard} />
-                <CardRefListCard title="下游依赖" items={detail.dependents} emptyText="暂无下游依赖" onSelectCard={onSelectCard} />
-              </div>
-
-              {detail.siblings.length > 0 && (
-                <CardRefListCard title="同次拆卡兄弟卡" items={detail.siblings} onSelectCard={onSelectCard} />
-              )}
-
-              {detail.targetPath && approvalTarget.length === 0 && (
-                <div className="vl-card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <span className="eyebrow">锁定目标契约 · <code>{detail.targetPath}</code></span>
+            {detail.targetPath && approvalTarget.length === 0 && (
+              <section className="cd-section">
+                <div className="cd-eyebrow">锁定目标契约</div>
+                <div className="cd-code-frame">
+                  <div className="cd-code-bar">
+                    <code className="cd-code-path mono" title={detail.targetPath}>{detail.targetPath}</code>
                     {targetDoc && (
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                      <div className="cd-code-tools">
                         <button
                           type="button"
-                          className={`vl-btn sm${targetWrapLines ? " primary" : ""}`}
+                          className={`cd-tool-btn${targetWrapLines ? " is-active" : ""}`}
                           aria-pressed={targetWrapLines}
                           onClick={() => setTargetWrapLines(v => !v)}
                         >
                           自动换行
                         </button>
-                        <CopyButton text={targetDoc.content} className="vl-btn sm" />
+                        <CopyButton text={targetDoc.content} className="cd-tool-btn" iconSize={12} />
                       </div>
                     )}
                   </div>
                   {targetDoc ? (
-                    <CodeViewer content={targetDoc.content} path={detail.targetPath} language="lean" wrapLines={targetWrapLines} className="vl-dossier-code-viewer" />
+                    <CodeViewer
+                      content={targetDoc.content}
+                      path={detail.targetPath}
+                      language="lean"
+                      wrapLines={targetWrapLines}
+                      className="cd-code-viewer"
+                    />
                   ) : (
-                    <span className="muted" style={{ fontSize: 12.5 }}>正在读取锁定目标代码…</span>
+                    <span className="cd-code-loading">正在读取锁定目标代码…</span>
                   )}
                 </div>
-              )}
+              </section>
+            )}
 
-              {detail.feedbacks.length > 0 && (
-                <div className="vl-card" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div className="eyebrow">反馈与状态变更日志 ({detail.feedbacks.length})</div>
+            {hasAdminActions && (
+              <div className="cd-admin-strip" role="group" aria-label="管理员状态操作">
+                <div className="cd-admin-group">
+                  <span className="cd-admin-label">管理操作</span>
+                  {canRepair && onRequestRepairCard && (
+                    <button
+                      type="button"
+                      className="vl-btn sm"
+                      disabled={actionBusy}
+                      onClick={() => onRequestRepairCard(toProjectCardItem(detail))}
+                    >
+                      <Wrench size={12} /> 修复 Target
+                    </button>
+                  )}
+                  {canReopen && (
+                    <button type="button" className="vl-btn sm" disabled={actionBusy} onClick={() => void handleRollback("reopen")}>
+                      <RotateCcw size={12} /> 重开
+                    </button>
+                  )}
+                </div>
+                {(canMarkTerminalState || canRollbackSplit || canRollbackToGenesis) && (
+                  <div className="cd-admin-danger">
+                    {canMarkTerminalState && (
+                      <>
+                        <button type="button" className="vl-btn sm vl-btn-danger-subtle" disabled={actionBusy} onClick={() => void handleMarkStatus("ERROR")}>
+                          标 ERROR
+                        </button>
+                        <button type="button" className="vl-btn sm" disabled={actionBusy} onClick={() => void handleMarkStatus("CANCELED")}>
+                          标 CANCELED
+                        </button>
+                      </>
+                    )}
+                    {canRollbackSplit && (
+                      <button
+                        type="button"
+                        className="vl-btn sm vl-btn-danger-subtle"
+                        disabled={actionBusy}
+                        onClick={() => void handleRollback("rollback_split")}
+                        title="整批回滚本次拆卡，取消同次拆出的全部未完成兄弟子卡（保留已完成卡）"
+                      >
+                        <RotateCcw size={12} /> 回滚整次拆卡
+                      </button>
+                    )}
+                    {canRollbackToGenesis && (
+                      <button
+                        type="button"
+                        className="vl-btn sm vl-btn-danger-subtle"
+                        disabled={actionBusy}
+                        onClick={() => void handleRollback("rollback_to_genesis")}
+                        title="撤销此 TERMINAL 卡、回滚其未完成子拆卡并重新开放 GENESIS"
+                      >
+                        <RotateCcw size={12} /> 退回 GENESIS
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* TAB 2: Unified Runtime Telemetry, Sessions/Jobs & Feedback Timeline */}
+        {detail && tab === "sessions" && (
+          <>
+            <div className="cd-ledger">
+              <div className="cd-ledger-item">
+                <span>完成耗时</span>
+                <strong className="mono">{durationMs(detail.completionDurationMs)}</strong>
+              </div>
+              <div className="cd-ledger-item">
+                <span>会话 (活跃 / 总计)</span>
+                <strong className="mono">
+                  {detail.giveUpStats.activeSessions} / {detail.giveUpStats.totalSessions}
+                </strong>
+              </div>
+              <div className="cd-ledger-item">
+                <span>命题错误（回滚阈值）</span>
+                <strong className={`mono${invalidCount > 0 ? " is-err" : ""}`}>
+                  {invalidCount} / {detail.giveUpStats.invalidStatementThreshold}
+                </strong>
+              </div>
+              <div className="cd-ledger-item">
+                <span>未完成会话</span>
+                <strong className="mono">{detail.giveUpStats.abortedSessions}</strong>
+              </div>
+            </div>
+
+            <section className="cd-section">
+              <div className="cd-section-head">
+                <span className="cd-eyebrow">会话与作业流水线 ({detail.sessions.length})</span>
+              </div>
+
+              {detail.sessions.length === 0 ? (
+                <p className="cd-empty-note">该卡片尚无历史或活跃会话记录。</p>
+              ) : (
+                <div className="cd-sessions-list">
+                  {detail.sessions.map(s => {
+                    const sessState = s.state.toLowerCase();
+                    const lastJobSt = (s.lastJobState || "").toLowerCase();
+                    const activeJobKind = isActiveJobState(lastJobSt) ? s.lastJobKind : null;
+                    const activeJobSt = isActiveJobState(lastJobSt) ? lastJobSt : null;
+                    const sessStatusLabel = sessionStatusLabel(sessState, activeJobKind, activeJobSt);
+                    const isOpen = Boolean(expandedSessions[s.id]);
+                    const sessDetail = sessionDetails[s.id];
+                    const isSessLoading = Boolean(sessionLoading[s.id]);
+                    const isActive = sessState === "active";
+                    const matchedFb = s.feedbackId ? feedbackById.get(s.feedbackId) || null : null;
+                    const fbKind = (s.feedbackKind || matchedFb?.kind || "").toUpperCase();
+                    const fbReason = (s.feedbackReason || matchedFb?.reason || "").toUpperCase();
+                    const isInvalidStatement =
+                      sessState === "aborted" &&
+                      (fbKind === "INVALID_STATEMENT" || fbReason === "INVALID_STATEMENT");
+                    const isTooHard = sessState === "aborted" && fbReason === "TOO_HARD";
+                    const isLastJobFailed = lastJobSt === "failed" || lastJobSt === "resource_failed";
+                    const dotClass = isInvalidStatement
+                      ? "dot-error"
+                      : isTooHard
+                        ? "dot-pending"
+                        : `dot-${sessState}`;
+                    const reasonTone = isInvalidStatement
+                      ? " tone-danger"
+                      : isTooHard
+                        ? " tone-warn"
+                        : "";
+
+                    return (
+                      <div key={s.id} className="cd-session-item">
+                        <div className="cd-session-head-row">
+                          <button
+                            type="button"
+                            className="cd-session-toggle"
+                            onClick={() => void toggleSession(s.id)}
+                            aria-expanded={isOpen}
+                          >
+                            <span className="cd-session-chevron">
+                              {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                            </span>
+                            <span className={`vl-dot lg cd-session-dot ${dotClass}`} />
+                            <span className="cd-session-content">
+                              <span className="cd-session-top">
+                                <span className="cd-session-user">{s.displayName || s.username || "未知用户"}</span>
+                                <code className="cd-session-id mono">{s.id.slice(0, 12)}</code>
+                                {isInvalidStatement ? (
+                                  <>
+                                    <span className="vl-badge tone-danger">命题错误</span>
+                                    <span className="vl-badge tone-muted">已放弃</span>
+                                    {matchedFb?.resolvedByRollback && (
+                                      <span className="vl-badge tone-muted">已消解</span>
+                                    )}
+                                  </>
+                                ) : isTooHard ? (
+                                  <>
+                                    <span className="vl-badge tone-warn">难度过高</span>
+                                    <span className="vl-badge tone-muted">已放弃</span>
+                                  </>
+                                ) : (
+                                  <span className={badgeToneClass(sessionStatusTone(sessState, activeJobKind, activeJobSt))}>
+                                    {sessStatusLabel}
+                                  </span>
+                                )}
+                                {isLastJobFailed && (
+                                  <span className="vl-badge tone-danger">
+                                    {lastJobSt === "resource_failed" ? "最近作业资源失败" : "最近作业失败"}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="cd-session-meta mono">
+                                创建 {formatDateTime(s.createdAt)} · 耗时 {durationMs(s.durationMs)} · 作业 {s.jobCount}
+                                {s.lastJobKind ? ` · 最近 ${s.lastJobKind} (${jobStateLabel(lastJobSt, s.lastJobKind)})` : ""}
+                              </span>
+                            </span>
+                          </button>
+
+                          {isActive && canManage && (
+                            <button
+                              type="button"
+                              className="vl-btn sm vl-btn-danger-subtle"
+                              disabled={actionBusy}
+                              style={{ flexShrink: 0 }}
+                              onClick={() => void handleForceCloseSession(s.id)}
+                            >
+                              <XCircle size={12} /> 强制释放
+                            </button>
+                          )}
+                        </div>
+
+                        {s.failureReason && (
+                          <div className={`cd-session-reason${reasonTone}`}>
+                            <ExpandableText text={s.failureReason} />
+                          </div>
+                        )}
+
+                        {isOpen && (
+                          <div className="cd-session-jobs">
+                            {isSessLoading ? (
+                              <div className="muted" style={{ fontSize: 12.5, padding: "6px 0" }}>正在加载会话全部作业流水线…</div>
+                            ) : !sessDetail || sessDetail.jobs.length === 0 ? (
+                              <div className="muted" style={{ fontSize: 12.5, padding: "4px 0" }}>该会话尚未提交任何编译或验收作业。</div>
+                            ) : (
+                              <SessionJobList
+                                jobs={sessDetail.jobs}
+                                highlightJobId={highlightJobId}
+                                clickableRow
+                                onOpenJobDetail={jobId =>
+                                  onOpenJobDetail(
+                                    jobId,
+                                    tab,
+                                    Object.keys(expandedSessions).filter(id => expandedSessions[id]),
+                                  )
+                                }
+                              />
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {detail.feedbacks.length > 0 && (
+              <section className="cd-section">
+                <div className="cd-eyebrow">反馈与状态变更日志 ({detail.feedbacks.length})</div>
+                <div className="cd-feedback-list">
                   {detail.feedbacks.map(fb => {
                     const kindTone = feedbackKindTone(fb.kind, fb.reason);
                     const reasonTone = fb.reason ? feedbackReasonTone(fb.reason) : "neutral";
-                    const entryTone =
-                      kindTone === "danger" || kindTone === "warn" || kindTone === "ok" || kindTone === "info"
-                        ? ` tone-${kindTone}`
-                        : "";
                     return (
-                      <div key={fb.id} className={`feedback-entry${entryTone}`}>
-                        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                      <div key={fb.id} className="cd-feedback-item">
+                        <div className="cd-feedback-head">
+                          <div className="cd-feedback-tags">
                             <span className={badgeToneClass(kindTone)}>
                               {FEEDBACK_KIND_LABELS[fb.kind] || fb.kind}
                             </span>
@@ -684,7 +970,7 @@ export function CardDossierDrawer({
                             )}
                             <span className="muted">{fb.byUsername || "system"}</span>
                           </div>
-                          <span className="mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                          <span className="cd-feedback-time mono">
                             {formatDateTime(fb.createdAt)}
                           </span>
                         </div>
@@ -693,223 +979,28 @@ export function CardDossierDrawer({
                     );
                   })}
                 </div>
-              )}
+              </section>
+            )}
+          </>
+        )}
 
-              {hasAdminActions && (
-                <div className="vl-card dossier-admin-card" role="group" aria-label="管理员状态操作">
-                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                    <span className="dossier-admin-label">管理操作</span>
-                    {canRepair && onRequestRepairCard && (
-                      <button
-                        type="button"
-                        className="vl-btn sm"
-                        disabled={actionBusy}
-                        onClick={() => onRequestRepairCard(toProjectCardItem(detail))}
-                      >
-                        <Wrench size={12} /> 修复 Target
-                      </button>
-                    )}
-                    {canReopen && (
-                      <button type="button" className="vl-btn sm" disabled={actionBusy} onClick={() => void handleRollback("reopen")}>
-                        <RotateCcw size={12} /> 重开
-                      </button>
-                    )}
-                  </div>
-                  {(canMarkTerminalState || canRollbackSplit || canRollbackToGenesis) && (
-                    <div className="dossier-admin-danger-group">
-                      {canMarkTerminalState && (
-                        <>
-                          <button type="button" className="vl-btn sm vl-btn-danger-subtle" disabled={actionBusy} onClick={() => void handleMarkStatus("ERROR")}>
-                            标 ERROR
-                          </button>
-                          <button type="button" className="vl-btn sm" disabled={actionBusy} onClick={() => void handleMarkStatus("CANCELED")}>
-                            标 CANCELED
-                          </button>
-                        </>
-                      )}
-                      {canRollbackSplit && (
-                        <button type="button" className="vl-btn sm vl-btn-danger-subtle" disabled={actionBusy} onClick={() => void handleRollback("rollback_split")} title="整批回滚本次拆卡，取消同次拆出的全部未完成兄弟子卡（保留已完成卡）">
-                          <RotateCcw size={12} /> 回滚整次拆卡
-                        </button>
-                      )}
-                      {canRollbackToGenesis && (
-                        <button
-                          type="button"
-                          className="vl-btn sm vl-btn-danger-subtle"
-                          disabled={actionBusy}
-                          onClick={() => void handleRollback("rollback_to_genesis")}
-                          title="撤销此 TERMINAL 卡、回滚其未完成子拆卡并重新开放 GENESIS"
-                        >
-                          <RotateCcw size={12} /> 退回 GENESIS
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          )}
-
-          {/* TAB 2: Clickable Sessions & 4-Segment Job Pipelines */}
-          {detail && tab === "sessions" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ fontSize: 12.5, color: "var(--text-2)" }}>
-                点击任意会话行展开其完整作业流水线（含等待 / 准备 / 编译 / 公理审计四段耗时甘特条与作业详细信息入口）。
-              </div>
-              {detail.sessions.length === 0 && (
-                <div className="vl-loading">该卡片尚无历史或活跃会话记录。</div>
-              )}
-              {detail.sessions.map(s => {
-                const sessState = s.state.toLowerCase();
-                const lastJobSt = (s.lastJobState || "").toLowerCase();
-                const activeJobKind = isActiveJobState(lastJobSt) ? s.lastJobKind : null;
-                const activeJobSt = isActiveJobState(lastJobSt) ? lastJobSt : null;
-                const sessStatusLabel = sessionStatusLabel(sessState, activeJobKind, activeJobSt);
-                const isOpen = Boolean(expandedSessions[s.id]);
-                const sessDetail = sessionDetails[s.id];
-                const isSessLoading = Boolean(sessionLoading[s.id]);
-                const isActive = sessState === "active";
-                const matchedFb = s.feedbackId ? feedbackById.get(s.feedbackId) || null : null;
-                const fbKind = (s.feedbackKind || matchedFb?.kind || "").toUpperCase();
-                const fbReason = (s.feedbackReason || matchedFb?.reason || "").toUpperCase();
-                const isInvalidStatement =
-                  sessState === "aborted" &&
-                  (fbKind === "INVALID_STATEMENT" || fbReason === "INVALID_STATEMENT");
-                const isTooHard = sessState === "aborted" && fbReason === "TOO_HARD";
-                const isLastJobFailed = lastJobSt === "failed" || lastJobSt === "resource_failed";
-                const dotClass = isInvalidStatement
-                  ? "dot-error"
-                  : isTooHard
-                    ? "dot-pending"
-                    : `dot-${sessState}`;
-                const cardTone =
-                  isInvalidStatement || isLastJobFailed
-                    ? " tone-danger"
-                    : isTooHard
-                      ? " tone-warn"
-                      : "";
-                const reasonTone =
-                  isInvalidStatement
-                    ? " tone-danger"
-                    : isTooHard
-                      ? " tone-warn"
-                      : "";
-
-                return (
-                  <div key={s.id} className={`session-card${cardTone}`}>
-                    <div className="session-card-head-row">
-                      <button
-                        type="button"
-                        className="session-card-head"
-                        style={{ flex: 1, minWidth: 0 }}
-                        onClick={() => void toggleSession(s.id)}
-                        aria-expanded={isOpen}
-                      >
-                        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                          {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                          <span className={`vl-dot lg ${dotClass}`} />
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                              <strong style={{ fontSize: 13.5 }}>{s.displayName || s.username || "未知用户"}</strong>
-                              <code style={{ fontSize: 11.5, color: "var(--text-3)" }}>{s.id.slice(0, 12)}</code>
-                              {isInvalidStatement ? (
-                                <>
-                                  <span className="vl-badge tone-danger">命题错误</span>
-                                  <span className="vl-badge tone-muted">已放弃</span>
-                                  {matchedFb?.resolvedByRollback && (
-                                    <span className="vl-badge tone-muted">已消解</span>
-                                  )}
-                                </>
-                              ) : isTooHard ? (
-                                <>
-                                  <span className="vl-badge tone-warn">难度过高</span>
-                                  <span className="vl-badge tone-muted">已放弃</span>
-                                </>
-                              ) : (
-                                <span className={badgeToneClass(sessionStatusTone(sessState, activeJobKind, activeJobSt))}>
-                                  {sessStatusLabel}
-                                </span>
-                              )}
-                              {isLastJobFailed && (
-                                <span className="vl-badge tone-danger">
-                                  {lastJobSt === "resource_failed" ? "最近作业资源失败" : "最近作业失败"}
-                                </span>
-                              )}
-                            </div>
-                            <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 3 }}>
-                              创建 {formatDateTime(s.createdAt)} · 耗时 {durationMs(s.durationMs)} · 作业 {s.jobCount}
-                              {s.lastJobKind ? ` · 最近 ${s.lastJobKind} (${jobStateLabel(lastJobSt, s.lastJobKind)})` : ""}
-                            </div>
-                          </div>
-                        </div>
-                      </button>
-
-                      {isActive && canManage && (
-                        <button
-                          type="button"
-                          className="vl-btn sm vl-btn-danger-subtle"
-                          disabled={actionBusy}
-                          style={{ flexShrink: 0, marginRight: 12 }}
-                          onClick={() => void handleForceCloseSession(s.id)}
-                        >
-                          <XCircle size={12} /> 强制释放
-                        </button>
-                      )}
-                    </div>
-
-                    {s.failureReason && (
-                      <div className={`session-reason-box${reasonTone}`}>
-                        <ExpandableText text={s.failureReason} />
-                      </div>
-                    )}
-
-                    {isOpen && (
-                      <div className="session-jobs-box">
-                        {isSessLoading ? (
-                          <div className="muted" style={{ fontSize: 12.5, padding: "8px 0" }}>正在加载会话全部作业流水线…</div>
-                        ) : !sessDetail || sessDetail.jobs.length === 0 ? (
-                          <div className="muted" style={{ fontSize: 12.5, padding: "4px 0" }}>该会话尚未提交任何编译或验收作业。</div>
-                        ) : (
-                          <SessionJobList
-                            jobs={sessDetail.jobs}
-                            highlightJobId={highlightJobId}
-                            clickableRow
-                            onOpenJobDetail={jobId =>
-                              onOpenJobDetail(
-                                jobId,
-                                tab,
-                                Object.keys(expandedSessions).filter(id => expandedSessions[id]),
-                              )
-                            }
-                          />
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* TAB 3: Math Notes (KaTeX) */}
-          {detail && tab === "notes" && (
-            <div className="vl-card" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span className="eyebrow">数学笔记 · {detail.notesPaths[0] || "无"}</span>
-              </div>
-              {noteDoc && renderedNote ? (
-                <RenderedMathView
-                  rendered={renderedNote}
-                  renderKind={noteRenderKind}
-                  currentPath={detail.notesPaths[0] || ""}
-                  rawContent={noteDoc.content}
-                  onNavigate={(path, line) => { onClose(); onOpenLeanPath(path, line); }}
-                />
-              ) : (
-                <p className="muted" style={{ margin: 0, fontSize: 13 }}>当前卡片暂无已发布的数学笔记文件。</p>
-              )}
-            </div>
-          )}
+        {/* TAB 3: Math Notes (KaTeX) */}
+        {detail && tab === "notes" && (
+          <div className="cd-notes-wrap">
+            <div className="cd-notes-path mono">数学笔记 · {notePath || "无"}</div>
+            {noteDoc && renderedNote ? (
+              <RenderedMathView
+                rendered={renderedNote}
+                renderKind={noteRenderKind}
+                currentPath={notePath}
+                rawContent={noteDoc.content}
+                onNavigate={(path, line) => { onClose(); onOpenLeanPath(path, line); }}
+              />
+            ) : (
+              <p className="cd-empty-note">当前卡片暂无已发布的数学笔记文件。</p>
+            )}
+          </div>
+        )}
       </div>
     </SlideOverDrawer>
   );

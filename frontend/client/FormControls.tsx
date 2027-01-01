@@ -292,7 +292,7 @@ export function VlSelect<T extends string = string>({
         value={searchQuery}
         onChange={e => { setSearchQuery(e.target.value); setActiveIndex(0); }}
         placeholder={searchPlaceholder}
-        style={{ width: "100%", padding: "6px 9px", fontSize: 12.5, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+        style={{ width: "100%", padding: "6px 9px", fontSize: 12.5, borderRadius: 7, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
       />
     </div>
   ) : null;

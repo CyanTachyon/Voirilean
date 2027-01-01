@@ -302,9 +302,6 @@ export function SessionJobsDrawer({
         <div className="job-attempts-section">
           <div className="job-attempts-section-head">
             <strong>本次会话全部作业（最新在最上）</strong>
-            <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-              点击任意作业查看步骤详情与日志
-            </span>
           </div>
 
           {loading && !detail ? (

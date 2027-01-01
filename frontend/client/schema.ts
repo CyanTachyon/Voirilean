@@ -401,6 +401,7 @@ export interface JobProgressSseEvent {
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
+  activeStepStartedAt?: number | null;
   steps: JobStepRecord[];
   hasNewLog: boolean;
 }
@@ -514,6 +515,7 @@ export interface OpsJobRow extends JobExecutionFields {
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
+  activeStepStartedAt?: number | null;
   agentRunId?: string | null;
   agentModel?: string | null;
 }
@@ -968,4 +970,56 @@ export interface UsageStatsResponse {
   summary: UsageWindowSummary; prevSummary: UsageWindowSummary; topModels: string[];
   buckets: UsageBucketPoint[]; byModel: UsageModelBreakdown[]; byUser: UsageUserBreakdown[];
   byProject: UsageProjectBreakdown[]; availableUsers: UsageFilterUserOption[]; availableModels: string[];
+}
+
+export interface FrontierCardPulse {
+  code: string;
+  title: string;
+  kind: CardKind | string;
+  status: NodeStatus | string;
+}
+
+export interface ProjectPulseSummary {
+  projectId: string;
+  activeWeight: number;
+  activeSessions: number;
+  activeJobs: number;
+  frontierCards: FrontierCardPulse[];
+}
+
+export interface GlobalPulseResponse {
+  totalTokens: number;
+  tokensPerHour: number;
+  activeAgentsCount: number;
+  onlineWorkersCount: number;
+  activeJobsCount: number;
+  totalCompletedCards: number;
+  totalCards: number;
+  projects: ProjectPulseSummary[];
+}
+
+export interface AdminInboxCardItem {
+  projectId: string;
+  projectTitle: string;
+  cardCode: string;
+  title: string;
+  kind: CardKind;
+  status: "PENDING_APPROVAL" | "NEEDS_HUMAN_REVIEW" | NodeStatus;
+  updatedAt: string;
+}
+
+export interface AdminInboxDepRequestItem {
+  id: string;
+  projectId: string;
+  projectTitle: string;
+  dependsOnProjectId: string;
+  reason: string;
+  requestedByUsername?: string | null;
+  createdAt: string;
+}
+
+export interface AdminInboxResponse {
+  totalPendingCount: number;
+  pendingCards: AdminInboxCardItem[];
+  dependencyRequests: AdminInboxDepRequestItem[];
 }

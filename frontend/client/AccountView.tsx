@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ArrowLeft,
-  Bot,
   CheckCircle2,
+  Compass,
   Cpu,
   Download,
   Eye,
@@ -18,33 +18,42 @@ import {
   User as UserIcon,
   X,
 } from "lucide-react";
+import "./admin/settingsAdmin.css";
 import { AgentProfilesTab } from "./AgentProfilesTab";
 import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, isAbortError, setToken, type DownloadProgress } from "./api";
 import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
 import { duration, errorMessage, formatBytes, maskEmail } from "./format";
-import { EmailCodeField } from "./FormControls";
+import { EmailCodeField, SlidingTabs } from "./FormControls";
 import { useAsyncStatus, useCooldown, useKeyedAction } from "./hooks";
 import type { AccountTab, DomainId } from "./navigation";
 import type { EmailCodeSentResponse, UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
 import { toast } from "./ToastHost";
 import { useSseResource } from "./useSseEvents";
 
+type OnboardingPane = "workspace" | "mcp" | "worker";
+
 const WORKER_BUNDLE_EVENTS = ["workers_changed"] as const;
 const NODE_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const ACCOUNT_NAV_ITEMS: readonly { id: AccountTab; label: string; icon: typeof UserIcon }[] = [
-  { id: "profile", label: "账号与安全", icon: ShieldCheck },
-  { id: "workspace", label: "工作区", icon: FolderArchive },
-  { id: "worker", label: "算力节点", icon: Cpu },
-  { id: "mcp", label: "MCP 接入", icon: Link2 },
-  { id: "agent", label: "托管 Agent", icon: Bot },
+  { id: "onboarding", label: "接入配置", icon: Compass },
+  { id: "llm", label: "大模型凭证", icon: KeyRound },
+  { id: "security", label: "账号与安全", icon: ShieldCheck },
+];
+
+const ONBOARDING_PANES: readonly { value: OnboardingPane; label: ReactNode }[] = [
+  { value: "workspace", label: <><FolderArchive size={13} /> 个人工作区</> },
+  { value: "mcp", label: <><Link2 size={13} /> MCP 接入</> },
+  { value: "worker", label: <><Cpu size={13} /> 算力节点</> },
 ];
 
 interface AccountViewProps {
   user: UserProfile | null;
   authVersion?: number;
   tab: AccountTab;
+  initialOnboardingPane?: OnboardingPane | null;
+  onConsumeOnboardingPane?: () => void;
   onChangeTab: (tab: AccountTab) => void;
   onUserUpdated: () => void;
   onNavigateDomain?: (domain: DomainId, params?: Record<string, string | undefined>) => void;
@@ -66,12 +75,10 @@ function detectPreferredPlatformId(platforms: WorkerBundlePlatformView[]): strin
 function bundleContentsHint(platform: WorkerBundlePlatformView | undefined): string {
   if (!platform) return "";
   if (!platform.includesJre) {
-    return "包含 voirilean.jar、自动填好的 worker.yaml，以及全平台启动脚本（start.sh / start.ps1 / start.cmd），需本机已安装 OpenJDK 17。";
+    return "含 voirilean.jar、自动填好的 worker.yaml 与全平台启动脚本（需本机 OpenJDK 17）。";
   }
-  const osScripts = platform.osFamily === "windows" ? "Windows 启动脚本（start.ps1 / start.cmd）"
-    : platform.osFamily === "macos" ? "macOS 启动脚本（start.sh）"
-    : "Linux 启动脚本（start.sh）";
-  return `包含当前运行的服务端 voirilean.jar、内置 OpenJDK 17 JRE、自动填好的 worker.yaml，以及 ${osScripts}。`;
+  const osScripts = platform.osFamily === "windows" ? "start.ps1 / start.cmd" : "start.sh";
+  return `含 voirilean.jar、内置 OpenJDK 17 JRE、worker.yaml 与 ${osScripts}。`;
 }
 
 function platformStatusLabel(p: WorkerBundlePlatformView): string {
@@ -85,11 +92,11 @@ function platformStatusLabel(p: WorkerBundlePlatformView): string {
   return p.error ? `准备失败：${p.error}` : "准备失败";
 }
 
-function platformStatusTone(status: string): string {
+function platformStatusDot(status: string): string {
   if (status === "READY") return "tone-ok";
   if (status === "DOWNLOADING" || status === "PENDING") return "tone-warn";
   if (status === "FAILED") return "tone-danger";
-  return "";
+  return "tone-muted";
 }
 
 interface ActiveDownloadState {
@@ -97,18 +104,6 @@ interface ActiveDownloadState {
   filename: string;
   progress: DownloadProgress;
   done: boolean;
-}
-
-function UuidCopyRow({ label, code, actions }: { label: string; code: string; actions: ReactNode }) {
-  return (
-    <div className="vl-uuid-box">
-      <span>{label}</span>
-      <div className="vl-uuid-controls">
-        <code>{code}</code>
-        <div className="vl-uuid-actions">{actions}</div>
-      </div>
-    </div>
-  );
 }
 
 function DownloadProgressCard({ state, onCancel }: { state: ActiveDownloadState; onCancel: () => void }) {
@@ -235,21 +230,23 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
   };
 
   return (
-    <div className="vl-account-stack">
-      <div className="vl-card-box">
-        <h3><UserIcon size={15} /> 基本信息</h3>
-        <div className="vl-account-meta-row">
+    <div className="sa-surface">
+      <div className="sa-section">
+        <div className="sa-section-head">
+          <h3><UserIcon size={15} /> 基本信息</h3>
+        </div>
+        <div className="vl-account-meta-row" style={{ marginTop: 0 }}>
           <span>用户名：<strong className="mono">@{user.username}</strong></span>
-          <span className="vl-badge">{user.permission}</span>
-          {user.canCreateProject && <span className="vl-badge tone-ok">允许新建项目</span>}
+          <span className="sa-pill">{user.permission}</span>
+          {user.canCreateProject && <span className="sa-pill">允许新建项目</span>}
           {user.permission !== "ADMIN" && user.adminProjectIds.map(pid => (
-            <span key={pid} className="vl-badge tone-info">项目管理员: {pid}</span>
+            <span key={pid} className="sa-pill">项目管理员: {pid}</span>
           ))}
         </div>
-        <form className="vl-form" onSubmit={handleSaveProfile} style={{ marginTop: 12 }}>
+        <form className="vl-form" onSubmit={handleSaveProfile}>
           <label>
             <span>显示名称</span>
-            <input required maxLength={64} value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder="荣誉榜与协作记录展示名称" />
+            <input type="text" required maxLength={64} value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder="贡献榜与协作记录展示名称" />
           </label>
           {profileSt.error && <p className="vl-error" role="alert">{profileSt.error}</p>}
           <div className="vl-form-actions">
@@ -260,14 +257,14 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
         </form>
       </div>
 
-      <div className="vl-card-box">
-        <div className="vl-account-card-head">
+      <div className="sa-section">
+        <div className="sa-section-head">
           <h3><Mail size={15} /> 绑定邮箱</h3>
           <button type="button" className="vl-btn sm" onClick={() => { setEmailOpen(v => !v); emailSt.clear(); }}>
             {emailOpen ? "收起" : "换绑邮箱"}
           </button>
         </div>
-        <div className="vl-account-email-row muted">
+        <div className="vl-account-email-row muted" style={{ marginTop: 0 }}>
           <span>当前已验证邮箱：</span>
           <span className="vl-account-email-val">
             <strong className="mono">{showEmail ? user.email : maskEmail(user.email)}</strong>
@@ -281,9 +278,8 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
             </button>
           </span>
         </div>
-        <p className="muted" style={{ margin: "6px 0 0", fontSize: 12 }}>可用于邮箱登录与忘记密码找回。</p>
         {emailOpen && (
-          <form className="vl-form" onSubmit={handleChangeEmail} style={{ marginTop: 12 }}>
+          <form className="vl-form" onSubmit={handleChangeEmail}>
             <label>
               <span>当前密码</span>
               <input required type="password" autoComplete="current-password" value={emailForm.password} onChange={e => setEmailForm(f => ({ ...f, password: e.target.value }))} placeholder="换绑前需校验当前登录密码" />
@@ -306,9 +302,11 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
         )}
       </div>
 
-      <div className="vl-card-box">
-        <h3><KeyRound size={15} /> 修改密码</h3>
-        <form className="vl-form" onSubmit={handleChangePassword} style={{ marginTop: 10 }}>
+      <div className="sa-section">
+        <div className="sa-section-head">
+          <h3><KeyRound size={15} /> 修改密码</h3>
+        </div>
+        <form className="vl-form" onSubmit={handleChangePassword}>
           <label>
             <span>当前密码</span>
             <input required type="password" autoComplete="current-password" value={pwdForm.oldPassword} onChange={e => setPwdForm(f => ({ ...f, oldPassword: e.target.value }))} />
@@ -343,6 +341,8 @@ export function AccountView({
   user,
   authVersion = 0,
   tab,
+  initialOnboardingPane = null,
+  onConsumeOnboardingPane,
   onChangeTab,
   onUserUpdated,
   onNavigateDomain,
@@ -351,7 +351,12 @@ export function AccountView({
 }: AccountViewProps) {
   const { busyKey, run: runAccountAction } = useKeyedAction();
   const busy = busyKey !== null;
-  const [error, setError] = useState("");
+  const [pane, setPane] = useState<OnboardingPane>(initialOnboardingPane ?? "workspace");
+  const [sectionError, setSectionError] = useState<{ section: "uuid" | OnboardingPane; message: string } | null>(null);
+  const setErrorFor = useCallback((section: "uuid" | OnboardingPane, message: string) => {
+    setSectionError(message ? { section, message } : null);
+  }, []);
+  const clearError = useCallback(() => setSectionError(null), []);
   const [nodeName, setNodeName] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState("");
   const [downloadState, setDownloadState] = useState<ActiveDownloadState | null>(null);
@@ -359,6 +364,12 @@ export function AccountView({
   const [showSecretUrl, setShowSecretUrl] = useState(false);
   const userEditedNodeName = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!initialOnboardingPane) return;
+    setPane(initialOnboardingPane);
+    onConsumeOnboardingPane?.();
+  }, [initialOnboardingPane, onConsumeOnboardingPane]);
 
   const cancelActiveDownload = useCallback(() => {
     const ctrl = abortControllerRef.current;
@@ -378,7 +389,7 @@ export function AccountView({
   } = useSseResource<WorkerBundleStatusResponse>({
     url: "/api/user/worker-bundle/status",
     events: WORKER_BUNDLE_EVENTS,
-    enabled: Boolean(user && tab === "worker"),
+    enabled: Boolean(user && tab === "onboarding" && pane === "worker"),
     authVersion,
     onLoaded: res => {
       setNodeName(prev => (userEditedNodeName.current && prev ? prev : res.suggestedNodeName));
@@ -387,19 +398,23 @@ export function AccountView({
   });
 
   useEffect(() => () => { cancelActiveDownload(); }, [cancelActiveDownload]);
-  useEffect(() => { setError(""); }, [tab]);
-  useEffect(() => { if (bundleError) setError(bundleError); }, [bundleError]);
+  useEffect(() => { clearError(); }, [tab, pane, clearError]);
+  useEffect(() => { if (bundleError) setErrorFor("worker", bundleError); }, [bundleError, setErrorFor]);
 
   if (!user) {
     return (
       <div className="vl-main-workspace">
-        <section className="vl-panel" aria-label="个人中心">
-          <div className="vl-card-box" style={{ maxWidth: 460, margin: "48px auto", textAlign: "center" }}>
-            <h2 style={{ marginTop: 0 }}>请先登录账号</h2>
-            <p className="muted">登录后可在个人中心管理资料与邮箱安全、下载工作区与算力节点包、获取 MCP 链接及配置托管 Agent。</p>
-            <button type="button" className="vl-btn primary" onClick={onRequestLogin}>
-              <LogIn size={14} /> 登录 / 注册
-            </button>
+        <section className="vl-panel vl-account-panel" aria-label="设置">
+          <div className="sa-surface" style={{ maxWidth: 440, margin: "48px auto", textAlign: "center" }}>
+            <div className="sa-section">
+              <h2 style={{ margin: 0 }}>请先登录账号</h2>
+              <p className="sa-section-desc">登录后可管理接入配置、大模型凭证与账号安全。</p>
+              <div style={{ display: "flex", justifyContent: "center" }}>
+                <button type="button" className="vl-btn primary" onClick={onRequestLogin}>
+                  <LogIn size={14} /> 登录 / 注册
+                </button>
+              </div>
+            </div>
           </div>
         </section>
       </div>
@@ -418,8 +433,8 @@ export function AccountView({
     nodeNameValid
   );
 
-  const withBusy = (work: () => Promise<void>) =>
-    runAccountAction("action", async () => { setError(""); await work(); }, { onError: setError });
+  const withBusy = (section: "uuid" | OnboardingPane, work: () => Promise<void>) =>
+    runAccountAction("action", async () => { clearError(); await work(); }, { onError: msg => setErrorFor(section, msg) });
 
   const resetUuid = async () => {
     if (!(await confirmDialog({
@@ -428,7 +443,7 @@ export function AccountView({
       confirmLabel: "确认重置",
       danger: true,
     }))) return;
-    await withBusy(async () => {
+    await withBusy("uuid", async () => {
       await apiFetch("/api/user/uuid/reset", { method: "POST" });
       toast.ok("已重置工作区 UUID。");
       onUserUpdated();
@@ -442,7 +457,7 @@ export function AccountView({
       confirmLabel: "确认重置",
       danger: true,
     }))) return;
-    await withBusy(async () => {
+    await withBusy("mcp", async () => {
       await apiFetch("/api/user/mcp-token/reset", { method: "POST" });
       toast.ok("已重置 MCP 私密链接密钥。");
       onUserUpdated();
@@ -459,7 +474,7 @@ export function AccountView({
     return runAccountAction(
       `download:${kind}`,
       async () => {
-        setError("");
+        clearError();
         try {
           const totalBytes = await executor(controller.signal, progress => {
             if (abortControllerRef.current === controller) setDownloadState({ kind, filename, progress, done: false });
@@ -477,7 +492,7 @@ export function AccountView({
           if (abortControllerRef.current === controller) abortControllerRef.current = null;
         }
       },
-      { onError: setError },
+      { onError: msg => setErrorFor(kind, msg) },
     );
   };
 
@@ -487,7 +502,7 @@ export function AccountView({
     );
 
   const triggerPrepare = (platformId?: string) =>
-    withBusy(async () => {
+    withBusy("worker", async () => {
       const qs = platformId ? `?platform=${encodeURIComponent(platformId)}` : "";
       const res = await apiFetch<WorkerBundleStatusResponse>(`/api/user/worker-bundle/prepare${qs}`, { method: "POST" });
       setBundleStatus(res);
@@ -496,7 +511,7 @@ export function AccountView({
   const downloadWorker = async () => {
     if (!activePlatform) return;
     if (!nodeNameValid) {
-      setError("节点名称仅支持 1~64 位字母、数字、下划线、点或连字符。");
+      setErrorFor("worker", "节点名称仅支持 1~64 位字母、数字、下划线、点或连字符。");
       return;
     }
     await runDownload("worker", `voirilean-worker-${trimmedNodeName}-${activePlatform.id}.zip`, (signal, onProgress) =>
@@ -513,31 +528,11 @@ export function AccountView({
       ? `${user.workUuid.slice(0, 8)}••••••••••••••••••••${user.workUuid.slice(-4)}`
       : "••••••••••••••••";
 
-  const renderWorkUuidBox = (label: string) => (
-    <UuidCopyRow
-      label={label}
-      code={showWorkUuid ? user.workUuid : maskedWorkUuid}
-      actions={(
-        <>
-          <button type="button" className="vl-btn sm" onClick={() => setShowWorkUuid(v => !v)}>
-            {showWorkUuid ? <EyeOff size={13} /> : <Eye size={13} />} {showWorkUuid ? "隐藏" : "显示"}
-          </button>
-          <CopyButton text={user.workUuid} className="vl-btn sm" iconSize={13} onError={setError} />
-          <span className="vl-topbar-sep" aria-hidden="true" />
-          <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
-            <RefreshCw size={13} /> 重置
-          </button>
-        </>
-      )}
-    />
-  );
-
   return (
     <div className="vl-main-workspace">
-      <section className="vl-panel vl-account-panel" aria-label="个人中心">
+      <section className="vl-panel vl-account-panel" aria-label="设置">
         <div className="vl-panel-head">
           <div>
-            <div className="eyebrow">个人账号与接入</div>
             <h1>
               <UserIcon size={20} />
               <span>{user.displayName}</span>
@@ -557,15 +552,15 @@ export function AccountView({
             </button>
             <button
               type="button"
-              className="vl-badge vl-badge-btn"
-              title="前往运行台查看我的活跃会话"
+              className="sa-pill vl-badge-btn"
+              title="前往调度中心查看我的活跃会话"
               onClick={() => onNavigateDomain?.("mission", { q: user.username })}
             >
               我的活跃会话 {user.activeSessionsCount ?? 0} ↗
             </button>
             <button
               type="button"
-              className="vl-badge vl-badge-btn"
+              className="sa-pill vl-badge-btn"
               title="前往算力网查看我接入的计算节点"
               onClick={() => onNavigateDomain?.("grid", { mine: "1" })}
             >
@@ -575,7 +570,7 @@ export function AccountView({
         </div>
 
         <div className="vl-account-layout">
-          <nav className="vl-account-nav" role="tablist" aria-label="个人中心分区">
+          <nav className="vl-account-nav" role="tablist" aria-label="设置分区">
             {ACCOUNT_NAV_ITEMS.map(item => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -596,186 +591,266 @@ export function AccountView({
           </nav>
 
           <div className="vl-account-body">
-            {tab === "profile" && (
-              <ProfileSecuritySection user={user} onUserUpdated={onUserUpdated} />
-            )}
-
-            {tab === "workspace" && (
-              <div className="vl-card-box vl-account-stack">
-                <h3><FolderArchive size={15} /> 个人工作区</h3>
-                {renderWorkUuidBox("个人 Work UUID（同时用于 Agent 工作区与名下算力节点接入）")}
-                <p className="muted" style={{ margin: 0 }}>
-                  下载并解压个人工作区压缩包，即可让 Agent 直接接入平台开展探索与证明；已有工作区可通过 <code>vl.sh update</code> 原地更新。
-                </p>
-                {downloadState?.kind === "workspace" && (
-                  <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
-                )}
-                {error && <p className="vl-error" role="alert">{error}</p>}
-                <div className="vl-form-actions">
-                  <button type="button" className="vl-btn primary" disabled={busy} onClick={() => void downloadWorkspace()}>
-                    <Download size={14} />{" "}
-                    {busy && downloadState?.kind === "workspace" && !downloadState.done
-                      ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "打包下载中…")
-                      : "下载工作区 ZIP"}
-                  </button>
+            {tab === "onboarding" && (
+              <>
+                <div className="sa-subnav-row">
+                  <SlidingTabs<OnboardingPane>
+                    variant="tabs"
+                    ariaLabel="接入方式"
+                    value={pane}
+                    onChange={setPane}
+                    items={[...ONBOARDING_PANES]}
+                  />
                 </div>
-              </div>
-            )}
 
-            {tab === "worker" && (
-              <div className="vl-card-box vl-worker-bundle-panel">
-                <h3><Cpu size={15} /> 接入我的算力节点</h3>
-                {renderWorkUuidBox("个人 Work UUID（将自动写入下载包中的 worker.yaml）")}
-                {bundleLoading && !bundleStatus ? (
-                  <p className="muted">正在查询中央服务器打包状态…</p>
-                ) : bundleStatus && !bundleStatus.enabled ? (
-                  <p className="vl-error">中央服务器未开启算力节点打包下载功能。</p>
-                ) : bundleStatus ? (
-                  <>
-                    <div className="vl-bundle-meta-grid">
-                      <label className="vl-bundle-field">
-                        <span>节点名称（同账号下唯一，写入 worker.yaml）</span>
-                        <input
-                          type="text"
-                          className="vl-input"
-                          value={nodeName}
-                          placeholder="worker-1"
-                          maxLength={64}
-                          onChange={e => { userEditedNodeName.current = true; setNodeName(e.target.value); }}
-                        />
-                        {trimmedNodeName && !nodeNameValid && (
-                          <small className="vl-field-warn">仅支持字母、数字、<code>_</code>、<code>.</code>、<code>-</code>（1~64 字符）</small>
-                        )}
-                      </label>
-                      <div className="vl-bundle-field">
-                        <span>中央接入地址</span>
-                        <code className="vl-bundle-url">{bundleStatus.serverUrl}</code>
+                <div className="sa-surface">
+                  <div className="sa-uuid-strip">
+                    <div className="sa-uuid-info">
+                      <span className="sa-uuid-label">个人 Work UUID · 用于 CLI 工作区、MCP 请求头与算力节点接入</span>
+                      <code className="sa-uuid-code">{showWorkUuid ? user.workUuid : maskedWorkUuid}</code>
+                    </div>
+                    <div className="sa-uuid-actions">
+                      <button type="button" className="vl-btn sm" onClick={() => setShowWorkUuid(v => !v)}>
+                        {showWorkUuid ? <EyeOff size={13} /> : <Eye size={13} />} {showWorkUuid ? "隐藏" : "显示"}
+                      </button>
+                      <CopyButton text={user.workUuid} className="vl-btn sm" iconSize={13} onError={msg => setErrorFor("uuid", msg)} />
+                      <span className="vl-topbar-sep" aria-hidden="true" />
+                      <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
+                        <RefreshCw size={13} /> 重置
+                      </button>
+                    </div>
+                  </div>
+                  {sectionError?.section === "uuid" && (
+                    <div style={{ padding: "10px 22px 0" }}>
+                      <p className="vl-error" role="alert" style={{ margin: 0 }}>{sectionError.message}</p>
+                    </div>
+                  )}
+
+                  {pane === "workspace" && (
+                    <div className="sa-section">
+                      <div className="sa-section-head">
+                        <h3><FolderArchive size={15} /> 个人工作区</h3>
+                      </div>
+                      <p className="sa-section-desc">
+                        下载并解压工作区压缩包即可接入平台开展探索与证明；已有工作区可通过 <code>vl.sh update</code> 原地更新。
+                      </p>
+                      {downloadState?.kind === "workspace" && (
+                        <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
+                      )}
+                      {sectionError?.section === "workspace" && <p className="vl-error" role="alert">{sectionError.message}</p>}
+                      <div className="vl-form-actions sa-actions-row">
+                        <button type="button" className="vl-btn primary" disabled={busy} onClick={() => void downloadWorkspace()}>
+                          <Download size={14} />{" "}
+                          {busy && downloadState?.kind === "workspace" && !downloadState.done
+                            ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "打包下载中…")
+                            : "下载工作区 ZIP"}
+                        </button>
                       </div>
                     </div>
+                  )}
 
-                    <div className="vl-bundle-platforms" role="radiogroup" aria-label="选择目标系统">
-                      {bundleStatus.platforms.map(p => {
-                        const selected = p.id === selectedPlatform;
-                        const statusTone = platformStatusTone(p.status);
-                        return (
-                          <div key={p.id} className={`vl-platform-option${selected ? " selected" : ""}`}>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              className="vl-platform-main"
-                              style={{ flex: 1, textAlign: "left" }}
-                              onClick={() => setSelectedPlatform(p.id)}
-                            >
-                              <strong>{p.label}</strong>
-                              <span className={`vl-platform-status${statusTone ? ` ${statusTone}` : ""}`}>{platformStatusLabel(p)}</span>
-                            </button>
-                            {(p.status === "FAILED" || p.status === "PENDING") && p.includesJre && (
-                              <button
-                                type="button"
-                                className="vl-btn sm"
-                                disabled={busy}
-                                onClick={() => void triggerPrepare(p.id)}
-                              >
-                                <RefreshCw size={12} /> {p.status === "FAILED" ? "重试下载" : "立即准备"}
-                              </button>
-                            )}
+                  {pane === "mcp" && (
+                    <div className="sa-section">
+                      <div className="sa-section-head">
+                        <h3><Link2 size={15} /> Streamable HTTP MCP</h3>
+                      </div>
+                      {user.mcp && (
+                        <div>
+                          <div className="sa-endpoint">
+                            <span className="sa-uuid-label">免鉴权私密链接（妥善保管，重置仅使旧链接失效，不影响 Work UUID）</span>
+                            <div className="sa-endpoint-row">
+                              <code className="sa-endpoint-code">
+                                {showSecretUrl
+                                  ? user.mcp.secretUrl
+                                  : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••`}
+                              </code>
+                              <div className="sa-uuid-actions">
+                                <button type="button" className="vl-btn sm" onClick={() => setShowSecretUrl(v => !v)}>
+                                  {showSecretUrl ? <EyeOff size={13} /> : <Eye size={13} />} {showSecretUrl ? "隐藏" : "显示"}
+                                </button>
+                                <CopyButton text={user.mcp.secretUrl} className="vl-btn sm" iconSize={13} onError={msg => setErrorFor("mcp", msg)} />
+                                <span className="vl-topbar-sep" aria-hidden="true" />
+                                <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetMcpToken()} title="重置 MCP 私密链接密钥">
+                                  <RefreshCw size={13} /> 重置密钥
+                                </button>
+                              </div>
+                            </div>
                           </div>
-                        );
-                      })}
+
+                          <div className="sa-endpoint">
+                            <span className="sa-uuid-label">请求头鉴权接入（X-User-UUID）</span>
+                            <div className="sa-endpoint-row">
+                              <code className="sa-endpoint-code">{user.mcp.mcpUrl}</code>
+                              <div className="sa-uuid-actions">
+                                <CopyButton text={user.mcp.mcpUrl} label="复制地址" className="vl-btn sm" iconSize={13} onError={msg => setErrorFor("mcp", msg)} />
+                                <CopyButton
+                                  text={JSON.stringify({
+                                    mcpServers: {
+                                      voirilean: {
+                                        type: "http",
+                                        url: user.mcp.mcpUrl,
+                                        headers: { "X-User-UUID": user.workUuid },
+                                      },
+                                    },
+                                  }, null, 2)}
+                                  label="复制 JSON"
+                                  className="vl-btn sm"
+                                  iconSize={13}
+                                  onError={msg => setErrorFor("mcp", msg)}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      {sectionError?.section === "mcp" && <p className="vl-error" role="alert">{sectionError.message}</p>}
                     </div>
+                  )}
 
-                    {activePlatform && <p className="muted" style={{ margin: 0 }}>{bundleContentsHint(activePlatform)}</p>}
-                    {!bundleStatus.jarAvailable && (
-                      <p className="vl-error" role="alert">服务端暂未就绪算力节点安装包，请联系管理员处理。</p>
-                    )}
-                  </>
-                ) : null}
+                  {pane === "worker" && (
+                    <div className="sa-section">
+                      <div className="sa-section-head">
+                        <h3><Cpu size={15} /> 算力节点安装包</h3>
+                      </div>
+                      {bundleLoading && !bundleStatus ? (
+                        <p className="sa-section-desc">正在查询打包状态…</p>
+                      ) : bundleStatus && !bundleStatus.enabled ? (
+                        <p className="vl-error" style={{ margin: 0 }}>中央服务器未开启算力节点打包下载功能。</p>
+                      ) : bundleStatus ? (
+                        <>
+                          <div className="vl-bundle-meta-grid">
+                            <label className="vl-bundle-field">
+                              <span>节点名称（同账号下唯一，写入 worker.yaml）</span>
+                              <input
+                                type="text"
+                                className="vl-input"
+                                value={nodeName}
+                                placeholder="worker-1"
+                                maxLength={64}
+                                onChange={e => { userEditedNodeName.current = true; setNodeName(e.target.value); }}
+                              />
+                              {trimmedNodeName && !nodeNameValid && (
+                                <small className="vl-field-warn">仅支持字母、数字、<code>_</code>、<code>.</code>、<code>-</code>（1~64 字符）</small>
+                              )}
+                            </label>
+                            <div className="vl-bundle-field">
+                              <span>中央接入地址</span>
+                              <code className="vl-bundle-url">{bundleStatus.serverUrl}</code>
+                            </div>
+                          </div>
 
-                {downloadState?.kind === "worker" && (
-                  <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
-                )}
-                {error && <p className="vl-error" role="alert">{error}</p>}
-                <div className="vl-form-actions">
-                  <button type="button" className="vl-btn" disabled={busy || bundleLoading} onClick={() => void refreshBundleStatus(true)}>
-                    <RefreshCw size={14} /> 刷新状态
-                  </button>
-                  <button type="button" className="vl-btn primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()}>
-                    <Download size={14} />{" "}
-                    {busy && downloadState?.kind === "worker" && !downloadState.done
-                      ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "正在流式打包下载…")
-                      : "下载算力节点 ZIP"}
-                  </button>
+                          <div className="vl-bundle-platforms" role="radiogroup" aria-label="选择目标系统">
+                            {bundleStatus.platforms.map(p => {
+                              const selected = p.id === selectedPlatform;
+                              return (
+                                <div key={p.id} className={`vl-platform-option${selected ? " selected" : ""}`}>
+                                  <button
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={selected}
+                                    className="vl-platform-main"
+                                    style={{ flex: 1, textAlign: "left" }}
+                                    onClick={() => setSelectedPlatform(p.id)}
+                                  >
+                                    <strong>{p.label}</strong>
+                                    <span className="vl-platform-status" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                                      <span className={`sa-dot ${platformStatusDot(p.status)}`} aria-hidden="true" />
+                                      <span>{platformStatusLabel(p)}</span>
+                                    </span>
+                                  </button>
+                                  {(p.status === "FAILED" || p.status === "PENDING") && p.includesJre && (
+                                    <button
+                                      type="button"
+                                      className="vl-btn sm"
+                                      disabled={busy}
+                                      onClick={() => void triggerPrepare(p.id)}
+                                    >
+                                      <RefreshCw size={12} /> {p.status === "FAILED" ? "重试" : "准备"}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {activePlatform?.includesJre && (
+                            <div className="sa-jre-strip" role="status" aria-live="polite">
+                              <div className="sa-jre-head">
+                                <span className="sa-jre-label">
+                                  <span className={`sa-dot ${platformStatusDot(activePlatform.status)}`} aria-hidden="true" />
+                                  <span>OpenJDK 17 JRE 预准备 · {activePlatform.label}</span>
+                                </span>
+                                <span>
+                                  {activePlatform.status === "READY"
+                                    ? "已就绪"
+                                    : activePlatform.status === "DOWNLOADING"
+                                      ? "下载中…"
+                                      : activePlatform.status === "FAILED"
+                                        ? "准备失败"
+                                        : "等待准备"}
+                                </span>
+                              </div>
+                              <div className="sa-jre-track">
+                                <div
+                                  className={`sa-jre-fill${
+                                    activePlatform.status === "READY"
+                                      ? " is-ready"
+                                      : activePlatform.status === "FAILED"
+                                        ? " is-failed"
+                                        : activePlatform.status === "DOWNLOADING"
+                                          ? " is-indeterminate"
+                                          : ""
+                                  }`}
+                                  style={
+                                    activePlatform.status === "READY" || activePlatform.status === "FAILED"
+                                      ? { width: "100%" }
+                                      : activePlatform.status === "PENDING"
+                                        ? { width: "12%" }
+                                        : undefined
+                                  }
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {activePlatform && <p className="sa-section-desc">{bundleContentsHint(activePlatform)}</p>}
+                          {!bundleStatus.jarAvailable && (
+                            <p className="vl-error" role="alert" style={{ margin: 0 }}>服务端暂未就绪算力节点安装包，请联系管理员处理。</p>
+                          )}
+                        </>
+                      ) : null}
+
+                      {downloadState?.kind === "worker" && (
+                        <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
+                      )}
+                      {sectionError?.section === "worker" && <p className="vl-error" role="alert">{sectionError.message}</p>}
+                      <div className="vl-form-actions sa-actions-row">
+                        <button type="button" className="vl-btn" disabled={busy || bundleLoading} onClick={() => void refreshBundleStatus(true)}>
+                          <RefreshCw size={14} /> 刷新状态
+                        </button>
+                        <button type="button" className="vl-btn primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()}>
+                          <Download size={14} />{" "}
+                          {busy && downloadState?.kind === "worker" && !downloadState.done
+                            ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "打包下载中…")
+                            : "下载算力节点 ZIP"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {tab === "llm" && (
+              <div className="sa-surface">
+                <div className="sa-section">
+                  <AgentProfilesTab />
                 </div>
               </div>
             )}
 
-            {tab === "mcp" && (
-              <div className="vl-card-box vl-worker-bundle-panel">
-                <h3><Link2 size={15} /> MCP 接入</h3>
-                {user.mcp && (
-                  <>
-                    <p className="muted" style={{ margin: 0 }}>
-                      无需下载本地工作区，通过 Streamable HTTP MCP 直接接入平台开展探索与证明。
-                    </p>
-                    <UuidCopyRow
-                      label="免鉴权私密链接（适用于仅支持填写 URL 的 MCP 客户端，请妥善保管）"
-                      code={
-                        showSecretUrl
-                          ? user.mcp.secretUrl
-                          : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••`
-                      }
-                      actions={(
-                        <>
-                          <button type="button" className="vl-btn sm" onClick={() => setShowSecretUrl(v => !v)}>
-                            {showSecretUrl ? <EyeOff size={13} /> : <Eye size={13} />} {showSecretUrl ? "隐藏" : "显示"}
-                          </button>
-                          <CopyButton text={user.mcp.secretUrl} className="vl-btn sm" iconSize={13} onError={setError} />
-                          <span className="vl-topbar-sep" aria-hidden="true" />
-                          <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetMcpToken()} title="重置 MCP 私密链接密钥">
-                            <RefreshCw size={13} /> 重置密钥
-                          </button>
-                        </>
-                      )}
-                    />
-                    <p className="vl-dep-hint" style={{ margin: "-6px 0 0" }}>
-                      提示：重置 MCP 私密链接密钥仅使旧链接失效，不影响 Work UUID 与已接入的本地工作区或算力节点。
-                    </p>
-                    <UuidCopyRow
-                      label="请求头鉴权接入（通过 X-User-UUID 请求头认证）"
-                      code={user.mcp.mcpUrl}
-                      actions={(
-                        <>
-                          <CopyButton text={user.mcp.mcpUrl} label="复制地址" className="vl-btn sm" iconSize={13} onError={setError} />
-                          <CopyButton
-                            text={JSON.stringify({
-                              mcpServers: {
-                                voirilean: {
-                                  type: "http",
-                                  url: user.mcp.mcpUrl,
-                                  headers: { "X-User-UUID": user.workUuid },
-                                },
-                              },
-                            }, null, 2)}
-                            label="复制 JSON 配置"
-                            className="vl-btn sm"
-                            iconSize={13}
-                            onError={setError}
-                          />
-                        </>
-                      )}
-                    />
-                  </>
-                )}
-                {error && <p className="vl-error" role="alert">{error}</p>}
-              </div>
-            )}
-
-            {tab === "agent" && (
-              <div className="vl-card-box">
-                <h3 style={{ marginBottom: 14 }}><Bot size={15} /> 托管 Agent 模型厂商配置</h3>
-                <AgentProfilesTab />
-              </div>
+            {tab === "security" && (
+              <ProfileSecuritySection user={user} onUserUpdated={onUserUpdated} />
             )}
           </div>
         </div>

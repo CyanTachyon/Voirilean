@@ -2,21 +2,21 @@ import { Activity, BarChart3, Cpu, Orbit, Shield, Users } from "lucide-react";
 
 export const domains = [
   { id: "cosmos", title: "宇宙", shortTitle: "宇宙", icon: Orbit },
-  { id: "mission", title: "运行台", shortTitle: "运行台", icon: Activity },
+  { id: "mission", title: "调度中心", shortTitle: "调度中心", icon: Activity },
   { id: "grid", title: "算力网", shortTitle: "算力网", icon: Cpu },
-  { id: "people", title: "荣誉榜", shortTitle: "荣誉榜", icon: Users },
+  { id: "people", title: "贡献榜", shortTitle: "贡献榜", icon: Users },
   { id: "stats", title: "统计", shortTitle: "统计", icon: BarChart3 },
   { id: "governance", title: "治理", shortTitle: "治理", icon: Shield },
 ] as const;
 
 export type DomainId = (typeof domains)[number]["id"];
 export type ViewId = DomainId | "account";
-export type AccountTab = "profile" | "workspace" | "worker" | "mcp" | "agent";
+export type AccountTab = "onboarding" | "llm" | "security";
 export type ProjectSubview = "cards" | "lean" | "overview" | "docs";
 export type CardViewMode = "cosmos" | "dag" | "table";
 export type LeanViewMode = "constellation" | "spectral" | "treemap";
 
-const ACCOUNT_TABS: readonly AccountTab[] = ["profile", "workspace", "worker", "mcp", "agent"];
+const ACCOUNT_TABS: readonly AccountTab[] = ["onboarding", "llm", "security"];
 
 export interface ParsedLocation {
   view: ViewId;
@@ -33,7 +33,7 @@ export interface ParsedLocation {
 
 export function parseAccountTab(raw: string | null | undefined): AccountTab {
   const trimmed = raw?.trim();
-  return ACCOUNT_TABS.find(t => t === trimmed) || "profile";
+  return ACCOUNT_TABS.find(t => t === trimmed) || "security";
 }
 
 export function currentView(search = location.search): ViewId {

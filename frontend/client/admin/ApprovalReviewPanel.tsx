@@ -230,7 +230,7 @@ export function ApprovalReviewPanel({
                 return (
                   <details className="leaderboard-note-disclosure">
                     <summary>
-                      前置 SPEC 定义卡（共 {ctx.specCards.length.toLocaleString()} 张 · 点击展开核验）
+                      前置 SPEC 定义卡（共 {ctx.specCards.length.toLocaleString()} 张）
                     </summary>
                     {ctx.specCards.length > 16 && (
                       <div style={{ marginTop: 8, maxWidth: 280 }}>

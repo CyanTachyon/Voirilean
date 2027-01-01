@@ -10,7 +10,7 @@ import { toast } from "./ToastHost";
 type AuthTab = "login" | "register" | "forgot";
 const EMPTY_FORM = { username: "", displayName: "", email: "", emailCode: "", password: "", confirmPassword: "", inviteCode: "" };
 
-export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose: () => void; onSuccess: () => void }) {
+export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose: () => void; onSuccess: (mode: "login" | "register") => void }) {
   const [tab, setTab] = useState<AuthTab>("login");
   const [siteConfig, setSiteConfig] = useState<AuthSiteConfig | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -90,7 +90,7 @@ export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose
       const res = await apiFetch<AuthResponse>(`/api/auth/${tab}`, { method: "POST", body: JSON.stringify(body) });
       setToken(res.token);
       patch({ password: "", inviteCode: "", emailCode: "" });
-      onSuccess();
+      onSuccess(tab);
       onClose();
     });
   };
