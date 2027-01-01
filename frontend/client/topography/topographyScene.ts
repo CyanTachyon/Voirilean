@@ -600,7 +600,6 @@ class FocusField extends HeightField {
   private sz: Float32Array;
   private cost: Float32Array;
   private lastCard = 0;
-  private lastParent = 0;
   focusCardGrid: Uint16Array;
   private statuses: number[] = [];
   readonly cardIndex = new Map<string, number>();
@@ -676,47 +675,28 @@ class FocusField extends HeightField {
     this.syncIdsStatus();
   }
 
-  bakeHover({ cards }: TopoProjectLayout, index: number, parent: number) {
-    if (index === this.lastCard && parent === this.lastParent) return;
+  bakeHover({ cards }: TopoProjectLayout, index: number) {
+    if (index === this.lastCard) return;
     const { samples, sx, sz, cost } = this;
     const out = this.hoverSdfTex.image.data as Float32Array;
-    const bake = (self: number, channel: number) => {
-      const card = cards[self];
-      if (!card) {
-        for (let k = channel; k < out.length; k += 4) out[k] = 1;
-        return;
-      }
-      const siblings: number[] = [];
-      cards.forEach((c, i) => {
-        if (i !== self && c.tier === card.tier && (c.tier === 1 ||
-          (c.tier === 2 && c.tier1Id === card.tier1Id) || (c.tier === 3 && c.tier2Id === card.tier2Id))) siblings.push(i);
-      });
-      // Roots and lone children keep their own pickable cell. Other cards compete
-      // with their own siblings, including when the parent is in another tier.
-      const pair = !siblings.length ? 3 : card.tier === 1 ? 6 : 0;
+    const self = index - 1;
+    const card = cards[self];
+    if (!card) {
+      for (let k = 0; k < out.length; k += 4) out[k] = 1;
+    } else {
+      // Compete against all cards globally so the highlighted cell matches cardAt()
+      // and never spills across neighboring peaks like sibling-only Voronoi did.
       const x0 = sx[self], z0 = sz[self], weight = cost[self];
-      for (let k = 0, a = channel; k < samples.length; k += 9, a += 4) {
+      for (let k = 0, a = 0; k < samples.length; k += 9, a += 4) {
         const outer = samples[k + 2];
         if (outer >= 0.12) { out[a] = 0.12; continue; }
         const x = samples[k], z = samples[k + 1];
         const dSelf = Math.sqrt(((x - x0) ** 2 + (z - z0) ** 2) * weight);
-        let dOther = Infinity;
-        if (pair) {
-          dOther = samples[k + pair + (samples[k + pair] === self ? 2 : 1)];
-        } else {
-          for (let j = 0; j < siblings.length; j++) {
-            const i = siblings[j];
-            dOther = Math.min(dOther, ((x - sx[i]) ** 2 + (z - sz[i]) ** 2) * cost[i]);
-          }
-          dOther = Math.sqrt(dOther);
-        }
+        const dOther = samples[k + 3 + (samples[k + 3] === self ? 2 : 1)];
         out[a] = Math.min(0.12, Math.max(outer, dSelf - dOther));
       }
-    };
-    if (index !== this.lastCard) bake(index - 1, 0);
-    if (parent !== this.lastParent || !this.lastCard) bake(parent - 1, 1);
+    }
     this.lastCard = index;
-    this.lastParent = parent;
     this.hoverSdfTex.needsUpdate = true;
   }
 
@@ -952,13 +932,13 @@ const porcelain = /* glsl */ `
     float lens=uCursorActive*(1.-smoothstep(.16,1.,length(vXZ-uCursorXZ)/uLensRadius));
     if(uZoomScale>1.9 || uCursorActive>0.) {
       vec3 weights=smoothstep(vec3(1.9,2.45,3.3),vec3(2.75,3.6,4.9),vec3(uZoomScale));
-      float groove=strata(g,mix(vec3(.065,.045,.03)*weights,vec3(.16,.14,.12),lens));
+      float groove=strata(g,mix(vec3(.032,.022,.015)*weights,vec3(.09,.07,.05),lens));
       ivec2 idPos=clamp(ivec2(floor(g+.5)),ivec2(0),textureSize(uFocusCellIdTex,0)-1);
       float status=texelFetch(uFocusCellIdTex,idPos,0).a;
-      if(status==1.) color=mix(color,vec3(62.,90.,114.)/255.,.04*lens);
-      if(status==2.) color=mix(color,celadon,.03*lens);
-      if(status==3.) color=mix(color,vec3(51.,65.,85.)/255.,.03*lens);
-      vec3 seam=mix(ink,vec3(154.,52.,18.)/255.,status==4. ? lens : 0.);
+      if(status==1.) color=mix(color,vec3(62.,90.,114.)/255.,.03*lens);
+      if(status==2.) color=mix(color,celadon,.02*lens);
+      if(status==3.) color=mix(color,vec3(51.,65.,85.)/255.,.02*lens);
+      vec3 seam=mix(celadon,vec3(154.,52.,18.)/255.,status==4. ? lens : 0.);
       color=mix(color,seam,groove*relief);
     }
     if(uHasHoverSdf<.5) return 1.;
@@ -966,16 +946,16 @@ const porcelain = /* glsl */ `
     // Half-texel footprint keeps narrow, converging seams from breaking into isolated tips.
     vec2 grid=uv*vec2(textureSize(uHoverSdfTex,0)-1);
     vec2 halfStep=vec2(.5,0.);
-    vec2 d=.25*(bilinear(uHoverSdfTex,grid-halfStep).rg+bilinear(uHoverSdfTex,grid+halfStep).rg+
-                bilinear(uHoverSdfTex,grid-halfStep.yx).rg+bilinear(uHoverSdfTex,grid+halfStep.yx).rg);
-    vec2 aa=max(fwidth(d),.75*abs(dFdx(d))+1e-4);
-    vec2 stroke=1.-smoothstep(vec2(0.),aa*1.45,abs(d));
-    vec2 inside=1.-smoothstep(-aa,aa,d);
+    float d=.25*(bilinear(uHoverSdfTex,grid-halfStep).r+bilinear(uHoverSdfTex,grid+halfStep).r+
+                 bilinear(uHoverSdfTex,grid-halfStep.yx).r+bilinear(uHoverSdfTex,grid+halfStep.yx).r);
+    float aa=max(fwidth(d),.75*abs(dFdx(d))+1e-4);
+    float stroke=1.-smoothstep(0.,aa*1.25,abs(d));
+    float inside=1.-smoothstep(-aa,aa,d);
     float mask=smoothstep(.055,.16,vHeight);
-    rim=max(.78*stroke.r,.36*stroke.g)*mask;
-    color=mix(color,celadon,dot(inside,vec2(.14,.05))*mask);
-    float hoverFadeOut=(1.-lens)*(1.-max(inside.r,inside.g));
-    return mix(1.,.72,hoverFadeOut);
+    rim=.68*stroke*mask;
+    color=mix(color,celadon,.11*inside*mask);
+    float hoverFadeOut=(1.-lens)*(1.-inside);
+    return mix(1.,.78,hoverFadeOut);
   }
 `;
 
@@ -1010,7 +990,13 @@ function stone(terrain: Terrain, focus = false) {
           vec2 d=vec2(uStep,0.);
           vec4 macro=vec4(overview(vXZ-d).r,overview(vXZ+d).r,overview(vXZ-d.yx).r,overview(vXZ+d.yx).r);
           vec4 sides=macro;
-          vec4 eye=modelViewMatrix*vec4(position.x,vHeight,position.z,1.);
+          float fSink=0.;
+          if(uFocusMix>0.002) {
+            vec2 fe=abs(vXZ-uFocusBox.xy)/uFocusBox.z;
+            float fMask=1.-smoothstep(.39,.48,max(fe.x,fe.y));
+            fSink=0.06*uFocusMix*fMask;
+          }
+          vec4 eye=modelViewMatrix*vec4(position.x,vHeight-fSink,position.z,1.);
         #endif
         vN=normalize(vec3(sides.x-sides.y,2.*d.x,sides.z-sides.w));
         float crest=(4.*h.r-dot(macro,vec4(1.)))/(d.x*d.x);
@@ -1102,6 +1088,12 @@ function stone(terrain: Terrain, focus = false) {
           if(alpha<0.004) discard;
           gl_FragColor=vec4(mix(color,mist,fog),alpha);
         #else
+          if(uFocusMix>0.96) {
+            vec2 fe=abs(vXZ-uFocusBox.xy)/uFocusBox.z;
+            float fBox=1.-smoothstep(.39,.49,max(fe.x,fe.y));
+            float fFoot=smoothstep(.008,.055,vHeight);
+            if(fBox*fFoot>0.92) discard;
+          }
           float rim=smoothstep(.39,.5,max(abs(vXZ.x),abs(vXZ.y))/(511.*uStep));
           gl_FragColor=vec4(mix(color,mist,mix(fog,1.,rim)),1.);
         #endif
@@ -3019,7 +3011,7 @@ export class TopographySceneController {
     const arcMode = hoverOverridesSelected ? "hover" : selectedIdx ? "selected" : hoveredIdx ? "hover" : "none";
     const nextArcKey = card ? `${card.id}|${arcMode}` : "";
     u.uHasHoverSdf.value = card ? 1 : 0;
-    if (card) f.bakeHover(project, active, index(card.parentId));
+    if (card) f.bakeHover(project, active);
     const mix = u.uReliefMix.value;
     if (this.arcKey === nextArcKey && Math.abs(mix - this.lastLineageReliefMix) <= 0.03) return;
     this.arcKey = nextArcKey;
