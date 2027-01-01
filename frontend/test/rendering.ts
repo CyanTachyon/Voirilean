@@ -1524,6 +1524,29 @@ assert(
     denseLayout.nodes.every(nd => Number.isFinite(nd.x) && Number.isFinite(nd.y) && Number.isFinite(nd.z)),
   `dense 600-module bloom layout must cap backbone <= 680 (got ${denseBackbone}) and sectors <= 10`,
 );
+// Two-sector apex closure check: few-sector graphs must not leave a giant angular slit near the top
+const twoSectorMods: import("../client/schema").LeanModule[] = Array.from({ length: 160 }, (_, i) => {
+  const isDocs = i >= 120;
+  const depth = i % 8;
+  const id = isDocs ? `docs.Doc${i}` : `src.Proj.Full.M${i}`;
+  const path = isDocs ? `docs/Doc${i}.lean` : `src/Proj/Full/M${i}.lean`;
+  const imports = depth > 0 ? [isDocs ? `docs.Doc${i - 1}` : `Proj.Full.M${i - 1}`] : [];
+  return { id, path, imports, declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 5, declarationIndex: [] };
+});
+const twoSectorLayout = buildLeanBloomLayout(twoSectorMods);
+const upperAngles = twoSectorLayout.nodes
+  .filter(nd => !nd.isolated && nd.depthNorm >= 0.75)
+  .map(nd => Math.atan2(nd.z, nd.x))
+  .sort((a, b) => a - b);
+let maxUpperGap = 0;
+for (let i = 0; i < upperAngles.length; i++) {
+  const next = i + 1 < upperAngles.length ? upperAngles[i + 1]! : upperAngles[0]! + Math.PI * 2;
+  maxUpperGap = Math.max(maxUpperGap, next - upperAngles[i]!);
+}
+assert(
+  twoSectorLayout.sectors.length === 2 && maxUpperGap < 0.45,
+  `two-sector bloom layout must close smoothly near the apex without a wide slit (maxUpperGap=${maxUpperGap.toFixed(3)})`,
+);
 // Dual-realm palette check
 const lightDepthRoot = resolveLeanNodeRgb({ depthNorm: 0, hubScore: 0, layer: "specs" }, "depth", "light");
 const darkDepthRoot = resolveLeanNodeRgb({ depthNorm: 0, hubScore: 0, layer: "specs" }, "depth", "dark");

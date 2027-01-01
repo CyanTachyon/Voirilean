@@ -69,7 +69,7 @@ interface DirectionalCone {
 }
 
 const MAX_SECTORS = 10;
-const SECTOR_GAP_RAD = 0.045;
+const SECTOR_GAP_RAD = 0.018;
 
 const DEPTH_STOPS_LIGHT: ReadonlyArray<[number, number, number]> = [
   [154 / 255, 108 / 255, 66 / 255],
@@ -394,6 +394,7 @@ export function buildLeanBloomLayout(modules: readonly LeanModule[]): LeanBloomL
     const sector = sectors[bi]!;
     const members = branchMembers[bi]!;
     const span = Math.max(0.08, sector.endAngle - sector.startAngle);
+    const fullSpan = span + gap;
     members.forEach((idx, slot) => {
       const dn = depthNorms[idx]!;
       const invD = 1 - dn;
@@ -404,9 +405,12 @@ export function buildLeanBloomLayout(modules: readonly LeanModule[]): LeanBloomL
           ? crownPos * 5
           : clamp(10 + Math.pow(invD, 0.82) * (outerRadius - 14) + jitter, 7, outerRadius);
       // Golden-angle sequence mapped softly inside the sector petal (zero concentric ring banding!)
+      // Bound seam margins in radians and taper toward the apex so few-sector graphs never split open.
       const u = ((slot * GOLDEN_ANGLE) / TAU) % 1;
-      const fill = 0.82 + 0.14 * invD;
-      const ang = sector.midAngle + (u - 0.5) * span * fill;
+      const seamWeight = sectorCount > 1 ? Math.pow(invD, 0.75) : 0;
+      const margin = (gap * 0.5 + Math.min(0.02, span * 0.03)) * seamWeight;
+      const fillSpan = Math.max(0.04, fullSpan - margin * 2);
+      const ang = sector.midAngle + (u - 0.5) * fillSpan;
       const yWave = (hashUnit(`${sortedMods[idx]!.id}:y`) - 0.5) * (heightSpan * 0.055);
       const y = -heightSpan * 0.42 + Math.pow(dn, 1.32) * heightSpan - Math.sin(invD * Math.PI) * (heightSpan * 0.10) + yWave;
       posX[idx] = Math.cos(ang) * r;
