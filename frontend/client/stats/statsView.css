@@ -124,8 +124,11 @@
 .st-stage { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 24px; align-items: stretch; min-width: 0; }
 .st-stage.is-dual { grid-template-columns: minmax(0, 1fr); gap: 22px; }
 .st-chart-col { gap: 12px; }
+.st-chart-pair { gap: 14px; }
 .st-chart-pair + .st-chart-pair { padding-top: 18px; border-top: 1px solid var(--vl-m-line); }
-.st-chart-head { gap: 8px 16px; margin-bottom: 14px; }
+.st-chart-head { gap: 8px 16px; padding-bottom: 6px; border-bottom: 1px solid var(--vl-m-line); }
+.st-chart-head .vlm-utabs { margin-bottom: -7px; }
+.st-chart-head .vlm-utab { height: 32px; }
 .st-chart-head-left { gap: 16px; }
 .st-chart-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--vl-m-ink); white-space: nowrap; }
 
