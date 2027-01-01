@@ -58,9 +58,6 @@ interface FocusGeoEntry {
 
 const MAX_CONE_CACHE = 64;
 const MAX_FOCUS_GEO_CACHE = 16;
-const HOVER_FOCUS_DEBOUNCE_MS = 45;
-const IDLE_DELAY_MS = 450;
-const IDLE_FRAME_MS = 32;
 
 interface CurveSpec {
   p0: THREE.Vector3;
@@ -512,7 +509,6 @@ export class LeanBloomSceneController {
 
   private coneCache = new Map<number, DirectionalCone>();
   private focusGeoCache = new Map<number, FocusGeoEntry>();
-  private hoverFocusTimer: number | null = null;
   private appliedFocusIdx: number | null | undefined = undefined;
 
   private rafId = 0;
@@ -520,8 +516,6 @@ export class LeanBloomSceneController {
   private suspended = false;
   private hiddenAt = 0;
   private startTs = performance.now();
-  private lastRenderTs = 0;
-  private lastActiveTs = performance.now();
   private lastTickTs = 0;
   private reveal = 1;
   private isDragging = false;
@@ -568,7 +562,7 @@ export class LeanBloomSceneController {
       throw err;
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(host.clientWidth || 800, host.clientHeight || 600);
     this.renderer.domElement.className = "lean-bloom-canvas";
@@ -594,14 +588,9 @@ export class LeanBloomSceneController {
     this.controls.addEventListener("start", () => {
       this.fly = null;
       this.isDragging = true;
-      this.markActive();
-    });
-    this.controls.addEventListener("change", () => {
-      this.markActive();
     });
     this.controls.addEventListener("end", () => {
       this.isDragging = false;
-      this.markActive();
     });
 
     this.scene.add(this.guideGroup);
@@ -624,10 +613,6 @@ export class LeanBloomSceneController {
     this.syncLoopState();
   }
 
-  private markActive() {
-    this.lastActiveTs = performance.now();
-  }
-
   private syncLoopState() {
     if (this.disposed) return;
     if (document.hidden || this.suspended) {
@@ -646,7 +631,6 @@ export class LeanBloomSceneController {
         this.hiddenAt = 0;
       }
       this.lastTickTs = 0;
-      this.lastActiveTs = performance.now();
       this.rafId = requestAnimationFrame(this.tick);
     }
   }
@@ -732,13 +716,6 @@ export class LeanBloomSceneController {
     }
     for (const g of toDispose) g.dispose();
     this.appliedFocusIdx = undefined;
-  }
-
-  private clearHoverFocusTimer() {
-    if (this.hoverFocusTimer !== null) {
-      window.clearTimeout(this.hoverFocusTimer);
-      this.hoverFocusTimer = null;
-    }
   }
 
   private getCone(focusIdx: number): DirectionalCone {
@@ -1220,21 +1197,11 @@ export class LeanBloomSceneController {
     }
   }
 
-  private scheduleFocusUpdate(immediate: boolean) {
-    this.clearHoverFocusTimer();
+  private applyFocusUpdate() {
     const focusIdx = this.activeFocusIndex();
     const cone = focusIdx !== null ? this.getCone(focusIdx) : null;
     this.refreshNodeAttributes(cone);
-    if (immediate || focusIdx === null || this.focusGeoCache.has(focusIdx)) {
-      this.rebuildFocusGeometry(cone);
-      return;
-    }
-    this.hoverFocusTimer = window.setTimeout(() => {
-      this.hoverFocusTimer = null;
-      if (this.disposed) return;
-      const curFocus = this.activeFocusIndex();
-      this.rebuildFocusGeometry(curFocus !== null ? this.getCone(curFocus) : null);
-    }, HOVER_FOCUS_DEBOUNCE_MS);
+    this.rebuildFocusGeometry(cone);
   }
 
   public exportView(): LeanCameraPose {
@@ -1253,7 +1220,6 @@ export class LeanBloomSceneController {
     if (this.nodeMat) this.nodeMat.uniforms.uReveal.value = 1;
     this.lastCamKey = "";
     this.hitsDirty = true;
-    this.markActive();
   }
 
   public requestOverlaySync() {
@@ -1287,7 +1253,6 @@ export class LeanBloomSceneController {
   }
 
   public resetCamera() {
-    this.markActive();
     const pose = this.defaultCameraPose();
     if (this.reducedMotion) {
       this.fly = null;
@@ -1305,7 +1270,6 @@ export class LeanBloomSceneController {
   }
 
   public focusModule(modId: string, inspectorOpen = true) {
-    this.markActive();
     const idx = this.layout.nodeIndexById.get(modId);
     if (idx === undefined) return;
     const nd = this.layout.nodes[idx]!;
@@ -1337,7 +1301,6 @@ export class LeanBloomSceneController {
 
   public setLayout(next: LeanBloomLayout) {
     if (this.layout === next) return;
-    this.clearHoverFocusTimer();
     this.layout = next;
     this.fly = null;
     if (this.selectedId && !next.nodeIndexById.has(this.selectedId)) {
@@ -1351,7 +1314,6 @@ export class LeanBloomSceneController {
     this.reveal = this.reducedMotion ? 1 : 0;
     this.lastCamKey = "";
     this.hitsDirty = true;
-    this.markActive();
     this.rebuildGeometry();
     this.placeCameraImmediate();
   }
@@ -1366,7 +1328,6 @@ export class LeanBloomSceneController {
       this.scene.fog.color.setHex(bgHex);
       this.scene.fog.density = isDark ? 0.00105 : 0.00095;
     }
-    this.markActive();
     this.rebuildGuides();
     this.syncFocusThemeUniforms();
     this.clearFocusGeoCache();
@@ -1383,20 +1344,17 @@ export class LeanBloomSceneController {
   public setColorMode(next: LeanColorMode) {
     if (this.colorMode === next) return;
     this.colorMode = next;
-    this.markActive();
     this.refreshNodeAttributes();
   }
 
   public setSelectedId(id: string | null) {
     if (this.selectedId === id) return;
     this.selectedId = id;
-    this.markActive();
-    this.scheduleFocusUpdate(true);
+    this.applyFocusUpdate();
   }
 
   public setSearchMatchIds(ids: Set<string> | null) {
     this.searchMatchIds = ids;
-    this.markActive();
     this.refreshNodeAttributes();
   }
 
@@ -1404,7 +1362,7 @@ export class LeanBloomSceneController {
     if (this.disposed) return;
     const w = this.host.clientWidth || 800;
     const h = this.host.clientHeight || 600;
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(dpr);
@@ -1414,7 +1372,6 @@ export class LeanBloomSceneController {
     this.domRect = this.renderer.domElement.getBoundingClientRect();
     this.lastCamKey = "";
     this.hitsDirty = true;
-    this.markActive();
   }
 
   private ensureScreenHits() {
@@ -1461,14 +1418,12 @@ export class LeanBloomSceneController {
   };
 
   private onPointerDown = (e: PointerEvent) => {
-    this.markActive();
     this.domRect = this.renderer.domElement.getBoundingClientRect();
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
     this.pointerMoved = false;
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    this.markActive();
     if (Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) > 6) {
       this.pointerMoved = true;
     }
@@ -1478,7 +1433,7 @@ export class LeanBloomSceneController {
     this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
     if (nextIdx !== this.hoveredIndex) {
       this.hoveredIndex = nextIdx;
-      this.scheduleFocusUpdate(false);
+      this.applyFocusUpdate();
       this.callbacks.onHoverChange(nextIdx !== null ? this.layout.nodes[nextIdx] || null : null);
     }
     if (hit) {
@@ -1487,7 +1442,6 @@ export class LeanBloomSceneController {
   };
 
   private onPointerUp = (e: PointerEvent) => {
-    this.markActive();
     if (this.pointerMoved) return;
     const hit = this.pickAt(e.clientX, e.clientY);
     if (hit && this.layout.nodes[hit.index]) {
@@ -1498,10 +1452,9 @@ export class LeanBloomSceneController {
   };
 
   private onPointerLeave = () => {
-    this.clearHoverFocusTimer();
     if (this.hoveredIndex !== null) {
       this.hoveredIndex = null;
-      this.scheduleFocusUpdate(true);
+      this.applyFocusUpdate();
       this.callbacks.onHoverChange(null);
     }
   };
@@ -1519,18 +1472,8 @@ export class LeanBloomSceneController {
     }
     this.rafId = requestAnimationFrame(this.tick);
 
-    const isIdle =
-      !this.isDragging &&
-      !this.fly &&
-      this.reveal >= 1 &&
-      this.hoveredIndex === null &&
-      now - this.lastActiveTs > IDLE_DELAY_MS;
-    if (isIdle && now - this.lastRenderTs < IDLE_FRAME_MS) {
-      return;
-    }
     const dt = this.lastTickTs > 0 ? Math.min(0.05, Math.max(0.001, (now - this.lastTickTs) * 0.001)) : 1 / 60;
     this.lastTickTs = now;
-    this.lastRenderTs = now;
 
     if (this.reveal < 1) {
       this.reveal = Math.min(1, (now - this.startTs) / 850);
@@ -1651,7 +1594,6 @@ export class LeanBloomSceneController {
 
   public dispose() {
     this.disposed = true;
-    this.clearHoverFocusTimer();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     cancelAnimationFrame(this.rafId);
     this.rafId = 0;
