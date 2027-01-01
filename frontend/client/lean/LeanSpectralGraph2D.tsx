@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { middleTruncate } from "../format";
 import { DagZoomControls } from "../FormControls";
-import { prefersReducedMotion, smoothstep } from "../math";
+import { easeOutCubic, hexAlpha, prefersReducedMotion, rrect, smoothstep } from "../math";
 import {
   bindTouchAndWindowReset,
   clampPinchRatio,
@@ -116,34 +116,6 @@ const EXIT_DUR_MS = 300;
 const WHEEL_TAU_MS = 38;
 const MONO_FONT = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const SANS_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-
-function easeOutCubic(t: number): number {
-  const u = Math.max(0, Math.min(1, t));
-  return 1 - (1 - u) * (1 - u) * (1 - u);
-}
-
-function parseHexRgb(c: string): [number, number, number] | null {
-  const m = /^#([0-9a-f]{6})$/i.exec(c.trim());
-  if (!m) return null;
-  const n = parseInt(m[1]!, 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-function hexAlpha(c: string, a: number): string {
-  const rgb = parseHexRgb(c);
-  return rgb ? `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})` : c;
-}
-
-function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  const rr = Math.min(r, w * 0.5, h * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rr);
-  ctx.arcTo(x + w, y + h, x, y + h, rr);
-  ctx.arcTo(x, y + h, x, y, rr);
-  ctx.arcTo(x, y, x + w, y, rr);
-  ctx.closePath();
-}
 
 function spectralPalette(tTheme: ThemeMode) {
   const isLight = tTheme === "light";

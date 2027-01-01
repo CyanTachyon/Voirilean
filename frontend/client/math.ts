@@ -888,3 +888,31 @@ export function prefersReducedMotion(): boolean {
     window.matchMedia("(prefers-reduced-motion: reduce)").matches
   );
 }
+
+export function easeOutCubic(t: number): number {
+  const u = clamp(t, 0, 1);
+  return 1 - (1 - u) * (1 - u) * (1 - u);
+}
+
+export function parseHexRgb(c: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{6})$/i.exec(c.trim());
+  if (!m) return null;
+  const n = parseInt(m[1]!, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+export function hexAlpha(c: string, a: number): string {
+  const rgb = parseHexRgb(c);
+  return rgb ? `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})` : c;
+}
+
+export function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const rr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}

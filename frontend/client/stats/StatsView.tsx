@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Columns2, LayoutGrid, RefreshCw, SlidersHorizontal, User as UserIcon, X } from "lucide-react";
 import { CARD_KIND_LABELS, PROJECT_STATUS_LABELS } from "../domain";
 import { durationMs, fmtShare, formatTokens } from "../format";
-import { VlSelect } from "../FormControls";
-import { sortAriaValue, sortGlyph, toggleSortState, usePopoverDismiss, type SortDir } from "../hooks";
+import { MetricPopover as BaseMetricPopover, SegmentedBar, SortTh, VlSelect, type MetricPopoverRow } from "../FormControls";
+import { toggleSortState, usePopoverDismiss, type SortDir } from "../hooks";
 import { replaceQueryParams } from "../navigation";
 import type { ProjectSummary, TokenUsage, UsageGranularity, UsageStatsResponse, UserProfile } from "../schema";
 import { useSseResource } from "../useSseEvents";
@@ -13,7 +13,7 @@ interface StatsViewProps { projects: ProjectSummary[]; user: UserProfile | null;
 interface ChartSeries { key: string; label: string; color: string; }
 interface ChartDatum { ts: number; values: Record<string, number>; total: number; }
 interface DeltaBadge { text: string; cls: "vlm-tone-jade" | "vlm-tone-cinnabar" | "vlm-tone-muted"; }
-interface PopRow { label: string; value: ReactNode; swatch?: string; }
+type PopRow = MetricPopoverRow;
 
 const STATS_EVENTS = ["project_changed", "jobs_changed", "agent_runs_changed"] as const;
 
@@ -101,68 +101,93 @@ const deltaPp = (cur: number | null, prev: number | null): DeltaBadge | null => 
     : { text: `${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}pp`, cls: d > 0 ? "vlm-tone-jade" : "vlm-tone-cinnabar" };
 };
 
-function SharpBar({
-  segments,
-  total,
-  size = "md",
-  title,
-}: {
+const SharpBar = ({ segments, total, size = "md", title }: {
   segments: readonly { key: string; value: number; color: string; label?: string }[];
   total: number;
   size?: "thin" | "mini" | "md";
   title?: string;
-}) {
-  const denom = total > 0 ? total : segments.reduce((a, s) => a + s.value, 0);
-  return (
-    <span
-      className={`st-sharp-bar${size === "thin" ? " is-thin" : size === "mini" ? " is-mini" : ""}`}
-      title={title}
-      aria-hidden={title ? undefined : true}
-    >
-      {denom > 0 && segments.map(s => (s.value > 0 ? (
-        <span
-          key={s.key}
-          style={{ width: `${(s.value / denom) * 100}%`, background: s.color }}
-        />
-      ) : null))}
-    </span>
-  );
-}
+}) => (
+  <SegmentedBar
+    segments={segments}
+    total={total}
+    title={title}
+    className={`st-sharp-bar${size === "thin" ? " is-thin" : size === "mini" ? " is-mini" : ""}`}
+  />
+);
 
-function MetricPopover({
-  id,
-  title,
-  badge,
-  bar,
-  rows,
-  foot,
-}: {
+const MetricPopover = (props: {
   id?: string;
   title: string;
   badge?: string;
   bar?: ReactNode;
   rows: readonly PopRow[];
   foot?: string;
+}) => (
+  <BaseMetricPopover
+    {...props}
+    className="st-metric-pop"
+    headClassName="st-mpop-head"
+    rowClassName="st-mpop-row"
+    footClassName="st-mpop-foot"
+    swatchClassName="st-swatch"
+  />
+);
+
+const rowActivateKeyDown = (action: () => void) => (e: KeyboardEvent<HTMLTableRowElement>) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    action();
+  }
+};
+
+function MetricKpiCell({
+  label,
+  hint,
+  delta,
+  value,
+  unit,
+  pop,
+  alignRight = false,
+  focused = false,
+  onClick,
+}: {
+  label: string;
+  hint?: string;
+  delta?: DeltaBadge | null;
+  value: ReactNode;
+  unit?: string;
+  pop: Parameters<typeof MetricPopover>[0];
+  alignRight?: boolean;
+  focused?: boolean;
+  onClick?: () => void;
 }) {
+  const inner = (
+    <>
+      <span className="vlm-row-between st-metric-k">
+        <span>{label}</span>
+        {delta ? (
+          <span className={`st-metric-delta vlm-mono ${delta.cls}`}>{delta.text}</span>
+        ) : hint != null ? (
+          <span className="st-metric-hint vlm-mono">{hint}</span>
+        ) : null}
+      </span>
+      <div className="vlm-kpi-val vlm-mono st-metric-v">
+        {value}
+        {unit && <span className="st-metric-unit">{unit}</span>}
+      </div>
+    </>
+  );
   return (
-    <div id={id} className="vlm-popover vlm-stack st-metric-pop" role="tooltip">
-      <div className="vlm-row-between st-mpop-head">
-        <strong>{title}</strong>
-        {badge && <span className="vlm-mono">{badge}</span>}
-      </div>
-      {bar}
-      <div className="vlm-stack vlm-gap-xs">
-        {rows.map(r => (
-          <div key={r.label} className="vlm-row-between st-mpop-row">
-            <span className="vlm-row vlm-gap-sm vlm-trunc">
-              {r.swatch && <span className="st-swatch" style={{ background: r.swatch }} />}
-              <span>{r.label}</span>
-            </span>
-            <strong className="vlm-mono">{r.value}</strong>
-          </div>
-        ))}
-      </div>
-      {foot && <div className="vlm-row-wrap vlm-mono st-mpop-foot">{foot}</div>}
+    <div
+      className={`vlm-stack st-metric-cell${alignRight ? " is-align-right" : ""}${focused ? " is-focused" : ""}`}
+      {...(!onClick ? { tabIndex: 0, role: "group", "aria-label": label, "aria-describedby": pop.id } : {})}
+    >
+      {onClick ? (
+        <button type="button" className="vlm-stack st-metric-trigger" aria-describedby={pop.id} onClick={onClick}>
+          {inner}
+        </button>
+      ) : inner}
+      <MetricPopover {...pop} />
     </div>
   );
 }
@@ -470,34 +495,6 @@ function StackedBarChart({
         })}
       </div>
     </div>
-  );
-}
-
-function StatsSortTh({
-  sort,
-  col,
-  label,
-  defaultDir = "desc",
-  onToggle,
-}: {
-  sort: { key: string; dir: SortDir };
-  col: string;
-  label: string;
-  defaultDir?: SortDir;
-  onToggle: (col: string, defaultDir: SortDir) => void;
-}) {
-  const active = sort.key === col;
-  return (
-    <th aria-sort={sortAriaValue(active, sort.dir)}>
-      <button
-        type="button"
-        className={`vlm-th-sort${active ? " is-active" : ""}`}
-        onClick={() => onToggle(col, defaultDir)}
-      >
-        <span>{label}</span>
-        <span>{sortGlyph(active, sort.dir)}</span>
-      </button>
-    </th>
   );
 }
 
@@ -874,88 +871,72 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
           {/* Layer 0: All-Time Platform Hairline Ledger (Zero Cards, Zero Total Card Count) */}
           <section aria-label="全平台累计底账">
             <div className="vlm-kpi-strip st-ledger-4">
-              <div className="vlm-stack st-metric-cell" tabIndex={0} role="group" aria-label="Lean 净代码资产" aria-describedby="st-pop-ov-code">
-                <span className="vlm-row-between st-metric-k">
-                  <span>Lean 净代码</span>
-                  <span className="st-metric-hint vlm-mono">{ov.code.leanFiles.toLocaleString()} 文件</span>
-                </span>
-                <div className="vlm-kpi-val vlm-mono st-metric-v">
-                  {ov.code.leanCodeLines.toLocaleString()}
-                  <span className="st-metric-unit">行</span>
-                </div>
-                <MetricPopover
-                  id="st-pop-ov-code"
-                  title="Lean 代码资产"
-                  badge="含归档"
-                  rows={[
+              <MetricKpiCell
+                label="Lean 净代码"
+                hint={`${ov.code.leanFiles.toLocaleString()} 文件`}
+                value={ov.code.leanCodeLines.toLocaleString()}
+                unit="行"
+                pop={{
+                  id: "st-pop-ov-code",
+                  title: "Lean 代码资产",
+                  badge: "含归档",
+                  rows: [
                     { label: "代码总行数", value: ov.code.leanTotalLines.toLocaleString() },
                     { label: "Lean 文件", value: ov.code.leanFiles.toLocaleString() },
                     { label: "形式化定理", value: ov.code.theorems.toLocaleString() },
                     { label: "定义与引理", value: ov.code.definitions.toLocaleString() },
                     ...(ov.code.noteFiles > 0 ? [{ label: "数学笔记", value: `${ov.code.noteFiles} 篇` }] : []),
-                  ]}
-                />
-              </div>
-
-              <div className="vlm-stack st-metric-cell" tabIndex={0} role="group" aria-label="累计通过卡片" aria-describedby="st-pop-ov-cards">
-                <span className="vlm-row-between st-metric-k">
-                  <span>累计通过卡片</span>
-                  <span className="st-metric-hint vlm-mono">{ov.projectsTotal} 项目</span>
-                </span>
-                <div className="vlm-kpi-val vlm-mono st-metric-v">
-                  {ov.cardsCompleted.toLocaleString()}
-                  <span className="st-metric-unit">张</span>
-                </div>
-                <MetricPopover
-                  id="st-pop-ov-cards"
-                  title="任务与项目概况"
-                  badge="动态增长"
-                  rows={[
+                  ],
+                }}
+              />
+              <MetricKpiCell
+                label="累计通过卡片"
+                hint={`${ov.projectsTotal} 项目`}
+                value={ov.cardsCompleted.toLocaleString()}
+                unit="张"
+                pop={{
+                  id: "st-pop-ov-cards",
+                  title: "任务与项目概况",
+                  badge: "动态增长",
+                  rows: [
                     { label: "活跃中卡片", value: ov.cardsActive.toLocaleString() },
                     { label: "就绪待领卡", value: ov.cardsReady.toLocaleString() },
                     { label: "进行中项目", value: ov.projectsActive.toLocaleString() },
                     { label: "已完工项目", value: ov.projectsCompleted.toLocaleString() },
                     { label: "已归档项目", value: ov.projectsArchived.toLocaleString() },
-                  ]}
-                />
-              </div>
-
-              <div className="vlm-stack st-metric-cell" tabIndex={0} role="group" aria-label="累计 AI Token" aria-describedby="st-pop-ov-tok">
-                <span className="vlm-row-between st-metric-k">
-                  <span>累计 AI Token</span>
-                  <span className="st-metric-hint vlm-mono">{ovCache != null ? `缓 ${ovCache.toFixed(1)}%` : "内置托管"}</span>
-                </span>
-                <div className="vlm-kpi-val vlm-mono st-metric-v">{formatTokens(ovTok)}</div>
-                <MetricPopover
-                  id="st-pop-ov-tok"
-                  title="累计 Token 构成"
-                  badge="内置托管"
-                  bar={<SharpBar size="mini" segments={tokenBarSegments(ov.tokens)} total={ovTok} />}
-                  rows={tokenRows(ov.tokens, true)}
-                  foot={`精确 ${ovTok.toLocaleString()} · ${ov.totalAgentRuns.toLocaleString()} Run · ${ov.totalSteps.toLocaleString()} 步`}
-                />
-              </div>
-
-              <div className="vlm-stack st-metric-cell is-align-right" tabIndex={0} role="group" aria-label="累计编译算力" aria-describedby="st-pop-ov-jobs">
-                <span className="vlm-row-between st-metric-k">
-                  <span>累计编译算力</span>
-                  <span className="st-metric-hint vlm-mono">{ov.activeContributors} 人</span>
-                </span>
-                <div className="vlm-kpi-val vlm-mono st-metric-v">
-                  {ov.totalJobsFinished.toLocaleString()}
-                  <span className="st-metric-unit">次</span>
-                </div>
-                <MetricPopover
-                  id="st-pop-ov-jobs"
-                  title="全平台编译算力"
-                  badge="历史累计"
-                  rows={[
+                  ],
+                }}
+              />
+              <MetricKpiCell
+                label="累计 AI Token"
+                hint={ovCache != null ? `缓 ${ovCache.toFixed(1)}%` : "内置托管"}
+                value={formatTokens(ovTok)}
+                pop={{
+                  id: "st-pop-ov-tok",
+                  title: "累计 Token 构成",
+                  badge: "内置托管",
+                  bar: <SharpBar size="mini" segments={tokenBarSegments(ov.tokens)} total={ovTok} />,
+                  rows: tokenRows(ov.tokens, true),
+                  foot: `精确 ${ovTok.toLocaleString()} · ${ov.totalAgentRuns.toLocaleString()} Run · ${ov.totalSteps.toLocaleString()} 步`,
+                }}
+              />
+              <MetricKpiCell
+                label="累计编译算力"
+                hint={`${ov.activeContributors} 人`}
+                value={ov.totalJobsFinished.toLocaleString()}
+                unit="次"
+                alignRight
+                pop={{
+                  id: "st-pop-ov-jobs",
+                  title: "全平台编译算力",
+                  badge: "历史累计",
+                  rows: [
                     { label: "已完成作业", value: `${ov.totalJobsFinished.toLocaleString()} 次` },
                     { label: "累计编译耗时", value: durationMs(ov.totalJobDurationMs) },
                     { label: "完卡协作者", value: `${ov.activeContributors} 人` },
-                  ]}
-                />
-              </div>
+                  ],
+                }}
+              />
             </div>
           </section>
 
@@ -1045,140 +1026,91 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
 
             {/* 5-Column Hairline Window KPI Strip (Clickable to focus chart + Hover Popovers) */}
             <div className="vlm-kpi-strip st-kpi-5">
-              {(() => {
-                const d = deltaPct(sum.cardsCompleted, prev.cardsCompleted);
-                const focused = !dualView && focusChart === "output" && outputMode !== "jobs";
-                return (
-                  <div className={`vlm-stack st-metric-cell${focused ? " is-focused" : ""}`}>
-                    <button
-                      type="button"
-                      className="vlm-stack st-metric-trigger"
-                      aria-describedby="st-pop-win-cards"
-                      onClick={() => { setFocusChart("output"); if (outputMode === "jobs") setOutputMode("kind"); }}
-                    >
-                      <span className="vlm-row-between st-metric-k">
-                        <span>通过卡片</span>
-                        <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>
-                      </span>
-                      <div className="vlm-kpi-val vlm-mono st-metric-v">{sum.cardsCompleted.toLocaleString()}</div>
-                    </button>
-                    <MetricPopover
-                      id="st-pop-win-cards"
-                      title="窗口通过卡片明细"
-                      rows={[
-                        { label: "常规通过", value: Math.max(0, sum.cardsCompleted - sum.cardsDomino).toLocaleString() },
-                        { label: "自动多米诺", value: sum.cardsDomino.toLocaleString() },
-                        { label: "外部 CLI / MCP", value: sum.cardsExternal.toLocaleString() },
-                        ...(sum.splitsApplied > 0 ? [{ label: "拆卡应用", value: sum.splitsApplied.toLocaleString() }] : []),
-                        ...(sum.refutationsPassed > 0 ? [{ label: "证伪通过", value: sum.refutationsPassed.toLocaleString() }] : []),
-                      ]}
-                      foot={windowKindRows.length > 0 ? windowKindRows.map(r => `${r.label} ${r.value}`).join(" · ") : undefined}
-                    />
-                  </div>
-                );
-              })()}
-
-              {(() => {
-                const d = deltaPct(sumTok, prevTok);
-                const focused = !dualView && focusChart === "token";
-                return (
-                  <div className={`vlm-stack st-metric-cell${focused ? " is-focused" : ""}`}>
-                    <button type="button" className="vlm-stack st-metric-trigger" aria-describedby="st-pop-win-tok" onClick={() => setFocusChart("token")}>
-                      <span className="vlm-row-between st-metric-k">
-                        <span>窗口 Token</span>
-                        <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>
-                      </span>
-                      <div className="vlm-kpi-val vlm-mono st-metric-v">{formatTokens(sumTok)}</div>
-                    </button>
-                    <MetricPopover
-                      id="st-pop-win-tok"
-                      title="窗口 Token 构成"
-                      bar={<SharpBar size="mini" segments={tokenBarSegments(sum.tokens)} total={sumTok} />}
-                      rows={tokenRows(sum.tokens)}
-                      foot={`精确 ${sumTok.toLocaleString()}`}
-                    />
-                  </div>
-                );
-              })()}
-
-              {(() => {
-                const d = deltaPp(winCache, prevCache);
-                return (
-                  <div className="vlm-stack st-metric-cell">
-                    <button type="button" className="vlm-stack st-metric-trigger" aria-describedby="st-pop-win-cache" onClick={() => { setFocusChart("token"); setTokenMode("type"); }}>
-                      <span className="vlm-row-between st-metric-k">
-                        <span>缓存命中率</span>
-                        {d && <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>}
-                      </span>
-                      <div className="vlm-kpi-val vlm-mono st-metric-v">{winCache != null ? `${winCache.toFixed(1)}%` : "—"}</div>
-                    </button>
-                    <MetricPopover
-                      id="st-pop-win-cache"
-                      title="缓存效率明细"
-                      rows={[
-                        { label: "缓存读取", swatch: "var(--vl-m-jade)", value: formatTokens(sum.tokens.cached) },
-                        { label: "未缓存输入", swatch: "var(--vl-m-celadon)", value: formatTokens(sum.tokens.prompt) },
-                        { label: "缓存写入", swatch: "var(--vl-m-ochre)", value: formatTokens(sum.tokens.cacheWrite) },
-                        { label: "命中率基数", value: formatTokens(sum.tokens.prompt + sum.tokens.cached + sum.tokens.cacheWrite) },
-                      ]}
-                    />
-                  </div>
-                );
-              })()}
-
-              {(() => {
-                const d = deltaPct(sum.stepCount, prev.stepCount);
-                return (
-                  <div className="vlm-stack st-metric-cell is-align-right">
-                    <button type="button" className="vlm-stack st-metric-trigger" aria-describedby="st-pop-win-steps" onClick={() => setFocusChart("token")}>
-                      <span className="vlm-row-between st-metric-k">
-                        <span>LLM 步数</span>
-                        <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>
-                      </span>
-                      <div className="vlm-kpi-val vlm-mono st-metric-v">{sum.stepCount.toLocaleString()}</div>
-                    </button>
-                    <MetricPopover
-                      id="st-pop-win-steps"
-                      title="推理步数与单卡效率"
-                      rows={[
-                        { label: "总推理步数", value: sum.stepCount.toLocaleString() },
-                        { label: "内置通过卡", value: winBuiltinCards.toLocaleString() },
-                        { label: "单卡均耗(内置)", value: winBuiltinCards > 0 && sumTok > 0 ? formatTokens(sumTok / winBuiltinCards) : "—" },
-                      ]}
-                    />
-                  </div>
-                );
-              })()}
-
-              {(() => {
-                const d = deltaPct(winJobs, prev.jobsPassed + prev.jobsFailed + prev.jobsCancelled);
-                const focused = !dualView && focusChart === "output" && outputMode === "jobs";
-                return (
-                  <div className={`vlm-stack st-metric-cell is-align-right${focused ? " is-focused" : ""}`}>
-                    <button type="button" className="vlm-stack st-metric-trigger" aria-describedby="st-pop-win-jobs" onClick={() => { setFocusChart("output"); setOutputMode("jobs"); }}>
-                      <span className="vlm-row-between st-metric-k">
-                        <span>Lean 作业</span>
-                        <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>
-                      </span>
-                      <div className="vlm-kpi-val vlm-mono st-metric-v">
-                        {sum.jobsPassed.toLocaleString()}
-                        <span className="st-metric-unit">/ {winJobs.toLocaleString()}</span>
-                      </div>
-                    </button>
-                    <MetricPopover
-                      id="st-pop-win-jobs"
-                      title="窗口 Lean 作业明细"
-                      badge={winPassRate != null ? `通过率 ${winPassRate}%` : "无终态"}
-                      rows={[
-                        { label: "通过作业", swatch: "var(--vl-m-jade)", value: sum.jobsPassed.toLocaleString() },
-                        { label: "失败作业", swatch: "var(--vl-m-cinnabar)", value: sum.jobsFailed.toLocaleString() },
-                        { label: "取消作业", swatch: "var(--st-mist)", value: sum.jobsCancelled.toLocaleString() },
-                        { label: "窗口累计耗时", value: durationMs(sum.jobDurationMs) },
-                      ]}
-                    />
-                  </div>
-                );
-              })()}
+              <MetricKpiCell
+                label="通过卡片"
+                delta={deltaPct(sum.cardsCompleted, prev.cardsCompleted)}
+                value={sum.cardsCompleted.toLocaleString()}
+                focused={!dualView && focusChart === "output" && outputMode !== "jobs"}
+                onClick={() => { setFocusChart("output"); if (outputMode === "jobs") setOutputMode("kind"); }}
+                pop={{
+                  id: "st-pop-win-cards",
+                  title: "窗口通过卡片明细",
+                  rows: [
+                    { label: "常规通过", value: Math.max(0, sum.cardsCompleted - sum.cardsDomino).toLocaleString() },
+                    { label: "自动多米诺", value: sum.cardsDomino.toLocaleString() },
+                    { label: "外部 CLI / MCP", value: sum.cardsExternal.toLocaleString() },
+                    ...(sum.splitsApplied > 0 ? [{ label: "拆卡应用", value: sum.splitsApplied.toLocaleString() }] : []),
+                    ...(sum.refutationsPassed > 0 ? [{ label: "证伪通过", value: sum.refutationsPassed.toLocaleString() }] : []),
+                  ],
+                  foot: windowKindRows.length > 0 ? windowKindRows.map(r => `${r.label} ${r.value}`).join(" · ") : undefined,
+                }}
+              />
+              <MetricKpiCell
+                label="窗口 Token"
+                delta={deltaPct(sumTok, prevTok)}
+                value={formatTokens(sumTok)}
+                focused={!dualView && focusChart === "token"}
+                onClick={() => setFocusChart("token")}
+                pop={{
+                  id: "st-pop-win-tok",
+                  title: "窗口 Token 构成",
+                  bar: <SharpBar size="mini" segments={tokenBarSegments(sum.tokens)} total={sumTok} />,
+                  rows: tokenRows(sum.tokens),
+                  foot: `精确 ${sumTok.toLocaleString()}`,
+                }}
+              />
+              <MetricKpiCell
+                label="缓存命中率"
+                delta={deltaPp(winCache, prevCache)}
+                value={winCache != null ? `${winCache.toFixed(1)}%` : "—"}
+                onClick={() => { setFocusChart("token"); setTokenMode("type"); }}
+                pop={{
+                  id: "st-pop-win-cache",
+                  title: "缓存效率明细",
+                  rows: [
+                    { label: "缓存读取", swatch: "var(--vl-m-jade)", value: formatTokens(sum.tokens.cached) },
+                    { label: "未缓存输入", swatch: "var(--vl-m-celadon)", value: formatTokens(sum.tokens.prompt) },
+                    { label: "缓存写入", swatch: "var(--vl-m-ochre)", value: formatTokens(sum.tokens.cacheWrite) },
+                    { label: "命中率基数", value: formatTokens(sum.tokens.prompt + sum.tokens.cached + sum.tokens.cacheWrite) },
+                  ],
+                }}
+              />
+              <MetricKpiCell
+                label="LLM 步数"
+                delta={deltaPct(sum.stepCount, prev.stepCount)}
+                value={sum.stepCount.toLocaleString()}
+                alignRight
+                onClick={() => setFocusChart("token")}
+                pop={{
+                  id: "st-pop-win-steps",
+                  title: "推理步数与单卡效率",
+                  rows: [
+                    { label: "总推理步数", value: sum.stepCount.toLocaleString() },
+                    { label: "内置通过卡", value: winBuiltinCards.toLocaleString() },
+                    { label: "单卡均耗(内置)", value: winBuiltinCards > 0 && sumTok > 0 ? formatTokens(sumTok / winBuiltinCards) : "—" },
+                  ],
+                }}
+              />
+              <MetricKpiCell
+                label="Lean 作业"
+                delta={deltaPct(winJobs, prev.jobsPassed + prev.jobsFailed + prev.jobsCancelled)}
+                value={sum.jobsPassed.toLocaleString()}
+                unit={`/ ${winJobs.toLocaleString()}`}
+                alignRight
+                focused={!dualView && focusChart === "output" && outputMode === "jobs"}
+                onClick={() => { setFocusChart("output"); setOutputMode("jobs"); }}
+                pop={{
+                  id: "st-pop-win-jobs",
+                  title: "窗口 Lean 作业明细",
+                  badge: winPassRate != null ? `通过率 ${winPassRate}%` : "无终态",
+                  rows: [
+                    { label: "通过作业", swatch: "var(--vl-m-jade)", value: sum.jobsPassed.toLocaleString() },
+                    { label: "失败作业", swatch: "var(--vl-m-cinnabar)", value: sum.jobsFailed.toLocaleString() },
+                    { label: "取消作业", swatch: "var(--st-mist)", value: sum.jobsCancelled.toLocaleString() },
+                    { label: "窗口累计耗时", value: durationMs(sum.jobDurationMs) },
+                  ],
+                }}
+              />
             </div>
 
             {/* Asymmetric Focal Chart + Right Composition Rail */}
@@ -1327,30 +1259,30 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                 <thead>
                   {tab === "model" ? (
                     <tr>
-                      <StatsSortTh sort={sort} col="name" label="模型" defaultDir="asc" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="cards" label="通过卡数" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="total" label="总 Token" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="name" label="模型" defaultDir="asc" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="cards" label="通过卡数" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="total" label="总 Token" onToggle={handleToggleSort} />
                       <th>Token 构成</th>
-                      <StatsSortTh sort={sort} col="cache" label="缓存率" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="steps" label="步数" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="avg" label="单卡均耗" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="cache" label="缓存率" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="steps" label="步数" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="avg" label="单卡均耗" onToggle={handleToggleSort} />
                       <th>占比</th>
                     </tr>
                   ) : tab === "user" ? (
                     <tr>
-                      <StatsSortTh sort={sort} col="name" label="协作者" defaultDir="asc" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="cards" label="通过卡数" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="tokens" label={tableScope === "all" ? "累计 Token" : "窗口 Token"} onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="steps" label="LLM 步数" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="jobs" label="作业通过" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="name" label="协作者" defaultDir="asc" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="cards" label="通过卡数" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="tokens" label={tableScope === "all" ? "累计 Token" : "窗口 Token"} onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="steps" label="LLM 步数" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="jobs" label="作业通过" onToggle={handleToggleSort} />
                     </tr>
                   ) : (
                     <tr>
-                      <StatsSortTh sort={sort} col="name" label="项目" defaultDir="asc" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="status" label="状态" defaultDir="asc" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="cards" label="通过卡数" onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="tokens" label={tableScope === "all" ? "累计 Token" : "窗口 Token"} onToggle={handleToggleSort} />
-                      <StatsSortTh sort={sort} col="lines" label="Lean 净代码行" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="name" label="项目" defaultDir="asc" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="status" label="状态" defaultDir="asc" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="cards" label="通过卡数" onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="tokens" label={tableScope === "all" ? "累计 Token" : "窗口 Token"} onToggle={handleToggleSort} />
+                      <SortTh sort={sort} col="lines" label="Lean 净代码行" onToggle={handleToggleSort} />
                     </tr>
                   )}
                 </thead>
@@ -1367,7 +1299,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                         tabIndex={0}
                         className={sel ? "is-selected" : undefined}
                         onClick={() => setModel(sel ? "" : m.model)}
-                        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setModel(sel ? "" : m.model); } }}
+                        onKeyDown={rowActivateKeyDown(() => setModel(sel ? "" : m.model))}
                       >
                         <td><code style={{ color: "var(--vl-m-ink)", fontWeight: 600 }}>{m.model}</code></td>
                         <td className="vlm-mono">{m.cardsCompleted.toLocaleString()}</td>
@@ -1400,7 +1332,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                         tabIndex={0}
                         className={sel ? "is-selected" : undefined}
                         onClick={() => setUserId(sel ? "" : String(u.userId))}
-                        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setUserId(sel ? "" : String(u.userId)); } }}
+                        onKeyDown={rowActivateKeyDown(() => setUserId(sel ? "" : String(u.userId)))}
                       >
                         <td>
                           <span className="vlm-row st-cell-primary">
@@ -1428,7 +1360,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                         tabIndex={0}
                         className={sel ? "is-selected" : undefined}
                         onClick={() => setProjectId(sel ? "" : p.projectId)}
-                        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setProjectId(sel ? "" : p.projectId); } }}
+                        onKeyDown={rowActivateKeyDown(() => setProjectId(sel ? "" : p.projectId))}
                       >
                         <td>
                           <span className="vlm-row st-cell-primary">

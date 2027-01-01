@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { jobStateLabel } from "../domain";
 import { clockTime, clockTimeMs, compactDuration, middleTruncate } from "../format";
+import { MetricPopover } from "../FormControls";
 import { replaceQueryParams } from "../navigation";
 import type {
   NodeThroughputStats,
@@ -352,16 +353,17 @@ export function MissionAnalyticsTab({
               <button type="button" className="vlm-btn vlm-btn-icon ma-icon-btn" aria-label="统计口径说明">
                 <HelpCircle size={14} />
               </button>
-              <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop is-right" role="tooltip">
-                <div className="vlm-row-between ma-pop-head">
-                  <strong>统计口径说明</strong>
-                  <span className="vlm-mono">{windowShortLabel}</span>
-                </div>
+              <MetricPopover
+                className="vlm-gap-sm ma-pop is-right"
+                headClassName="ma-pop-head"
+                title="统计口径说明"
+                badge={windowShortLabel}
+              >
                 <p className="ma-pop-note" style={{ borderTop: "none", paddingTop: 0 }}>
                   各分阶段仅统计抵达该阶段的样本均值，故阶段之和可能略高于包含早退/快速失败作业的端到端均值。
                 </p>
                 <p className="ma-pop-note">长尾慢作业会拉高均值，极端样本下均值可能高于 P90。</p>
-              </div>
+              </MetricPopover>
             </div>
             <button
               type="button"
@@ -396,16 +398,17 @@ export function MissionAnalyticsTab({
           <span className="vlm-trunc vlm-mono ma-pulse-sub">
             {isLoading ? "…" : `${formatRatePerHour(totalThroughput, windowHoursNum)} · 正式 ${(win?.formal.total ?? 0).toLocaleString()}`}
           </span>
-          <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop">
-            <div className="vlm-row-between ma-pop-head">
-              <strong>吞吐构成</strong>
-              <span className="vlm-mono">总通过 {formatPct(overallPassRate)}</span>
-            </div>
-            <div className="vlm-stack vlm-gap-xs vlm-mono">
-              <div className="vlm-row-between ma-pop-row"><span>正式验收</span><strong>{win ? win.formal.total.toLocaleString() : "—"}</strong></div>
-              <div className="vlm-row-between ma-pop-row"><span>诊断预检</span><strong>{win ? win.ordinary.total.toLocaleString() : "—"}</strong></div>
-            </div>
-          </div>
+          <MetricPopover
+            className="vlm-gap-sm ma-pop"
+            headClassName="ma-pop-head"
+            rowClassName="ma-pop-row"
+            title="吞吐构成"
+            badge={`总通过 ${formatPct(overallPassRate)}`}
+            rows={[
+              { label: "正式验收", value: win ? win.formal.total.toLocaleString() : "—" },
+              { label: "诊断预检", value: win ? win.ordinary.total.toLocaleString() : "—" },
+            ]}
+          />
         </div>
 
         <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
@@ -420,16 +423,17 @@ export function MissionAnalyticsTab({
           <span className="vlm-trunc vlm-mono ma-pulse-sub">
             {isLoading || !win ? "…" : `${win.formal.success.toLocaleString()} / ${win.formal.total.toLocaleString()} 通过`}
           </span>
-          <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop">
-            <div className="vlm-row-between ma-pop-head">
-              <strong>通道通过率</strong>
-              <span className="vlm-mono">{windowShortLabel}</span>
-            </div>
-            <div className="vlm-stack vlm-gap-xs vlm-mono">
-              <div className="vlm-row-between ma-pop-row"><span>正式验收</span><strong>{formatPct(formalQ.passRate)}</strong></div>
-              <div className="vlm-row-between ma-pop-row"><span>诊断预检</span><strong>{formatPct(ordinaryQ.passRate)}</strong></div>
-            </div>
-          </div>
+          <MetricPopover
+            className="vlm-gap-sm ma-pop"
+            headClassName="ma-pop-head"
+            rowClassName="ma-pop-row"
+            title="通道通过率"
+            badge={windowShortLabel}
+            rows={[
+              { label: "正式验收", value: formatPct(formalQ.passRate) },
+              { label: "诊断预检", value: formatPct(ordinaryQ.passRate) },
+            ]}
+          />
         </div>
 
         <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
@@ -447,16 +451,17 @@ export function MissionAnalyticsTab({
               </>
             )}
           </span>
-          <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop">
-            <div className="vlm-row-between ma-pop-head">
-              <strong>正式均值 / P90</strong>
-              <span className="vlm-mono">{win ? `n=${win.formal.total.toLocaleString()}` : "—"}</span>
-            </div>
-            <div className="vlm-stack vlm-gap-xs vlm-mono">
-              <div className="vlm-row-between ma-pop-row"><span>排队等待</span><strong>{compactDuration(win?.formal.wait.mean)} / {compactDuration(win?.formal.wait.p90)}</strong></div>
-              <div className="vlm-row-between ma-pop-row"><span>节点执行</span><strong>{compactDuration(win?.formal.run.mean)} / {compactDuration(win?.formal.run.p90)}</strong></div>
-            </div>
-          </div>
+          <MetricPopover
+            className="vlm-gap-sm ma-pop"
+            headClassName="ma-pop-head"
+            rowClassName="ma-pop-row"
+            title="正式均值 / P90"
+            badge={win ? `n=${win.formal.total.toLocaleString()}` : "—"}
+            rows={[
+              { label: "排队等待", value: `${compactDuration(win?.formal.wait.mean)} / ${compactDuration(win?.formal.wait.p90)}` },
+              { label: "节点执行", value: `${compactDuration(win?.formal.run.mean)} / ${compactDuration(win?.formal.run.p90)}` },
+            ]}
+          />
         </div>
 
         <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
@@ -469,16 +474,17 @@ export function MissionAnalyticsTab({
               ? "…"
               : `${slowestP90Node.nodeName}${fastestP90Node && fastestP90Node !== slowestP90Node ? ` · 最快 ${compactDuration(fastestP90Node.p90DurationSec)}` : ""}`}
           </span>
-          <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop is-right">
-            <div className="vlm-row-between ma-pop-head">
-              <strong>节点极值</strong>
-              <span className="vlm-mono">{validP90Nodes.length} 个计时节点</span>
-            </div>
-            <div className="vlm-stack vlm-gap-xs vlm-mono">
-              <div className="vlm-row-between ma-pop-row"><span>最慢 ({slowestP90Node?.nodeName ?? "—"})</span><strong>{compactDuration(slowestP90Node?.p90DurationSec)}</strong></div>
-              <div className="vlm-row-between ma-pop-row"><span>最快 ({fastestP90Node?.nodeName ?? "—"})</span><strong>{compactDuration(fastestP90Node?.p90DurationSec)}</strong></div>
-            </div>
-          </div>
+          <MetricPopover
+            className="vlm-gap-sm ma-pop is-right"
+            headClassName="ma-pop-head"
+            rowClassName="ma-pop-row"
+            title="节点极值"
+            badge={`${validP90Nodes.length} 个计时节点`}
+            rows={[
+              { label: `最慢 (${slowestP90Node?.nodeName ?? "—"})`, value: compactDuration(slowestP90Node?.p90DurationSec) },
+              { label: `最快 (${fastestP90Node?.nodeName ?? "—"})`, value: compactDuration(fastestP90Node?.p90DurationSec) },
+            ]}
+          />
         </div>
       </section>
 

@@ -13,12 +13,14 @@ import {
   middleTruncate,
 } from "./format";
 import {
+  MetricPopover,
   PaginationBar,
-  SkeletonLines,
+  SegmentedBar,
+  SortTh,
   TableSkeletonRows,
   VlSelect,
 } from "./FormControls";
-import { sortAriaValue, sortGlyph, toggleSortState, type SortDir } from "./hooks";
+import { toggleSortState, type SortDir } from "./hooks";
 import type {
   ComputeLeaderboardEntry,
   ComputeLeaderboardResponse,
@@ -175,41 +177,35 @@ function CompositionBar({
       onFocus={openPopover}
       onBlur={closePopover}
     >
-      <div className={`vl-lb-comp-bar${size === "md" ? " is-md" : ""}`}>
-        {safeTotal > 0 && segments.map(s => (
-          <span
-            key={s.key}
-            className="vl-lb-comp-seg"
-            style={{ width: `${(s.value / safeTotal) * 100}%`, background: s.color }}
-          />
-        ))}
-      </div>
+      <SegmentedBar
+        segments={segments}
+        total={safeTotal}
+        className={`vl-lb-comp-bar${size === "md" ? " is-md" : ""}`}
+        segmentClassName="vl-lb-comp-seg"
+        ariaHidden
+      />
       {pos && typeof document !== "undefined" && createPortal(
-        <div
-          className={`vlm-popover vl-lb-popover is-${pos.placement}`}
+        <MetricPopover
+          className={`vl-lb-popover is-${pos.placement}`}
+          headClassName="vl-lb-popover-head"
+          rowClassName="vl-lb-popover-row"
+          swatchClassName="vl-lb-swatch"
           style={{ left: pos.left, top: pos.top }}
-          role="tooltip"
-        >
-          <div className="vlm-row-between vl-lb-popover-head">
-            <span>{heading}</span>
-            <strong className="vlm-mono">{formatValue(safeTotal)}</strong>
-          </div>
-          <div className="vlm-stack vlm-gap-xs">
-            {segments.map(s => (
-              <div key={s.key} className="vlm-row-between vlm-gap-lg vl-lb-popover-row">
-                <span className="vlm-row vlm-gap-sm vl-lb-popover-label">
-                  <span className="vl-lb-swatch" style={{ background: s.color }} />
-                  <span>{s.label}</span>
-                  {s.meta && <small className="vlm-mono">{s.meta}</small>}
-                </span>
-                <span className="vlm-row vlm-gap-sm vlm-mono vl-lb-popover-val">
-                  <strong>{formatValue(s.value)}</strong>
-                  <small>{fmtShare(s.value, safeTotal)}</small>
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>,
+          title={heading}
+          badge={formatValue(safeTotal)}
+          rows={segments.map(s => ({
+            key: s.key,
+            label: s.label,
+            swatch: s.color,
+            meta: s.meta,
+            value: (
+              <span className="vlm-row vlm-gap-sm vl-lb-popover-val">
+                <span>{formatValue(s.value)}</span>
+                <small>{fmtShare(s.value, safeTotal)}</small>
+              </span>
+            ),
+          }))}
+        />,
         document.body,
       )}
     </div>
@@ -440,28 +436,6 @@ function ContributorDossierDrawer({
   );
 }
 
-function LeaderboardSortTh<K extends string>({
-  sortState,
-  col,
-  label,
-  onToggle,
-}: {
-  sortState: { key: K; dir: SortDir };
-  col: K;
-  label: string;
-  onToggle: (key: K) => void;
-}) {
-  const active = sortState.key === col;
-  return (
-    <th aria-sort={sortAriaValue(active, sortState.dir)}>
-      <button type="button" className={`vlm-th-sort${active ? " is-active" : ""}`} onClick={() => onToggle(col)}>
-        <span>{label}</span>
-        <span className="vl-lb-sort-glyph">{sortGlyph(active, sortState.dir)}</span>
-      </button>
-    </th>
-  );
-}
-
 export function Leaderboard({
   projects,
   user = null,
@@ -581,7 +555,6 @@ export function Leaderboard({
   }, [selectedUser, taskPage, effectiveScope, selectedProject, refreshKey, authVersion]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const isSearching = normalizedQuery.length > 0;
 
   const taskSummary = useMemo(() => {
     const entries = data?.entries || [];
@@ -665,8 +638,26 @@ export function Leaderboard({
   const scopeLabel = effectiveScope === "all"
     ? "全部项目"
     : (data?.projectTitle ? `${data.projectId} · ${data.projectTitle}` : selectedProject);
-  const topTaskPodium = !isSearching && data ? data.entries.slice(0, 3) : [];
-  const topComputePodium = !isSearching && computeData ? computeData.entries.slice(0, 3) : [];
+
+  const renderLegendBar = (items: readonly { key: string; label: string; color: string }[]) => (
+    <div className="vlm-row-wrap vl-lb-legend-bar">
+      <div className="vlm-row-wrap vl-lb-legend">
+        {items.map(k => (
+          <span key={k.key} className="vlm-row vlm-gap-sm vl-lb-legend-item">
+            <span className="vl-lb-swatch" style={{ background: k.color }} />
+            <span>{k.label}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+
+  const renderSearchEmpty = (targetLabel: string) => (
+    <div className="vlm-empty vl-lb-empty is-compact">
+      <p>未找到匹配「{searchQuery}」的{targetLabel}。</p>
+      <button type="button" className="vl-btn sm" onClick={() => setSearchQuery("")}>清空筛选</button>
+    </div>
+  );
 
   return (
     <section className="vlm-page vl-lb-root" aria-label="协作者贡献榜">
@@ -885,19 +876,12 @@ export function Leaderboard({
 
       {!activeHasData ? (
         !activeError && (
-          <div className="vlm-stack vlm-gap-lg" role="status" aria-label={tab === "tasks" ? "正在加载贡献榜" : "正在加载算力贡献榜"}>
-            <div className="vl-lb-podium" data-count={3}>
-              {[1, 2, 3].map(i => (
-                <SkeletonLines key={i} className="vlm-card vlm-stack vl-lb-podium-card" gap={10} widths={[38, "54%", 112, "100%"]} />
-              ))}
-            </div>
-            <div className="vl-lb-table-wrap">
-              <table className="vlm-table vl-lb-table">
-                <tbody>
-                  <TableSkeletonRows rows={5} widths={[32, 136, 72, 160, 72, 84, 96]} />
-                </tbody>
-              </table>
-            </div>
+          <div className="vl-lb-table-wrap" role="status" aria-label={tab === "tasks" ? "正在加载贡献榜" : "正在加载算力贡献榜"}>
+            <table className="vlm-table vl-lb-table">
+              <tbody>
+                <TableSkeletonRows rows={6} widths={[32, 136, 72, 160, 72, 84, 96]} />
+              </tbody>
+            </table>
           </div>
         )
       ) : tab === "tasks" && data ? (
@@ -908,77 +892,20 @@ export function Leaderboard({
           </div>
         ) : (
           <>
-            {topTaskPodium.length > 0 && (
-              <div className="vl-lb-podium" data-count={topTaskPodium.length}>
-                {topTaskPodium.map(row => {
-                  const isMe = Boolean(user && row.userId === user.id);
-                  const segs = buildKindSegments(row.kindCounts);
-                  return (
-                    <div
-                      key={row.userId}
-                      role="button"
-                      tabIndex={0}
-                      className={`vlm-card vlm-stack vl-lb-podium-card is-clickable${row.rank === 1 ? " is-lead" : ""}${isMe ? " is-me" : ""}`}
-                      onClick={() => selectUserTasks(row)}
-                      onKeyDown={e => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          selectUserTasks(row);
-                        }
-                      }}
-                    >
-                      <div className="vlm-row-between">
-                        <span className="vlm-row vlm-gap-sm">
-                          <span className={rankBadgeClass(row.rank)}>{padRank(row.rank)}</span>
-                          {isMe && <span className="vlm-stamp vlm-tone-cinnabar vl-lb-me-pill">我</span>}
-                        </span>
-                        <span className="vl-lb-podium-share vlm-mono">{fmtShare(row.completedCount, taskSummary.totalCompleted)}</span>
-                      </div>
-                      <div className="vlm-row vlm-gap-sm vl-lb-podium-ident">
-                        <strong className="vlm-trunc vl-lb-podium-name">{row.displayName || row.username}</strong>
-                        <span className="vlm-trunc vl-lb-podium-handle vlm-mono">@{row.username}</span>
-                      </div>
-                      <div className="vl-lb-podium-metric">
-                        <strong className="vlm-mono">{row.completedCount.toLocaleString()}</strong>
-                        <span>项</span>
-                        <span className="vl-lb-podium-avg vlm-mono">均耗 {row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</span>
-                      </div>
-                      <CompositionBar
-                        segments={segs}
-                        total={row.completedCount}
-                        heading="卡型构成"
-                        ariaLabel={`${row.displayName || row.username} 卡型构成`}
-                        formatValue={v => `${v.toLocaleString()} 项`}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="vlm-row-wrap vl-lb-legend-bar">
-              <div className="vlm-row-wrap vl-lb-legend">
-                {taskSummary.presentKinds.map(k => (
-                  <span key={k.key} className="vlm-row vlm-gap-sm vl-lb-legend-item">
-                    <span className="vl-lb-swatch" style={{ background: k.color }} />
-                    <span>{k.label}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
+            {renderLegendBar(taskSummary.presentKinds)}
 
             {filteredTaskEntries.length > 0 ? (
               <div className="vl-lb-table-wrap vl-resp-table-wrap">
                 <table className="vlm-table vl-lb-table vl-resp-table">
                   <thead>
                     <tr>
-                      <LeaderboardSortTh sortState={taskSort} col="rank" label="排名" onToggle={toggleTaskSort} />
+                      <SortTh sort={taskSort} col="rank" label="排名" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
                       <th>协作者</th>
-                      <LeaderboardSortTh sortState={taskSort} col="completed" label="完成卡" onToggle={toggleTaskSort} />
+                      <SortTh sort={taskSort} col="completed" label="完成卡" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
                       <th className="vl-lb-comp-col">卡型构成</th>
-                      <LeaderboardSortTh sortState={taskSort} col="avg" label="平均耗时" onToggle={toggleTaskSort} />
-                      <LeaderboardSortTh sortState={taskSort} col="total" label="累计耗时" onToggle={toggleTaskSort} />
-                      <LeaderboardSortTh sortState={taskSort} col="recent" label="最近完成" onToggle={toggleTaskSort} />
+                      <SortTh sort={taskSort} col="avg" label="平均耗时" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
+                      <SortTh sort={taskSort} col="total" label="累计耗时" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
+                      <SortTh sort={taskSort} col="recent" label="最近完成" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
                     </tr>
                   </thead>
                   <tbody>
@@ -1047,12 +974,7 @@ export function Leaderboard({
                   </tbody>
                 </table>
               </div>
-            ) : (
-              <div className="vlm-empty vl-lb-empty is-compact">
-                <p>未找到匹配「{searchQuery}」的协作者。</p>
-                <button type="button" className="vl-btn sm" onClick={() => setSearchQuery("")}>清空筛选</button>
-              </div>
-            )}
+            ) : renderSearchEmpty("协作者")}
           </>
         )
       ) : computeData ? (
@@ -1063,65 +985,19 @@ export function Leaderboard({
           </div>
         ) : (
           <>
-            {topComputePodium.length > 0 && (
-              <div className="vl-lb-podium" data-count={topComputePodium.length}>
-                {topComputePodium.map(row => {
-                  const isMe = Boolean(user && row.userId === user.id);
-                  const segs = buildComputeSegments(row);
-                  return (
-                    <article
-                      key={row.userId}
-                      className={`vlm-card vlm-stack vl-lb-podium-card${row.rank === 1 ? " is-lead" : ""}${isMe ? " is-me" : ""}`}
-                    >
-                      <div className="vlm-row-between">
-                        <span className="vlm-row vlm-gap-sm">
-                          <span className={rankBadgeClass(row.rank)}>{padRank(row.rank)}</span>
-                          {isMe && <span className="vlm-stamp vlm-tone-cinnabar vl-lb-me-pill">我</span>}
-                        </span>
-                        <span className="vl-lb-podium-share vlm-mono">{fmtShare(row.totalDurationMs, computeSummary.totals.total)}</span>
-                      </div>
-                      <div className="vlm-row vlm-gap-sm vl-lb-podium-ident">
-                        <strong className="vlm-trunc vl-lb-podium-name">{row.displayName || row.username}</strong>
-                        <span className="vlm-trunc vl-lb-podium-handle vlm-mono">@{row.username}</span>
-                      </div>
-                      <div className="vl-lb-podium-metric is-duration">
-                        <strong className="vlm-mono">{durationMs(row.totalDurationMs)}</strong>
-                      </div>
-                      <CompositionBar
-                        segments={segs}
-                        total={row.totalDurationMs}
-                        heading="算力构成"
-                        ariaLabel={`${row.displayName || row.username} 算力构成`}
-                        formatValue={durationMs}
-                      />
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="vlm-row-wrap vl-lb-legend-bar">
-              <div className="vlm-row-wrap vl-lb-legend">
-                {COMPUTE_META.map(k => (
-                  <span key={k.key} className="vlm-row vlm-gap-sm vl-lb-legend-item">
-                    <span className="vl-lb-swatch" style={{ background: k.color }} />
-                    <span>{k.label}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
+            {renderLegendBar(COMPUTE_META)}
 
             {filteredComputeEntries.length > 0 ? (
               <div className="vl-lb-table-wrap vl-resp-table-wrap">
                 <table className="vlm-table vl-lb-table vl-resp-table">
                   <thead>
                     <tr>
-                      <LeaderboardSortTh sortState={computeSort} col="rank" label="排名" onToggle={toggleComputeSort} />
+                      <SortTh sort={computeSort} col="rank" label="排名" glyphClassName="vl-lb-sort-glyph" onToggle={toggleComputeSort} />
                       <th>协作者</th>
-                      <LeaderboardSortTh sortState={computeSort} col="lean" label="Lean 编译" onToggle={toggleComputeSort} />
-                      <LeaderboardSortTh sortState={computeSort} col="sandbox" label="Agent 沙箱" onToggle={toggleComputeSort} />
+                      <SortTh sort={computeSort} col="lean" label="Lean 编译" glyphClassName="vl-lb-sort-glyph" onToggle={toggleComputeSort} />
+                      <SortTh sort={computeSort} col="sandbox" label="Agent 沙箱" glyphClassName="vl-lb-sort-glyph" onToggle={toggleComputeSort} />
                       <th className="vl-lb-comp-col">算力构成</th>
-                      <LeaderboardSortTh sortState={computeSort} col="total" label="总算力时长" onToggle={toggleComputeSort} />
+                      <SortTh sort={computeSort} col="total" label="总算力时长" glyphClassName="vl-lb-sort-glyph" onToggle={toggleComputeSort} />
                     </tr>
                   </thead>
                   <tbody>
@@ -1176,12 +1052,7 @@ export function Leaderboard({
                   </tbody>
                 </table>
               </div>
-            ) : (
-              <div className="vlm-empty vl-lb-empty is-compact">
-                <p>未找到匹配「{searchQuery}」的节点主。</p>
-                <button type="button" className="vl-btn sm" onClick={() => setSearchQuery("")}>清空筛选</button>
-              </div>
-            )}
+            ) : renderSearchEmpty("节点主")}
           </>
         )
       ) : null}

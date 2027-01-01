@@ -2126,8 +2126,6 @@ export function MissionControlView({
           onProjectFilterChange={setProjectFilter}
           searchQuery={searchQuery}
           onSearchQueryChange={setSearchQuery}
-          debouncedQuery={debouncedQuery}
-          authVersion={authVersion}
           liveNowSec={liveNowSec}
           activeJobId={activeJobId}
           busyOpsKey={busyOpsKey}
@@ -2137,6 +2135,7 @@ export function MissionControlView({
             onOpenJobDetail(jobId, "overview", fallback ?? allJobs.find(j => j.id === jobId) ?? null)
           }
           onOpenCardDossier={onOpenCardDossier}
+          onOpenHistory={() => setView("history")}
         />
       )}
 

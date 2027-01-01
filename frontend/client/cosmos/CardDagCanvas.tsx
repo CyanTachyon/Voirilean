@@ -11,6 +11,7 @@ import {
 import { Crosshair, Map as MapIcon } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META, isDebrisCard } from "../domain";
 import { DagZoomControls } from "../FormControls";
+import { hexAlpha, parseHexRgb, rrect } from "../math";
 import { computeZoomAround, createPanZoom2DController, type PanZoom2D } from "../pointerGestures";
 import { computeBounds2D } from "../usePanZoom2D";
 import type { NodeStatus } from "../schema";
@@ -70,13 +71,6 @@ const MAX_BULK_BEACONS = 120;
 const MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 const SANS_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
-function parseHexRgb(c: string): [number, number, number] | null {
-  const m = /^#([0-9a-f]{6})$/i.exec(c.trim());
-  if (!m) return null;
-  const n = parseInt(m[1]!, 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
 function blendHex(base: string, accent: string, t: number): string {
   const b = parseHexRgb(base), a = parseHexRgb(accent);
   if (!b || !a) return base;
@@ -124,22 +118,6 @@ function readPalette(el: HTMLElement | null): Palette {
     softFills,
     focusFills,
   };
-}
-
-function hexAlpha(c: string, a: number): string {
-  const rgb = parseHexRgb(c);
-  return rgb ? `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})` : c;
-}
-
-function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  const rr = Math.min(r, w * 0.5, h * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rr);
-  ctx.arcTo(x + w, y + h, x, y + h, rr);
-  ctx.arcTo(x, y + h, x, y, rr);
-  ctx.arcTo(x, y, x + w, y, rr);
-  ctx.closePath();
 }
 
 function strokeEdgeBatch(

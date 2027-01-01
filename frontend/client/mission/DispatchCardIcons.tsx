@@ -147,30 +147,19 @@ export function computeJobTimingSegments(
 export function JobStageBar({
   timing,
   className,
-  isFail = false,
-  showSegmentTitles = false,
 }: {
   timing: JobTimingSegments;
   className: string;
-  isFail?: boolean;
-  showSegmentTitles?: boolean;
 }) {
-  const { w, p, b, a, sum, overheadMs, denom } = timing;
+  const { w, p, b, a, overheadMs, denom } = timing;
   const pct = (v: number) => `${((v / denom) * 100).toFixed(2)}%`;
-  const hasTiming = sum > 0 || overheadMs > 0;
   return (
     <div className={className} aria-label="四阶段耗时构成">
-      {hasTiming ? (
-        <>
-          {w > 0 && <i className="g-w" style={{ width: pct(w) }} title={showSegmentTitles ? `等待 ${durationMs(w)}` : undefined} />}
-          {p > 0 && <i className="g-p" style={{ width: pct(p) }} title={showSegmentTitles ? `准备 ${durationMs(p)}` : undefined} />}
-          {b > 0 && <i className="g-b" style={{ width: pct(b) }} title={showSegmentTitles ? `构建 ${durationMs(b)}` : undefined} />}
-          {a > 0 && <i className="g-a" style={{ width: pct(a) }} title={showSegmentTitles ? `审计 ${durationMs(a)}` : undefined} />}
-          {overheadMs > 0 && <i className="g-o" style={{ width: pct(overheadMs) }} title={showSegmentTitles ? `间隙 ${durationMs(overheadMs)}` : undefined} />}
-        </>
-      ) : isFail ? (
-        <i className="g-fail" style={{ width: "100%" }} />
-      ) : null}
+      {w > 0 && <i className="g-w" style={{ width: pct(w) }} />}
+      {p > 0 && <i className="g-p" style={{ width: pct(p) }} />}
+      {b > 0 && <i className="g-b" style={{ width: pct(b) }} />}
+      {a > 0 && <i className="g-a" style={{ width: pct(a) }} />}
+      {overheadMs > 0 && <i className="g-o" style={{ width: pct(overheadMs) }} />}
     </div>
   );
 }
