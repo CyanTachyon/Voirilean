@@ -881,6 +881,17 @@ export default function App() {
     </div>
   );
 
+  const spatialOccluded = Boolean(
+    dossierCard ||
+      sessionDrawer ||
+      jobDrawer ||
+      agentRunId ||
+      startAgentModal ||
+      repairModalCard ||
+      cmdkOpen ||
+      authOpen,
+  );
+
   const spatialSceneProps: SpatialSceneProps = useMemo(
     () => ({
       projects,
@@ -890,6 +901,7 @@ export default function App() {
       pulse,
       scope: cosmosScope === "galaxy" ? "project" : "universe",
       landingActive: isUniverseOverview && landingActive,
+      suspended: spatialOccluded,
       cameraCmd,
       onConsumeCameraCmd: consumeCameraCmd,
       onScopeChange: handleSpatialScopeChange,
@@ -910,6 +922,7 @@ export default function App() {
       cosmosScope,
       isUniverseOverview,
       landingActive,
+      spatialOccluded,
       cameraCmd,
       consumeCameraCmd,
       handleSpatialScopeChange,
@@ -1237,6 +1250,7 @@ export default function App() {
               loading={snapshotLoading}
               theme={theme}
               mode={leanMode}
+              suspended={spatialOccluded}
               onChangeMode={m => setViewMode(fromLeanMode(m))}
               onOpenFile={openLeanPath}
               onOpenCardDossier={code => openCardDossier(code)}

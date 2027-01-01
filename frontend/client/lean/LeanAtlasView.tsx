@@ -15,6 +15,7 @@ interface LeanAtlasViewProps {
   loading?: boolean;
   theme: ThemeMode;
   mode: LeanViewMode;
+  suspended?: boolean;
   onChangeMode: (mode: LeanViewMode) => void;
   onOpenFile: (path: string, line?: number) => void;
   onOpenCardDossier: (cardCode: string) => void;
@@ -27,6 +28,7 @@ export function LeanAtlasView({
   loading = false,
   theme,
   mode,
+  suspended = false,
   onChangeMode,
   onOpenFile,
   onOpenCardDossier,
@@ -97,6 +99,7 @@ export function LeanAtlasView({
         selectedModId={selectedModId}
         detailedSelected={detailedSelected}
         loadingDecls={loadingDecls}
+        suspended={suspended}
         onSelectModId={setSelectedModId}
         onOpenReader={openModuleFile}
         onOpenCardDossier={onOpenCardDossier}

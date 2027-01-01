@@ -27,6 +27,7 @@ import {
   patchJobProgressRow,
 } from "../domain";
 import {
+  appendCappedText,
   clockTime,
   computeProgressPercent,
   durationMs,
@@ -208,6 +209,7 @@ export function JobDetailDrawer({
   const [logText, setLogText] = useState("");
   const [logEof, setLogEof] = useState(false);
   const [logExpired, setLogExpired] = useState(false);
+  const [logTruncated, setLogTruncated] = useState(false);
   const [logPhase, setLogPhase] = useState("");
   const [logLoading, setLogLoading] = useState(false);
   const [logError, setLogError] = useState("");
@@ -258,7 +260,17 @@ export function JobDetailDrawer({
   useEffect(() => {
     setSelectedAttemptNo(null);
     initializedAttemptKeyRef.current = "";
-    if (!jobId) { setError(""); return; }
+    if (!jobId) {
+      setError("");
+      setLogText("");
+      setLogError("");
+      setLogEof(false);
+      setLogExpired(false);
+      setLogTruncated(false);
+      setLogPhase("");
+      nextOffsetRef.current = 0;
+      return;
+    }
     setView(initialView);
     setLogAttemptScope(null);
     setLogStartOffset(0);
@@ -297,11 +309,13 @@ export function JobDetailDrawer({
     let cancelled = false;
     let running = false;
     let again = false;
+    const ac = new AbortController();
     const baseStart = Math.max(0, logStartOffset);
     nextOffsetRef.current = baseStart;
     setLogText("");
     setLogEof(false);
     setLogExpired(false);
+    setLogTruncated(false);
     setLogError("");
     setLogLoading(true);
 
@@ -323,12 +337,18 @@ export function JobDetailDrawer({
             break;
           }
           const fetchLim = Math.min(65536, remainingCap);
-          const slice = await fetchPanelJobLog(jobId, nextOffsetRef.current, fetchLim);
-          if (cancelled) return;
+          const slice = await fetchPanelJobLog(jobId, nextOffsetRef.current, fetchLim, ac.signal);
+          if (cancelled || ac.signal.aborted) return;
           setLogPhase((slice.phase || "").toLowerCase());
           if (slice.expired) setLogExpired(true);
           if (slice.content) {
-            setLogText(prev => prev + slice.content);
+            let didTruncate = false;
+            setLogText(prev => {
+              const next = appendCappedText(prev, slice.content);
+              didTruncate = next.truncated;
+              return next.text;
+            });
+            if (didTruncate) setLogTruncated(true);
           }
           const advanced = slice.nextOffset > nextOffsetRef.current;
           nextOffsetRef.current = slice.nextOffset;
@@ -338,7 +358,7 @@ export function JobDetailDrawer({
           if (slice.eof || reachedCap || !advanced) break;
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !ac.signal.aborted) {
           setLogLoading(false);
           setLogError(errorMessage(err));
         }
@@ -360,6 +380,7 @@ export function JobDetailDrawer({
     void pump(true);
     return () => {
       cancelled = true;
+      ac.abort();
       pumpLogRef.current = null;
     };
   }, [jobId, view, logStartOffset, logEndOffsetCap]);
@@ -894,6 +915,7 @@ export function JobDetailDrawer({
 
             <div className="mission-terminal-toolbar-right">
               <span className="mono mission-log-status">
+                {logTruncated ? "仅保留最新 1.5M 字符 · " : ""}
                 {logEof ? "EOF" : "流式追尾中"}
                 {effectivePhase ? ` · ${JOB_PHASE_LABELS[effectivePhase] || effectivePhase}` : ""}
               </span>

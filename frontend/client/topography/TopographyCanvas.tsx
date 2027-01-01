@@ -264,6 +264,10 @@ export function TopographyCanvas(props: SpatialSceneProps) {
     scene.current?.update(props, layout);
   }, [props, layout]);
 
+  useEffect(() => {
+    scene.current?.setSuspended(Boolean(props.suspended));
+  }, [props.suspended]);
+
   useLayoutEffect(() => {
     if (hover) scene.current?.positionTooltip();
   }, [hover, pillFrame]);

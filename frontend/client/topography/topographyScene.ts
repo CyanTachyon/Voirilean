@@ -1690,7 +1690,7 @@ const ridgeStructure = ({ height, maturity, ...shape }: TopoRidge) => shape;
 const ridgeRelief = (r: TopoRidge) => [r.height, r.maturity];
 
 export class TopographySceneController {
-  private readonly renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+  private readonly renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "default" });
   private readonly canvas = this.renderer.domElement;
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 160);
   private readonly scene = new THREE.Scene();
@@ -1855,22 +1855,41 @@ export class TopographySceneController {
   }
 
   private pageHidden = typeof document !== "undefined" && document.hidden;
+  private suspended = false;
+  private lastInteractionTs = performance.now();
+  private lastDrawTs = 0;
 
-  private onVisibilityChange = () => {
+  private syncLoopState() {
     if (this.events.signal.aborted) return;
-    if (document.hidden) {
-      this.pageHidden = true;
-      cancelAnimationFrame(this.frame);
-      this.frame = 0;
+    if (this.pageHidden || this.suspended) {
+      if (this.frame) {
+        cancelAnimationFrame(this.frame);
+        this.frame = 0;
+      }
     } else {
-      this.pageHidden = false;
       this.lastTime = 0;
+      this.lastInteractionTs = performance.now();
       this.dirty = true;
       if (!this.frame) this.frame = requestAnimationFrame(this.draw);
     }
+  }
+
+  public setSuspended(next: boolean) {
+    if (this.suspended === next) return;
+    this.suspended = next;
+    this.syncLoopState();
+  }
+
+  private onVisibilityChange = () => {
+    if (this.events.signal.aborted) return;
+    this.pageHidden = document.hidden;
+    this.syncLoopState();
   };
 
-  private invalidate = () => { this.dirty = true; };
+  private invalidate = () => {
+    this.dirty = true;
+    this.lastInteractionTs = performance.now();
+  };
 
   private isFocusReady(projectId?: string): boolean {
     const pid = projectId ?? this.focused?.project.id;
@@ -2408,6 +2427,7 @@ export class TopographySceneController {
   }
 
   private onWheel = (e: WheelEvent) => {
+    this.lastInteractionTs = performance.now();
     this.handleWheel(e);
   };
 
@@ -2836,6 +2856,7 @@ export class TopographySceneController {
     this.clearHover();
   };
   private pointerDown = (e: PointerEvent) => {
+    this.lastInteractionTs = performance.now();
     if (this.props.landingActive) {
       this.cancel();
       return;
@@ -2859,6 +2880,7 @@ export class TopographySceneController {
     this.canvas.setPointerCapture(e.pointerId);
   };
   private pointerMove = (e: PointerEvent) => {
+    this.lastInteractionTs = performance.now();
     if (e.pointerType === "touch" && this.pinchTracker.has(e.pointerId)) {
       this.pinchTracker.set(e.pointerId, e.clientX, e.clientY);
       if (this.pinchTracker.size >= 2) {
@@ -3244,7 +3266,7 @@ export class TopographySceneController {
   }
 
   private draw = (now: number) => {
-    if (this.pageHidden) {
+    if (this.pageHidden || this.suspended) {
       this.frame = 0;
       return;
     }
@@ -3255,6 +3277,23 @@ export class TopographySceneController {
       this.frame = requestAnimationFrame(this.draw);
       return;
     }
+    const thresholdsIdle = this.currentThresholds(this.focused);
+    const goalIdle = computeMistFocusMix(this.reportedScope, this.span, thresholdsIdle, this.isFocusReady());
+    const isTrulyIdle =
+      !still &&
+      !this.dirty &&
+      !this.flight &&
+      !this.moving &&
+      !this.interacting &&
+      !this.uploadingFocus &&
+      u.uGrowthMix.value >= 1 &&
+      Math.abs(goalIdle - u.uFocusMix.value) < 0.002 &&
+      now - this.lastInteractionTs > 450;
+    if (isTrulyIdle && now - this.lastDrawTs < 42) {
+      this.frame = requestAnimationFrame(this.draw);
+      return;
+    }
+    this.lastDrawTs = now;
     this.dirty = false;
     const dt = Math.max(0, Math.min(0.25, (now - this.lastTime) / 1000));
     const focusBlend = still || !this.lastTime ? 1 : 1 - Math.exp(-8.5 * dt);

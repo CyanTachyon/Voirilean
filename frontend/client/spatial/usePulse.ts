@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { ApiError, fetchGlobalPulse } from "../api";
+import { setBoundedCache } from "../format";
 import type {
   FrontierCardPulse,
   GlobalPulseResponse,
@@ -106,7 +107,7 @@ export function usePulse(
           AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
         );
         if (seq !== reqSeqRef.current || signal.aborted) return;
-        pulseSwrCache.set(authVersion, next);
+        setBoundedCache(pulseSwrCache, authVersion, next, 4);
         setLivePulse(next);
       } catch (err) {
         if (seq !== reqSeqRef.current || signal.aborted) return;

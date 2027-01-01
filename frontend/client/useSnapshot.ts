@@ -14,6 +14,25 @@ export interface UniverseCardGraph {
   edges: { source: string; target: string }[];
 }
 
+function areModulesEquivalent(a: readonly LeanModule[], b: readonly LeanModule[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (
+      x.id !== y.id ||
+      x.blobHash !== y.blobHash ||
+      x.declarationCount !== y.declarationCount ||
+      x.imports.length !== y.imports.length ||
+      x.taskIds.length !== y.taskIds.length
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function tryHydrateModules(
   snap: Snapshot,
   cache: { projectId: string; stateVersion: number; modules: LeanModule[] } | null,
@@ -84,6 +103,9 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
           }
           let data = res.data!;
           if (!omitModules) {
+            if (cur && cur.project.id === data.project.id && data.modules.length > 0 && areModulesEquivalent(cur.modules, data.modules)) {
+              data = { ...data, modules: cur.modules };
+            }
             modulesCacheRef.current = { projectId: data.project.id, stateVersion: data.stateVersion, modules: data.modules };
             setLoadedModulesKey(`${data.project.id}:${data.stateVersion}`);
           } else {

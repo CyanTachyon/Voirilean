@@ -27,6 +27,7 @@ export interface SpatialSceneProps {
   pulse: GlobalPulseResponse | null;
   scope: SpatialScope;
   landingActive: boolean;
+  suspended?: boolean;
   cameraCmd: SpatialCameraCommand | null;
   onConsumeCameraCmd?: (seq: number) => void;
   onScopeChange: (scope: SpatialScope, focusedBodyId?: string | null) => void;

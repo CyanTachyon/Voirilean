@@ -19,9 +19,31 @@ export function useNowSec(active: boolean): number {
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
     if (!active) return;
-    setNowSec(Math.floor(Date.now() / 1000));
-    const timer = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const start = () => {
+      stop();
+      if (document.hidden) return;
+      setNowSec(Math.floor(Date.now() / 1000));
+      timer = window.setInterval(() => {
+        if (!document.hidden) setNowSec(Math.floor(Date.now() / 1000));
+      }, 1000);
+    };
+    const onVisibility = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [active]);
   return nowSec;
 }
@@ -135,21 +157,26 @@ export function useAbortableLoader<T>(
   const [loading, setLoading] = useState(false);
   const seqRef = useRef(0);
   const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
   const fnRef = useRef({ fetcher, onSuccess, onError });
   fnRef.current = { fetcher, onSuccess, onError };
 
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
     const seq = ++seqRef.current;
-    const signal = new AbortController().signal;
+    const signal = ac.signal;
     setLoading(true);
     try {
       const data = await fnRef.current.fetcher(signal);
-      if (mountedRef.current && seq === seqRef.current) fnRef.current.onSuccess(data);
+      if (mountedRef.current && seq === seqRef.current && !signal.aborted) fnRef.current.onSuccess(data);
     } catch (e) {
       if (mountedRef.current && seq === seqRef.current && !isAbortError(e, signal)) {
         fnRef.current.onError?.(errorMessage(e));
       }
     } finally {
+      if (abortRef.current === ac) abortRef.current = null;
       if (mountedRef.current && seq === seqRef.current) setLoading(false);
     }
   }, []);
@@ -158,6 +185,8 @@ export function useAbortableLoader<T>(
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
       seqRef.current += 1;
     };
   }, []);

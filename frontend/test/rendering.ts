@@ -8,7 +8,7 @@ import {
 import { renderInlineMathHtml, renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
 import { buildModuleImportEdges, layerColor } from "../client/lean/LeanShared";
 import { buildLeanBloomLayout, computeDirectionalCone, resolveLeanNodeRgb } from "../client/lean/leanLayout";
-import { computeProgressPercent, formatProgressPercent, formatTokens, liveDuration, middleTruncatePath } from "../client/format";
+import { appendCappedText, computeProgressPercent, formatProgressPercent, formatTokens, liveDuration, middleTruncatePath } from "../client/format";
 import {
   CARD_KIND_LABELS,
   compareProjects,
@@ -1490,6 +1490,25 @@ assert(
     coneA.downstreamNodes.has(mainIdx) &&
     !coneA.upstreamNodes.has(mainIdx),
   "computeDirectionalCone must separate upstream and downstream modules",
+);
+const coneAAdj = computeDirectionalCone(bloomLayout.edges, sieveAIdx, bloomLayout);
+assert(
+  bloomLayout.upstreamAdj.size > 0 &&
+    bloomLayout.downstreamAdj.size > 0 &&
+    coneAAdj.upstreamNodes.size === coneA.upstreamNodes.size &&
+    coneAAdj.downstreamNodes.size === coneA.downstreamNodes.size &&
+    coneAAdj.upstreamEdges.length === coneA.upstreamEdges.length &&
+    coneAAdj.downstreamEdges.length === coneA.downstreamEdges.length &&
+    [...coneA.upstreamNodes].every(id => coneAAdj.upstreamNodes.has(id)) &&
+    [...coneA.downstreamNodes].every(id => coneAAdj.downstreamNodes.has(id)),
+  "computeDirectionalCone with precomputed adjacency must match full-edge scan",
+);
+const cappedSame = appendCappedText("line1\n", "line2\n", 100);
+assert(!cappedSame.truncated && cappedSame.text === "line1\nline2\n", "appendCappedText must keep text below cap");
+const cappedTrim = appendCappedText("alpha\nbeta\ngamma\n", "delta\n", 14);
+assert(
+  cappedTrim.truncated && cappedTrim.text === "gamma\ndelta\n",
+  `appendCappedText must trim oldest whole lines when exceeding cap, got ${JSON.stringify(cappedTrim.text)}`,
 );
 // Cycle safety check
 const cyclicLayout = buildLeanBloomLayout([

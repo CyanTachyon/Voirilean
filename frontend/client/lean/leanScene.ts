@@ -5,6 +5,7 @@ import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
 import {
   computeDirectionalCone,
   resolveLeanNodeRgb,
+  type DirectionalCone,
   type LeanBloomEdge,
   type LeanBloomLayout,
   type LeanBloomNode,
@@ -36,12 +37,30 @@ export interface LeanOverlayFrame {
   sectors: LeanProjectedSector[];
 }
 
+export interface LeanCameraPose {
+  pos: [number, number, number];
+  target: [number, number, number];
+}
+
 interface LeanBloomSceneCallbacks {
   onSelect: (modId: string | null) => void;
-  onHover: (state: LeanHoverState | null) => void;
+  onHoverChange: (node: LeanBloomNode | null) => void;
+  onHoverMove: (x: number, y: number) => void;
   onOverlayFrame: (frame: LeanOverlayFrame) => void;
   onWebglError: (err: string) => void;
 }
+
+interface FocusGeoEntry {
+  upGeo: THREE.BufferGeometry | null;
+  downGeo: THREE.BufferGeometry | null;
+  beadGeo: THREE.BufferGeometry | null;
+}
+
+const MAX_CONE_CACHE = 64;
+const MAX_FOCUS_GEO_CACHE = 16;
+const HOVER_FOCUS_DEBOUNCE_MS = 45;
+const IDLE_DELAY_MS = 450;
+const IDLE_FRAME_MS = 32;
 
 interface CurveSpec {
   p0: THREE.Vector3;
@@ -480,6 +499,7 @@ export class LeanBloomSceneController {
   private downLineMat: THREE.ShaderMaterial | null = null;
   private beadPoints: THREE.Points | null = null;
   private beadMat: THREE.ShaderMaterial | null = null;
+  private idleBeadGeo: THREE.BufferGeometry | null = null;
   private rippleRing: THREE.LineLoop | null = null;
   private rippleMat: THREE.LineBasicMaterial | null = null;
   private launchRing: THREE.LineLoop | null = null;
@@ -487,16 +507,26 @@ export class LeanBloomSceneController {
 
   private idleCurves: CurveSpec[] = [];
   private screenHits: Array<{ index: number; x: number; y: number; r: number }> = [];
+  private hitsDirty = true;
+  private domRect: DOMRect | null = null;
+
+  private coneCache = new Map<number, DirectionalCone>();
+  private focusGeoCache = new Map<number, FocusGeoEntry>();
+  private hoverFocusTimer: number | null = null;
+  private appliedFocusIdx: number | null | undefined = undefined;
 
   private rafId = 0;
   private disposed = false;
+  private suspended = false;
   private hiddenAt = 0;
   private startTs = performance.now();
+  private lastRenderTs = 0;
+  private lastActiveTs = performance.now();
+  private lastTickTs = 0;
   private reveal = 1;
   private isDragging = false;
   private pointerDownPos = { x: 0, y: 0 };
   private pointerMoved = false;
-  private lastEmitTs = 0;
   private lastCamKey = "";
 
   private fly: {
@@ -509,6 +539,7 @@ export class LeanBloomSceneController {
   } | null = null;
 
   private tmpProj = new THREE.Vector3();
+  private tmpOffset = new THREE.Vector3();
 
   constructor(
     host: HTMLElement,
@@ -529,7 +560,7 @@ export class LeanBloomSceneController {
       this.renderer = new THREE.WebGLRenderer({
         antialias: true,
         alpha: false,
-        powerPreference: "high-performance",
+        powerPreference: "default",
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "WebGL 初始化失败";
@@ -537,7 +568,7 @@ export class LeanBloomSceneController {
       throw err;
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(host.clientWidth || 800, host.clientHeight || 600);
     this.renderer.domElement.className = "lean-bloom-canvas";
@@ -563,17 +594,24 @@ export class LeanBloomSceneController {
     this.controls.addEventListener("start", () => {
       this.fly = null;
       this.isDragging = true;
+      this.markActive();
+    });
+    this.controls.addEventListener("change", () => {
+      this.markActive();
     });
     this.controls.addEventListener("end", () => {
       this.isDragging = false;
+      this.markActive();
     });
 
     this.scene.add(this.guideGroup);
     this.initRippleRing();
+    this.initPersistentFocusObjects();
     this.rebuildGeometry();
     this.placeCameraImmediate();
 
     const dom = this.renderer.domElement;
+    dom.addEventListener("pointerenter", this.onPointerEnter);
     dom.addEventListener("pointerdown", this.onPointerDown);
     dom.addEventListener("pointermove", this.onPointerMove);
     dom.addEventListener("pointerup", this.onPointerUp);
@@ -583,19 +621,23 @@ export class LeanBloomSceneController {
     this.resizeObserver.observe(host);
 
     document.addEventListener("visibilitychange", this.onVisibilityChange);
-    if (!document.hidden) {
-      this.rafId = requestAnimationFrame(this.tick);
-    } else {
-      this.hiddenAt = performance.now();
-    }
+    this.syncLoopState();
   }
 
-  private onVisibilityChange = () => {
+  private markActive() {
+    this.lastActiveTs = performance.now();
+  }
+
+  private syncLoopState() {
     if (this.disposed) return;
-    if (document.hidden) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = 0;
-      this.hiddenAt = performance.now();
+    if (document.hidden || this.suspended) {
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
+      }
+      if (this.hiddenAt === 0) {
+        this.hiddenAt = performance.now();
+      }
     } else if (!this.rafId) {
       if (this.hiddenAt > 0) {
         const pausedMs = Math.max(0, performance.now() - this.hiddenAt);
@@ -603,9 +645,146 @@ export class LeanBloomSceneController {
         if (this.fly) this.fly.startTs += pausedMs;
         this.hiddenAt = 0;
       }
+      this.lastTickTs = 0;
+      this.lastActiveTs = performance.now();
       this.rafId = requestAnimationFrame(this.tick);
     }
+  }
+
+  public setSuspended(next: boolean) {
+    if (this.suspended === next) return;
+    this.suspended = next;
+    this.syncLoopState();
+  }
+
+  private onVisibilityChange = () => {
+    this.syncLoopState();
   };
+
+  private initPersistentFocusObjects() {
+    const isDark = this.theme === "dark";
+    this.upLineMat = this.createSilkMaterial(
+      isDark ? 0x6f98b8 : 0x4a6b82,
+      isDark ? 0xd0e6f8 : 0x2a4f69,
+      isDark ? 0.36 : 0.34,
+      isDark ? 0.62 : 0.56,
+    );
+    this.upLines = new THREE.LineSegments(new THREE.BufferGeometry(), this.upLineMat);
+    this.upLines.visible = false;
+    this.upLines.renderOrder = 2;
+    this.scene.add(this.upLines);
+
+    this.downLineMat = this.createSilkMaterial(
+      isDark ? 0x4a9e8b : 0x2f7d6d,
+      isDark ? 0xa5ecd9 : 0x1a6354,
+      isDark ? 0.40 : 0.38,
+      isDark ? 0.64 : 0.58,
+    );
+    this.downLines = new THREE.LineSegments(new THREE.BufferGeometry(), this.downLineMat);
+    this.downLines.visible = false;
+    this.downLines.renderOrder = 3;
+    this.scene.add(this.downLines);
+
+    this.beadMat = new THREE.ShaderMaterial({
+      vertexShader: CASCADE_BEAD_VS,
+      fragmentShader: CASCADE_BEAD_FS,
+      uniforms: {
+        uWave1: { value: -1 },
+        uWave2: { value: -1 },
+        uPixelRatio: { value: this.renderer.getPixelRatio() },
+        uScaleFactor: { value: 2600 },
+        uIsDark: { value: isDark ? 1 : 0 },
+        uBaseAlpha: { value: isDark ? 0.92 : 0.86 },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: isDark ? THREE.AdditiveBlending : THREE.NormalBlending,
+    });
+    this.beadPoints = new THREE.Points(new THREE.BufferGeometry(), this.beadMat);
+    this.beadPoints.frustumCulled = false;
+    this.beadPoints.visible = false;
+    this.beadPoints.renderOrder = 5;
+    this.scene.add(this.beadPoints);
+  }
+
+  private clearFocusGeoCache() {
+    const activeUp = this.upLines?.geometry ?? null;
+    const activeDown = this.downLines?.geometry ?? null;
+    const activeBead = this.beadPoints?.geometry ?? null;
+    const toDispose = new Set<THREE.BufferGeometry>();
+    for (const entry of this.focusGeoCache.values()) {
+      if (entry.upGeo) toDispose.add(entry.upGeo);
+      if (entry.downGeo) toDispose.add(entry.downGeo);
+      if (entry.beadGeo) toDispose.add(entry.beadGeo);
+    }
+    this.focusGeoCache.clear();
+    if (this.upLines && activeUp && toDispose.has(activeUp)) {
+      this.upLines.geometry = new THREE.BufferGeometry();
+      this.upLines.visible = false;
+    }
+    if (this.downLines && activeDown && toDispose.has(activeDown)) {
+      this.downLines.geometry = new THREE.BufferGeometry();
+      this.downLines.visible = false;
+    }
+    if (this.beadPoints && activeBead && toDispose.has(activeBead)) {
+      this.beadPoints.geometry = new THREE.BufferGeometry();
+      this.beadPoints.visible = false;
+    }
+    for (const g of toDispose) g.dispose();
+    this.appliedFocusIdx = undefined;
+  }
+
+  private clearHoverFocusTimer() {
+    if (this.hoverFocusTimer !== null) {
+      window.clearTimeout(this.hoverFocusTimer);
+      this.hoverFocusTimer = null;
+    }
+  }
+
+  private getCone(focusIdx: number): DirectionalCone {
+    const cached = this.coneCache.get(focusIdx);
+    if (cached) {
+      this.coneCache.delete(focusIdx);
+      this.coneCache.set(focusIdx, cached);
+      return cached;
+    }
+    const cone = computeDirectionalCone(this.layout.edges, focusIdx, this.layout);
+    this.coneCache.set(focusIdx, cone);
+    if (this.coneCache.size > MAX_CONE_CACHE) {
+      const oldest = this.coneCache.keys().next().value;
+      if (oldest !== undefined) this.coneCache.delete(oldest);
+    }
+    return cone;
+  }
+
+  private putFocusGeoCache(focusIdx: number, entry: FocusGeoEntry) {
+    this.focusGeoCache.delete(focusIdx);
+    this.focusGeoCache.set(focusIdx, entry);
+    while (this.focusGeoCache.size > MAX_FOCUS_GEO_CACHE) {
+      let evictKey: number | undefined;
+      const curUp = this.upLines?.geometry;
+      const curDown = this.downLines?.geometry;
+      const curBead = this.beadPoints?.geometry;
+      for (const [k, v] of this.focusGeoCache) {
+        if (k === focusIdx) continue;
+        if (
+          (v.upGeo && v.upGeo === curUp) ||
+          (v.downGeo && v.downGeo === curDown) ||
+          (v.beadGeo && v.beadGeo === curBead)
+        ) {
+          continue;
+        }
+        evictKey = k;
+        break;
+      }
+      if (evictKey === undefined) break;
+      const evicted = this.focusGeoCache.get(evictKey);
+      this.focusGeoCache.delete(evictKey);
+      evicted?.upGeo?.dispose();
+      evicted?.downGeo?.dispose();
+      evicted?.beadGeo?.dispose();
+    }
+  }
 
   private initRippleRing() {
     const segs = 48;
@@ -827,8 +1006,46 @@ export class LeanBloomSceneController {
     this.idleLines.renderOrder = 1;
     this.scene.add(this.idleLines);
 
-    this.refreshNodeAttributes();
-    this.rebuildFocusGeometry();
+    this.idleBeadGeo?.dispose();
+    this.idleBeadGeo =
+      !this.reducedMotion && this.idleCurves.length > 0
+        ? buildCascadeBeadGeometry(this.idleCurves, isDark, false)
+        : null;
+
+    this.clearFocusGeoCache();
+    this.coneCache.clear();
+    const cone = this.activeFocusCone();
+    this.refreshNodeAttributes(cone);
+    this.rebuildFocusGeometry(cone, true);
+  }
+
+  private activeFocusCone(): DirectionalCone | null {
+    const focusIdx = this.activeFocusIndex();
+    return focusIdx !== null ? this.getCone(focusIdx) : null;
+  }
+
+  private syncFocusThemeUniforms() {
+    const isDark = this.theme === "dark";
+    if (this.upLineMat) {
+      this.upLineMat.uniforms.uBaseColor.value.setHex(isDark ? 0x6f98b8 : 0x4a6b82, THREE.LinearSRGBColorSpace);
+      this.upLineMat.uniforms.uPulseColor.value.setHex(isDark ? 0xd0e6f8 : 0x2a4f69, THREE.LinearSRGBColorSpace);
+      this.upLineMat.uniforms.uBaseAlpha.value = isDark ? 0.36 : 0.34;
+      this.upLineMat.uniforms.uPulseAlpha.value = isDark ? 0.62 : 0.56;
+    }
+    if (this.downLineMat) {
+      this.downLineMat.uniforms.uBaseColor.value.setHex(isDark ? 0x4a9e8b : 0x2f7d6d, THREE.LinearSRGBColorSpace);
+      this.downLineMat.uniforms.uPulseColor.value.setHex(isDark ? 0xa5ecd9 : 0x1a6354, THREE.LinearSRGBColorSpace);
+      this.downLineMat.uniforms.uBaseAlpha.value = isDark ? 0.40 : 0.38;
+      this.downLineMat.uniforms.uPulseAlpha.value = isDark ? 0.64 : 0.58;
+    }
+    if (this.beadMat) {
+      this.beadMat.uniforms.uIsDark.value = isDark ? 1 : 0;
+      const nextBlending = isDark ? THREE.AdditiveBlending : THREE.NormalBlending;
+      if (this.beadMat.blending !== nextBlending) {
+        this.beadMat.blending = nextBlending;
+        this.beadMat.needsUpdate = true;
+      }
+    }
   }
 
   private pointScaleFactor(): number {
@@ -860,7 +1077,7 @@ export class LeanBloomSceneController {
     return null;
   }
 
-  private refreshNodeAttributes() {
+  private refreshNodeAttributes(coneInput?: DirectionalCone | null) {
     if (!this.nodePoints) return;
     const geo = this.nodePoints.geometry;
     const colAttr = geo.getAttribute("aColor") as THREE.BufferAttribute;
@@ -868,10 +1085,10 @@ export class LeanBloomSceneController {
     const alphaAttr = geo.getAttribute("aAlpha") as THREE.BufferAttribute;
     const emphAttr = geo.getAttribute("aEmphasis") as THREE.BufferAttribute;
 
-    const { nodes, edges } = this.layout;
+    const { nodes } = this.layout;
     const dense = nodes.length > 320;
     const focusIdx = this.activeFocusIndex();
-    const cone = focusIdx !== null ? computeDirectionalCone(edges, focusIdx) : null;
+    const cone = coneInput !== undefined ? coneInput : focusIdx !== null ? this.getCone(focusIdx) : null;
     const searchSet = this.searchMatchIds;
 
     for (let i = 0; i < nodes.length; i++) {
@@ -916,88 +1133,79 @@ export class LeanBloomSceneController {
     }
   }
 
-  private rebuildFocusGeometry() {
-    this.disposeObj(this.upLines);
-    this.disposeObj(this.downLines);
-    this.disposeObj(this.beadPoints);
-    this.upLines = null;
-    this.upLineMat = null;
-    this.downLines = null;
-    this.downLineMat = null;
-    this.beadPoints = null;
-    this.beadMat = null;
-
-    const { nodes, edges } = this.layout;
+  private rebuildFocusGeometry(coneInput?: DirectionalCone | null, force = false) {
+    const { nodes } = this.layout;
     const focusIdx = this.activeFocusIndex();
     const isDark = this.theme === "dark";
 
-    const capEdges = (list: LeanBloomEdge[], anchor: number, limit: number): LeanBloomEdge[] => {
-      if (list.length <= limit) return list;
-      const direct = list.filter(e => e.fromIndex === anchor || e.toIndex === anchor);
-      const rest = list.filter(e => e.fromIndex !== anchor && e.toIndex !== anchor).sort((a, b) => b.weight - a.weight);
-      return [...direct, ...rest].slice(0, limit);
-    };
-
-    let beadCurves: CurveSpec[] = [];
+    if (!force && this.appliedFocusIdx === focusIdx) return;
+    this.appliedFocusIdx = focusIdx;
 
     if (focusIdx !== null) {
-      const cone = computeDirectionalCone(edges, focusIdx);
-      const upChosen = capEdges(cone.upstreamEdges, focusIdx, 140);
-      const downChosen = capEdges(cone.downstreamEdges, focusIdx, 120);
-
-      const upCurves = upChosen.map((e, i) => buildCurveSpec(nodes[e.fromIndex]!, nodes[e.toIndex]!, e, "up", i + 11, 7));
-      const downCurves = downChosen.map((e, i) => buildCurveSpec(nodes[e.fromIndex]!, nodes[e.toIndex]!, e, "down", i + 111, 7));
-
-      if (upCurves.length > 0) {
-        this.upLineMat = this.createSilkMaterial(
-          isDark ? 0x6f98b8 : 0x4a6b82,
-          isDark ? 0xd0e6f8 : 0x2a4f69,
-          isDark ? 0.36 : 0.34,
-          isDark ? 0.62 : 0.56,
-        );
-        this.upLines = new THREE.LineSegments(buildSilkFlowGeometry(upCurves), this.upLineMat);
-        this.upLines.renderOrder = 2;
-        this.scene.add(this.upLines);
-      }
-      if (downCurves.length > 0) {
-        this.downLineMat = this.createSilkMaterial(
-          isDark ? 0x4a9e8b : 0x2f7d6d,
-          isDark ? 0xa5ecd9 : 0x1a6354,
-          isDark ? 0.40 : 0.38,
-          isDark ? 0.64 : 0.58,
-        );
-        this.downLines = new THREE.LineSegments(buildSilkFlowGeometry(downCurves), this.downLineMat);
-        this.downLines.renderOrder = 3;
-        this.scene.add(this.downLines);
+      let entry = this.focusGeoCache.get(focusIdx);
+      if (entry) {
+        this.focusGeoCache.delete(focusIdx);
+        this.focusGeoCache.set(focusIdx, entry);
+      } else {
+        const cone = coneInput ?? this.getCone(focusIdx);
+        const capEdges = (list: LeanBloomEdge[], anchor: number, limit: number): LeanBloomEdge[] => {
+          if (list.length <= limit) return list;
+          const direct = list.filter(e => e.fromIndex === anchor || e.toIndex === anchor);
+          const rest = list.filter(e => e.fromIndex !== anchor && e.toIndex !== anchor).sort((a, b) => b.weight - a.weight);
+          return [...direct, ...rest].slice(0, limit);
+        };
+        const upChosen = capEdges(cone.upstreamEdges, focusIdx, 140);
+        const downChosen = capEdges(cone.downstreamEdges, focusIdx, 120);
+        const upCurves = upChosen.map((e, i) => buildCurveSpec(nodes[e.fromIndex]!, nodes[e.toIndex]!, e, "up", i + 11, 7));
+        const downCurves = downChosen.map((e, i) => buildCurveSpec(nodes[e.fromIndex]!, nodes[e.toIndex]!, e, "down", i + 111, 7));
+        const beadCurves = [...upCurves, ...downCurves];
+        entry = {
+          upGeo: upCurves.length > 0 ? buildSilkFlowGeometry(upCurves) : null,
+          downGeo: downCurves.length > 0 ? buildSilkFlowGeometry(downCurves) : null,
+          beadGeo: !this.reducedMotion && beadCurves.length > 0 ? buildCascadeBeadGeometry(beadCurves, isDark, true) : null,
+        };
+        this.putFocusGeoCache(focusIdx, entry);
       }
 
-      beadCurves = [...upCurves, ...downCurves];
-    } else if (!this.reducedMotion && this.idleCurves.length > 0) {
-      // Every backbone pathway (already budgeted <= 480) fires in the clustered 3-spark volley
-      beadCurves = this.idleCurves;
-    }
-
-    if (beadCurves.length > 0 && !this.reducedMotion) {
-      const geo = buildCascadeBeadGeometry(beadCurves, isDark, focusIdx !== null);
-      this.beadMat = new THREE.ShaderMaterial({
-        vertexShader: CASCADE_BEAD_VS,
-        fragmentShader: CASCADE_BEAD_FS,
-        uniforms: {
-          uWave1: { value: -1 },
-          uWave2: { value: -1 },
-          uPixelRatio: { value: this.renderer.getPixelRatio() },
-          uScaleFactor: { value: focusIdx !== null ? 2850 : 2600 },
-          uIsDark: { value: isDark ? 1 : 0 },
-          uBaseAlpha: { value: focusIdx !== null ? (isDark ? 0.96 : 0.92) : (isDark ? 0.92 : 0.86) },
-        },
-        transparent: true,
-        depthWrite: false,
-        blending: isDark ? THREE.AdditiveBlending : THREE.NormalBlending,
-      });
-      this.beadPoints = new THREE.Points(geo, this.beadMat);
-      this.beadPoints.frustumCulled = false;
-      this.beadPoints.renderOrder = 5;
-      this.scene.add(this.beadPoints);
+      if (this.upLines) {
+        if (entry.upGeo) {
+          this.upLines.geometry = entry.upGeo;
+          this.upLines.visible = true;
+        } else {
+          this.upLines.visible = false;
+        }
+      }
+      if (this.downLines) {
+        if (entry.downGeo) {
+          this.downLines.geometry = entry.downGeo;
+          this.downLines.visible = true;
+        } else {
+          this.downLines.visible = false;
+        }
+      }
+      if (this.beadPoints && this.beadMat) {
+        if (entry.beadGeo && !this.reducedMotion) {
+          this.beadPoints.geometry = entry.beadGeo;
+          this.beadMat.uniforms.uScaleFactor.value = 2850;
+          this.beadMat.uniforms.uBaseAlpha.value = isDark ? 0.96 : 0.92;
+          this.beadPoints.visible = true;
+        } else {
+          this.beadPoints.visible = false;
+        }
+      }
+    } else {
+      if (this.upLines) this.upLines.visible = false;
+      if (this.downLines) this.downLines.visible = false;
+      if (this.beadPoints && this.beadMat) {
+        if (this.idleBeadGeo && !this.reducedMotion) {
+          this.beadPoints.geometry = this.idleBeadGeo;
+          this.beadMat.uniforms.uScaleFactor.value = 2600;
+          this.beadMat.uniforms.uBaseAlpha.value = isDark ? 0.92 : 0.86;
+          this.beadPoints.visible = true;
+        } else {
+          this.beadPoints.visible = false;
+        }
+      }
     }
 
     if (this.rippleRing && this.rippleMat) {
@@ -1010,6 +1218,48 @@ export class LeanBloomSceneController {
         this.rippleRing.visible = false;
       }
     }
+  }
+
+  private scheduleFocusUpdate(immediate: boolean) {
+    this.clearHoverFocusTimer();
+    const focusIdx = this.activeFocusIndex();
+    const cone = focusIdx !== null ? this.getCone(focusIdx) : null;
+    this.refreshNodeAttributes(cone);
+    if (immediate || focusIdx === null || this.focusGeoCache.has(focusIdx)) {
+      this.rebuildFocusGeometry(cone);
+      return;
+    }
+    this.hoverFocusTimer = window.setTimeout(() => {
+      this.hoverFocusTimer = null;
+      if (this.disposed) return;
+      const curFocus = this.activeFocusIndex();
+      this.rebuildFocusGeometry(curFocus !== null ? this.getCone(curFocus) : null);
+    }, HOVER_FOCUS_DEBOUNCE_MS);
+  }
+
+  public exportView(): LeanCameraPose {
+    return {
+      pos: [this.camera.position.x, this.camera.position.y, this.camera.position.z],
+      target: [this.controls.target.x, this.controls.target.y, this.controls.target.z],
+    };
+  }
+
+  public restoreView(pose: LeanCameraPose) {
+    this.fly = null;
+    this.camera.position.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+    this.controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
+    this.controls.update();
+    this.reveal = 1;
+    if (this.nodeMat) this.nodeMat.uniforms.uReveal.value = 1;
+    this.lastCamKey = "";
+    this.hitsDirty = true;
+    this.markActive();
+  }
+
+  public requestOverlaySync() {
+    if (this.disposed) return;
+    this.lastCamKey = "";
+    this.projectOverlays();
   }
 
   private defaultCameraPose(): { pos: THREE.Vector3; target: THREE.Vector3 } {
@@ -1037,6 +1287,7 @@ export class LeanBloomSceneController {
   }
 
   public resetCamera() {
+    this.markActive();
     const pose = this.defaultCameraPose();
     if (this.reducedMotion) {
       this.fly = null;
@@ -1054,6 +1305,7 @@ export class LeanBloomSceneController {
   }
 
   public focusModule(modId: string, inspectorOpen = true) {
+    this.markActive();
     const idx = this.layout.nodeIndexById.get(modId);
     if (idx === undefined) return;
     const nd = this.layout.nodes[idx]!;
@@ -1085,6 +1337,7 @@ export class LeanBloomSceneController {
 
   public setLayout(next: LeanBloomLayout) {
     if (this.layout === next) return;
+    this.clearHoverFocusTimer();
     this.layout = next;
     this.fly = null;
     if (this.selectedId && !next.nodeIndexById.has(this.selectedId)) {
@@ -1092,11 +1345,13 @@ export class LeanBloomSceneController {
     }
     if (this.hoveredIndex !== null) {
       this.hoveredIndex = null;
-      this.callbacks.onHover(null);
+      this.callbacks.onHoverChange(null);
     }
     this.startTs = performance.now();
     this.reveal = this.reducedMotion ? 1 : 0;
     this.lastCamKey = "";
+    this.hitsDirty = true;
+    this.markActive();
     this.rebuildGeometry();
     this.placeCameraImmediate();
   }
@@ -1104,32 +1359,44 @@ export class LeanBloomSceneController {
   public setTheme(next: ThemeMode) {
     if (this.theme === next) return;
     this.theme = next;
+    const isDark = next === "dark";
     const bgHex = REALM_BG[next];
     this.scene.background = new THREE.Color(bgHex);
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.setHex(bgHex);
-      this.scene.fog.density = next === "dark" ? 0.00105 : 0.00095;
+      this.scene.fog.density = isDark ? 0.00105 : 0.00095;
     }
+    this.markActive();
     this.rebuildGuides();
-    this.refreshNodeAttributes();
-    this.rebuildFocusGeometry();
+    this.syncFocusThemeUniforms();
+    this.clearFocusGeoCache();
+    this.idleBeadGeo?.dispose();
+    this.idleBeadGeo =
+      !this.reducedMotion && this.idleCurves.length > 0
+        ? buildCascadeBeadGeometry(this.idleCurves, isDark, false)
+        : null;
+    const cone = this.activeFocusCone();
+    this.refreshNodeAttributes(cone);
+    this.rebuildFocusGeometry(cone, true);
   }
 
   public setColorMode(next: LeanColorMode) {
     if (this.colorMode === next) return;
     this.colorMode = next;
+    this.markActive();
     this.refreshNodeAttributes();
   }
 
   public setSelectedId(id: string | null) {
     if (this.selectedId === id) return;
     this.selectedId = id;
-    this.refreshNodeAttributes();
-    this.rebuildFocusGeometry();
+    this.markActive();
+    this.scheduleFocusUpdate(true);
   }
 
   public setSearchMatchIds(ids: Set<string> | null) {
     this.searchMatchIds = ids;
+    this.markActive();
     this.refreshNodeAttributes();
   }
 
@@ -1137,18 +1404,46 @@ export class LeanBloomSceneController {
     if (this.disposed) return;
     const w = this.host.clientWidth || 800;
     const h = this.host.clientHeight || 600;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h);
     if (this.nodeMat) this.nodeMat.uniforms.uPixelRatio.value = dpr;
     if (this.beadMat) this.beadMat.uniforms.uPixelRatio.value = dpr;
+    this.domRect = this.renderer.domElement.getBoundingClientRect();
     this.lastCamKey = "";
+    this.hitsDirty = true;
+    this.markActive();
+  }
+
+  private ensureScreenHits() {
+    if (!this.hitsDirty) return;
+    this.hitsDirty = false;
+    const w = this.host.clientWidth || 800;
+    const h = this.host.clientHeight || 600;
+    const nodes = this.layout.nodes;
+    this.screenHits.length = 0;
+    const hitDense = nodes.length > 400;
+    for (let i = 0; i < nodes.length; i++) {
+      const nd = nodes[i]!;
+      this.tmpProj.set(nd.x, nd.y, nd.z).project(this.camera);
+      if (this.tmpProj.z < -1 || this.tmpProj.z > 1) continue;
+      const sx = (this.tmpProj.x * 0.5 + 0.5) * w;
+      const sy = (0.5 - this.tmpProj.y * 0.5) * h;
+      if (sx < -24 || sx > w + 24 || sy < -24 || sy > h + 24) continue;
+      this.screenHits.push({
+        index: i,
+        x: sx,
+        y: sy,
+        r: hitDense ? 8 + nd.sizeWeight * 6 : 11 + nd.sizeWeight * 7,
+      });
+    }
   }
 
   private pickAt(clientX: number, clientY: number): { index: number; x: number; y: number } | null {
-    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.ensureScreenHits();
+    const rect = this.domRect ?? (this.domRect = this.renderer.domElement.getBoundingClientRect());
     const mx = clientX - rect.left;
     const my = clientY - rect.top;
     let best: { index: number; x: number; y: number; dist: number } | null = null;
@@ -1161,12 +1456,19 @@ export class LeanBloomSceneController {
     return best ? { index: best.index, x: best.x, y: best.y } : null;
   }
 
+  private onPointerEnter = () => {
+    this.domRect = this.renderer.domElement.getBoundingClientRect();
+  };
+
   private onPointerDown = (e: PointerEvent) => {
+    this.markActive();
+    this.domRect = this.renderer.domElement.getBoundingClientRect();
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
     this.pointerMoved = false;
   };
 
   private onPointerMove = (e: PointerEvent) => {
+    this.markActive();
     if (Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) > 6) {
       this.pointerMoved = true;
     }
@@ -1176,17 +1478,16 @@ export class LeanBloomSceneController {
     this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
     if (nextIdx !== this.hoveredIndex) {
       this.hoveredIndex = nextIdx;
-      this.refreshNodeAttributes();
-      this.rebuildFocusGeometry();
+      this.scheduleFocusUpdate(false);
+      this.callbacks.onHoverChange(nextIdx !== null ? this.layout.nodes[nextIdx] || null : null);
     }
-    if (hit && this.layout.nodes[hit.index]) {
-      this.callbacks.onHover({ node: this.layout.nodes[hit.index]!, x: hit.x, y: hit.y });
-    } else {
-      this.callbacks.onHover(null);
+    if (hit) {
+      this.callbacks.onHoverMove(hit.x, hit.y);
     }
   };
 
   private onPointerUp = (e: PointerEvent) => {
+    this.markActive();
     if (this.pointerMoved) return;
     const hit = this.pickAt(e.clientX, e.clientY);
     if (hit && this.layout.nodes[hit.index]) {
@@ -1197,12 +1498,12 @@ export class LeanBloomSceneController {
   };
 
   private onPointerLeave = () => {
+    this.clearHoverFocusTimer();
     if (this.hoveredIndex !== null) {
       this.hoveredIndex = null;
-      this.refreshNodeAttributes();
-      this.rebuildFocusGeometry();
+      this.scheduleFocusUpdate(true);
+      this.callbacks.onHoverChange(null);
     }
-    this.callbacks.onHover(null);
   };
 
   private syncWaveUniforms(mat: THREE.ShaderMaterial | null, w1: number, w2: number) {
@@ -1212,11 +1513,24 @@ export class LeanBloomSceneController {
   }
 
   private tick = (now: number) => {
-    if (this.disposed || document.hidden) {
+    if (this.disposed || document.hidden || this.suspended) {
       this.rafId = 0;
       return;
     }
     this.rafId = requestAnimationFrame(this.tick);
+
+    const isIdle =
+      !this.isDragging &&
+      !this.fly &&
+      this.reveal >= 1 &&
+      this.hoveredIndex === null &&
+      now - this.lastActiveTs > IDLE_DELAY_MS;
+    if (isIdle && now - this.lastRenderTs < IDLE_FRAME_MS) {
+      return;
+    }
+    const dt = this.lastTickTs > 0 ? Math.min(0.05, Math.max(0.001, (now - this.lastTickTs) * 0.001)) : 1 / 60;
+    this.lastTickTs = now;
+    this.lastRenderTs = now;
 
     if (this.reveal < 1) {
       this.reveal = Math.min(1, (now - this.startTs) / 850);
@@ -1260,9 +1574,9 @@ export class LeanBloomSceneController {
       this.hoveredIndex === null &&
       this.selectedId === null
     ) {
-      const offset = this.camera.position.clone().sub(this.controls.target);
-      offset.applyAxisAngle(THREE.Object3D.DEFAULT_UP, 0.00028);
-      this.camera.position.copy(this.controls.target).add(offset);
+      this.tmpOffset.copy(this.camera.position).sub(this.controls.target);
+      this.tmpOffset.applyAxisAngle(THREE.Object3D.DEFAULT_UP, 0.0168 * dt);
+      this.camera.position.copy(this.controls.target).add(this.tmpOffset);
     }
 
     this.controls.update();
@@ -1279,35 +1593,18 @@ export class LeanBloomSceneController {
     }
 
     this.renderer.render(this.scene, this.camera);
-    this.projectOverlays(now);
+    this.projectOverlays();
   };
 
-  private projectOverlays(now: number) {
+  private projectOverlays() {
     const w = this.host.clientWidth || 800;
     const h = this.host.clientHeight || 600;
     const nodes = this.layout.nodes;
 
     const camKey = `${Math.round(this.camera.position.x * 2)},${Math.round(this.camera.position.y * 2)},${Math.round(this.camera.position.z * 2)},${w}x${h},${this.selectedId || ""},${this.hoveredIndex ?? ""}`;
-    if (camKey === this.lastCamKey && now - this.lastEmitTs < 120) return;
+    if (camKey === this.lastCamKey) return;
     this.lastCamKey = camKey;
-    this.lastEmitTs = now;
-
-    this.screenHits.length = 0;
-    const hitDense = nodes.length > 400;
-    for (let i = 0; i < nodes.length; i++) {
-      const nd = nodes[i]!;
-      this.tmpProj.set(nd.x, nd.y, nd.z).project(this.camera);
-      if (this.tmpProj.z < -1 || this.tmpProj.z > 1) continue;
-      const sx = (this.tmpProj.x * 0.5 + 0.5) * w;
-      const sy = (0.5 - this.tmpProj.y * 0.5) * h;
-      if (sx < -24 || sx > w + 24 || sy < -24 || sy > h + 24) continue;
-      this.screenHits.push({
-        index: i,
-        x: sx,
-        y: sy,
-        r: hitDense ? 8 + nd.sizeWeight * 6 : 11 + nd.sizeWeight * 7,
-      });
-    }
+    this.hitsDirty = true;
 
     const candidateIndices = new Set<number>(this.layout.landmarkIndices);
     if (this.selectedId !== null) {
@@ -1354,24 +1651,51 @@ export class LeanBloomSceneController {
 
   public dispose() {
     this.disposed = true;
+    this.clearHoverFocusTimer();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
     this.resizeObserver.disconnect();
     const dom = this.renderer.domElement;
+    dom.removeEventListener("pointerenter", this.onPointerEnter);
     dom.removeEventListener("pointerdown", this.onPointerDown);
     dom.removeEventListener("pointermove", this.onPointerMove);
     dom.removeEventListener("pointerup", this.onPointerUp);
     dom.removeEventListener("pointerleave", this.onPointerLeave);
     this.controls.dispose();
+    this.coneCache.clear();
+    this.clearFocusGeoCache();
+    this.idleBeadGeo?.dispose();
+    this.idleBeadGeo = null;
     this.clearGroup(this.guideGroup);
     this.disposeObj(this.nodePoints);
     this.disposeObj(this.idleLines);
-    this.disposeObj(this.upLines);
-    this.disposeObj(this.downLines);
-    this.disposeObj(this.beadPoints);
+    if (this.upLines) {
+      this.scene.remove(this.upLines);
+      this.upLines.geometry.dispose();
+      this.upLines = null;
+    }
+    this.upLineMat?.dispose();
+    this.upLineMat = null;
+    if (this.downLines) {
+      this.scene.remove(this.downLines);
+      this.downLines.geometry.dispose();
+      this.downLines = null;
+    }
+    this.downLineMat?.dispose();
+    this.downLineMat = null;
+    if (this.beadPoints) {
+      this.scene.remove(this.beadPoints);
+      this.beadPoints.geometry.dispose();
+      this.beadPoints = null;
+    }
+    this.beadMat?.dispose();
+    this.beadMat = null;
     this.disposeObj(this.rippleRing);
     this.disposeObj(this.launchRing);
+    this.renderer.renderLists.dispose();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     if (dom.parentElement === this.host) this.host.removeChild(dom);
   }
 }

@@ -53,6 +53,8 @@ export interface LeanBloomLayout {
   nodes: LeanBloomNode[];
   nodeIndexById: Map<string, number>;
   edges: LeanBloomEdge[];
+  upstreamAdj: Map<number, LeanBloomEdge[]>;
+  downstreamAdj: Map<number, LeanBloomEdge[]>;
   sectors: LeanBloomSector[];
   maxDepth: number;
   outerRadius: number;
@@ -61,7 +63,7 @@ export interface LeanBloomLayout {
   landmarkIndices: number[];
 }
 
-interface DirectionalCone {
+export interface DirectionalCone {
   upstreamNodes: Set<number>;
   downstreamNodes: Set<number>;
   upstreamEdges: LeanBloomEdge[];
@@ -164,10 +166,10 @@ export function resolveLeanNodeRgb(
   return lerpStops(isDark ? DEPTH_STOPS_DARK : DEPTH_STOPS_LIGHT, node.depthNorm);
 }
 
-export function computeDirectionalCone(
-  edges: readonly LeanBloomEdge[],
-  nodeIndex: number,
-): DirectionalCone {
+function buildDirectionalAdjacency(edges: readonly LeanBloomEdge[]): {
+  upstreamAdj: Map<number, LeanBloomEdge[]>;
+  downstreamAdj: Map<number, LeanBloomEdge[]>;
+} {
   const upstreamAdj = new Map<number, LeanBloomEdge[]>();
   const downstreamAdj = new Map<number, LeanBloomEdge[]>();
   for (const e of edges) {
@@ -178,6 +180,15 @@ export function computeDirectionalCone(
     if (!dList) { dList = []; downstreamAdj.set(e.fromIndex, dList); }
     dList.push(e);
   }
+  return { upstreamAdj, downstreamAdj };
+}
+
+export function computeDirectionalCone(
+  edges: readonly LeanBloomEdge[],
+  nodeIndex: number,
+  adj?: { upstreamAdj: Map<number, LeanBloomEdge[]>; downstreamAdj: Map<number, LeanBloomEdge[]> },
+): DirectionalCone {
+  const { upstreamAdj, downstreamAdj } = adj ?? buildDirectionalAdjacency(edges);
 
   const upstreamNodes = new Set<number>();
   const upstreamEdges: LeanBloomEdge[] = [];
@@ -230,6 +241,8 @@ export function buildLeanBloomLayout(modules: readonly LeanModule[]): LeanBloomL
       nodes: [],
       nodeIndexById,
       edges: [],
+      upstreamAdj: new Map(),
+      downstreamAdj: new Map(),
       sectors: [],
       maxDepth: 0,
       outerRadius: 120,
@@ -538,10 +551,14 @@ export function buildLeanBloomLayout(modules: readonly LeanModule[]): LeanBloomL
     if (!tooClose) landmarkIndices.push(cand.index);
   }
 
+  const { upstreamAdj, downstreamAdj } = buildDirectionalAdjacency(edges);
+
   return {
     nodes,
     nodeIndexById,
     edges,
+    upstreamAdj,
+    downstreamAdj,
     sectors,
     maxDepth,
     outerRadius,

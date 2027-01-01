@@ -665,7 +665,19 @@ export function AgentRunDrawer({
 
   useEffect(() => {
     setLoadingEarlier(false); setPinnedPopover(null); setRun(null); setError(""); setStopConfirmOpen(false); setResumeConfirmOpen(false);
-    if (!runId) { resetAbortRef.current?.abort(); return; }
+    if (!runId) {
+      resetAbortRef.current?.abort();
+      resetAbortRef.current = null;
+      initializedRef.current = false;
+      nextOffsetRef.current = 0;
+      earliestOffsetRef.current = 0;
+      setEvents([]);
+      setEventsLoaded(false);
+      setHasMoreEarlier(false);
+      setSelectedRound(null);
+      setResumeSandboxes([]);
+      return;
+    }
     const ac = resetAndLoad(null, null);
     return () => { ac.abort(); if (resetAbortRef.current === ac) resetAbortRef.current = null; };
   }, [runId, resetAndLoad]);

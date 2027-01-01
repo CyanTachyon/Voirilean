@@ -191,3 +191,17 @@ export function middleTruncatePath(path: string, max = 46): string {
   }
   return `${parts[0]}/…/${tail}`;
 }
+
+export function appendCappedText(
+  prev: string,
+  chunk: string,
+  maxChars = 1_500_000,
+): { text: string; truncated: boolean } {
+  if (!chunk) return { text: prev, truncated: false };
+  const combined = prev + chunk;
+  if (combined.length <= maxChars) return { text: combined, truncated: false };
+  const cutStart = combined.length - maxChars;
+  const nextNl = combined.indexOf("\n", cutStart);
+  const start = nextNl >= 0 && nextNl < combined.length - 1 ? nextNl + 1 : cutStart;
+  return { text: combined.slice(start), truncated: true };
+}

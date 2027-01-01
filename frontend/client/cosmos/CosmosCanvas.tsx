@@ -329,6 +329,7 @@ export function CosmosCanvas({
   universeGraphs,
   scope,
   landingActive,
+  suspended = false,
   cameraCmd,
   onConsumeCameraCmd,
   onScopeChange,
@@ -354,6 +355,7 @@ export function CosmosCanvas({
   const labelSvgRef = useRef<SVGSVGElement | null>(null);
   const previewRef = useRef<HTMLElement | null>(null);
   const previewBoxRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const syncLoopRef = useRef<(() => void) | null>(null);
 
   const [webglError, setWebglError] = useState("");
   const [paused, setPaused] = useState(() => restoredView?.paused ?? false);
@@ -481,6 +483,7 @@ export function CosmosCanvas({
 
   const stateRef = useRef({
     paused,
+    suspended,
     landingActive,
     reducedMotion,
     activeProjectId,
@@ -499,6 +502,7 @@ export function CosmosCanvas({
 
   Object.assign(stateRef.current, {
     paused,
+    suspended,
     landingActive,
     reducedMotion,
     activeProjectId,
@@ -847,7 +851,7 @@ export function CosmosCanvas({
     const gl = canvas.getContext("webgl2", {
       antialias: true,
       alpha: false,
-      powerPreference: "high-performance",
+      powerPreference: "default",
     });
     if (!gl) {
       setWebglError("当前浏览器不支持 WebGL2，请切换到 2D 卡片拓扑图或卡片清单查看。");
@@ -938,8 +942,28 @@ export function CosmosCanvas({
     const uLine = bindUniforms(progs.line, { vp: "uViewProj", energy: "uLineEnergy" });
 
     const wells = new Float32Array(8 * 4);
+    let lineScratch: Float32Array<ArrayBuffer> = new Float32Array(1024);
+    let distantScratch: Float32Array<ArrayBuffer> = new Float32Array(1024);
+    let farScratch: Float32Array<ArrayBuffer> = new Float32Array(1024);
+    const ensureFloatScratch = (cur: Float32Array<ArrayBuffer>, needed: number): Float32Array<ArrayBuffer> => {
+      if (cur.length >= needed) return cur;
+      let cap = cur.length || 1024;
+      while (cap < needed) cap *= 2;
+      return new Float32Array(cap);
+    };
+    const fillScratch = (scratch: Float32Array<ArrayBuffer>, src: readonly number[]): Float32Array<ArrayBuffer> => {
+      const buf = ensureFloatScratch(scratch, src.length);
+      for (let i = 0; i < src.length; i++) buf[i] = src[i]!;
+      return buf;
+    };
+    let lastSvgHtml = "";
+    let lastSvgTs = 0;
+    let lastSvgHoverId: string | null = null;
+    let lastSvgSelectedId: string | null = null;
+    let lastFrozenKey = "";
     let tanHalfFov = TAN_HALF_FOV;
     let rafId = 0;
+    let disposed = false;
     let lastMs = performance.now();
     let releasedProjectId: string | null = null;
     let targetMoved = false;
@@ -969,6 +993,10 @@ export function CosmosCanvas({
     releaseSelectedBodyRef.current = () => releaseBodyPivot(camRef.current);
 
     const renderFrame = (now: number) => {
+      if (disposed || document.hidden || stateRef.current.suspended) {
+        rafId = 0;
+        return;
+      }
       rafId = requestAnimationFrame(renderFrame);
       const dt = Math.min(0.05, Math.max(0.001, (now - lastMs) / 1000));
       lastMs = now;
@@ -977,6 +1005,17 @@ export function CosmosCanvas({
       const cam = camRef.current;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const { cssW, cssH } = canvasSizeRef.current;
+      const isFrozen = st.paused && st.curTimeScale < 0.001 && !cam.fly && !pivotRef.current.centering;
+      let frozenJustRendered = false;
+      if (isFrozen) {
+        const pb = previewBoxRef.current;
+        const frozenKey = `${cam.yaw.toFixed(4)},${cam.pitch.toFixed(4)},${cam.distance.toFixed(3)},${cam.target[0].toFixed(2)},${cam.target[1].toFixed(2)},${cam.target[2].toFixed(2)},${cam.focusProjectId || ""},${cam.focusBodyId || ""},${st.simTime.toFixed(3)},${st.hoveredHit?.id || ""},${st.selectedId || ""},${st.highlightedGalaxyId || ""},${st.landingActive ? 1 : 0},${cssW}x${cssH},${st.galaxySystems.length},${pb ? `${pb.x},${pb.y},${pb.w},${pb.h}` : ""}`;
+        if (frozenKey === lastFrozenKey) return;
+        lastFrozenKey = frozenKey;
+        frozenJustRendered = true;
+      } else {
+        lastFrozenKey = "";
+      }
       const fbW = Math.max(1, Math.round(cssW * dpr));
       const fbH = Math.max(1, Math.round(cssH * dpr));
       if (canvas.width !== fbW || canvas.height !== fbH) {
@@ -986,6 +1025,7 @@ export function CosmosCanvas({
       const bw = Math.max(1, Math.ceil(fbW / 4)), bh = Math.max(1, Math.ceil(fbH / 4));
       if (!bloomA.bind(bw, bh) || !bloomB.bind(bw, bh) || !scene.bind(fbW, fbH)) {
         cancelAnimationFrame(rafId);
+        rafId = 0;
         setWebglError("无法创建 WebGL2 渲染缓冲区，请切换到 2D 卡片拓扑图或卡片清单查看。");
         return;
       }
@@ -1252,7 +1292,7 @@ export function CosmosCanvas({
         gl.useProgram(progs.line);
         gl.bindVertexArray(lineVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lineVerts), gl.DYNAMIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, (lineScratch = fillScratch(lineScratch, lineVerts)).subarray(0, lineVerts.length), gl.DYNAMIC_DRAW);
         gl.uniformMatrix4fv(uLine.vp, false, vp);
         gl.uniform1f(uLine.energy, energy);
         gl.drawArrays(gl.LINES, 0, lineVerts.length / 7);
@@ -1739,7 +1779,7 @@ export function CosmosCanvas({
         gl.useProgram(progs.lodPoint);
         gl.bindVertexArray(lodVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, lodBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(distantPointData), gl.DYNAMIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, (distantScratch = fillScratch(distantScratch, distantPointData)).subarray(0, distantPointData.length), gl.DYNAMIC_DRAW);
         gl.uniformMatrix4fv(uLod.vp, false, vp);
         gl.uniform1f(uLod.dpr, dpr);
         gl.uniform1f(uLod.closeUp, closeUpT);
@@ -1754,7 +1794,7 @@ export function CosmosCanvas({
         gl.useProgram(progs.lodPoint);
         gl.bindVertexArray(lodVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, lodBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(farPointData), gl.DYNAMIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, (farScratch = fillScratch(farScratch, farPointData)).subarray(0, farPointData.length), gl.DYNAMIC_DRAW);
         gl.uniformMatrix4fv(uLod.vp, false, vp);
         gl.uniform1f(uLod.dpr, dpr);
         gl.uniform1f(uLod.closeUp, closeUpT);
@@ -1853,9 +1893,18 @@ export function CosmosCanvas({
 
       st.hits = hits;
 
-      // Update lightweight SVG labels & astronomical galaxy callouts imperatively
+      // Update lightweight SVG labels & astronomical galaxy callouts imperatively (throttled & deduplicated)
       const svg = labelSvgRef.current;
-      if (svg) {
+      const curHoverId = st.hoveredHit?.id || null;
+      const svgDirty =
+        curHoverId !== lastSvgHoverId ||
+        st.selectedId !== lastSvgSelectedId ||
+        frozenJustRendered ||
+        now - lastSvgTs >= 48;
+      if (svg && svgDirty) {
+        lastSvgHoverId = curHoverId;
+        lastSvgSelectedId = st.selectedId;
+        lastSvgTs = now;
         let html = "";
         const compactCallout = cssW < 520;
         const bottomHudClear = compactCallout ? 116 : 98;
@@ -2169,11 +2218,29 @@ export function CosmosCanvas({
           html += `<text x="4" y="-0.5" fill="${isHot || h.tier === 0 ? "#FFFFFF" : "rgba(250,250,250,0.92)"}" font-size="${isHot ? 11.5 : 10.5}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="${isHot || h.tier === 0 ? 600 : 500}">${esc}</text>`;
           html += `</g>`;
         }
-        svg.innerHTML = html;
+        if (html !== lastSvgHtml) {
+          lastSvgHtml = html;
+          svg.innerHTML = html;
+        }
       }
     };
 
-    rafId = requestAnimationFrame(renderFrame);
+    const syncLoop = () => {
+      if (disposed) return;
+      if (document.hidden || stateRef.current.suspended) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        lastMs = performance.now();
+        lastFrozenKey = "";
+        rafId = requestAnimationFrame(renderFrame);
+      }
+    };
+    syncLoopRef.current = syncLoop;
+    document.addEventListener("visibilitychange", syncLoop);
+    syncLoop();
 
     const isDoubleTap = createDoubleTapDetector(450);
     let lastTouchDiveAt = -Infinity;
@@ -2474,8 +2541,12 @@ export function CosmosCanvas({
     });
 
     return () => {
+      disposed = true;
+      syncLoopRef.current = null;
+      document.removeEventListener("visibilitychange", syncLoop);
       releaseSelectedBodyRef.current = null;
       cancelAnimationFrame(rafId);
+      rafId = 0;
       unbindGestures();
       canvas.removeEventListener("pointerleave", clearHover);
       gl.deleteBuffer(quadBuf);
@@ -2493,6 +2564,10 @@ export function CosmosCanvas({
       if (!gl.isContextLost()) gl.getExtension("WEBGL_lose_context")?.loseContext();
     };
   }, [emitScopeChange, flyTo, flyToBody, flyToGalaxyOverview]);
+
+  useEffect(() => {
+    syncLoopRef.current?.();
+  }, [suspended]);
 
   const previewBody = previewBodyId && activeSystem ? activeSystem.bodyById.get(previewBodyId) || null : null;
   const previewNode: ProgressNode | null = previewBody?.node || null;

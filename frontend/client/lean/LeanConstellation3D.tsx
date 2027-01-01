@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, FolderOpen, Network, RotateCcw, Search } from "lucide-react";
+import { setBoundedCache } from "../format";
 import type { LeanModule } from "../schema";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
 import {
   buildLeanBloomLayout,
   resolveLeanNodeRgb,
+  type LeanBloomLayout,
   type LeanBloomNode,
   type LeanColorMode,
 } from "./leanLayout";
 import {
   LeanBloomSceneController,
-  type LeanHoverState,
+  type LeanCameraPose,
   type LeanOverlayFrame,
 } from "./leanScene";
 import { LeanLoadingOverlay, ModuleInspectorAside } from "./LeanShared";
@@ -26,12 +28,52 @@ interface LeanConstellation3DProps {
   selectedModId: string | null;
   detailedSelected: LeanModule | null;
   loadingDecls: boolean;
+  suspended?: boolean;
   onSelectModId: (id: string | null) => void;
   onOpenReader: (modId: string, line?: number) => void;
   onOpenCardDossier: (cardCode: string) => void;
   onOpenOverview?: () => void;
   onOpenDocs?: () => void;
   onSwitchTo2D?: () => void;
+}
+
+const layoutCache = new Map<string, LeanBloomLayout>();
+const savedLeanViews = new Map<string, LeanCameraPose>();
+
+function computeModulesFingerprint(modules: readonly LeanModule[]): string {
+  const n = modules.length;
+  if (n === 0) return "0";
+  let declSum = 0;
+  let impSum = 0;
+  let hash = 2166136261;
+  for (let i = 0; i < n; i++) {
+    const m = modules[i]!;
+    declSum += m.declarationCount;
+    impSum += m.imports.length;
+    const s = m.id;
+    for (let j = 0; j < s.length; j++) {
+      hash = Math.imul(hash ^ s.charCodeAt(j), 16777619);
+    }
+    const bh = m.blobHash;
+    for (let j = 0; j < bh.length; j++) {
+      hash = Math.imul(hash ^ bh.charCodeAt(j), 16777619);
+    }
+  }
+  return `${n}:${modules[0]!.id}:${modules[n - 1]!.id}:${declSum}:${impSum}:${hash >>> 0}`;
+}
+
+function getCachedLeanLayout(projectId: string, modules: readonly LeanModule[]): LeanBloomLayout {
+  if (modules.length === 0) return buildLeanBloomLayout(modules);
+  const key = `${projectId}:${computeModulesFingerprint(modules)}`;
+  const cached = layoutCache.get(key);
+  if (cached) {
+    layoutCache.delete(key);
+    layoutCache.set(key, cached);
+    return cached;
+  }
+  const built = buildLeanBloomLayout(modules);
+  setBoundedCache(layoutCache, key, built, 4);
+  return built;
 }
 
 const COLOR_MODES: ReadonlyArray<{ id: LeanColorMode; label: string; title: string }> = [
@@ -54,6 +96,7 @@ export function LeanConstellation3D({
   selectedModId,
   detailedSelected,
   loadingDecls,
+  suspended = false,
   onSelectModId,
   onOpenReader,
   onOpenCardDossier,
@@ -65,22 +108,23 @@ export function LeanConstellation3D({
   const controllerRef = useRef<LeanBloomSceneController | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const pinElsRef = useRef(new Map<string, HTMLButtonElement>());
+  const pinSizesRef = useRef(new Map<string, { w: number; h: number }>());
   const sectorElsRef = useRef(new Map<string, HTMLSpanElement>());
+  const sectorSizesRef = useRef(new Map<string, { w: number; h: number }>());
+  const lastSizeBucketRef = useRef<boolean | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const hoverCardRef = useRef<HTMLDivElement | null>(null);
+  const hoverPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
 
   const [colorMode, setColorMode] = useState<LeanColorMode>("depth");
-  const [hover, setHover] = useState<LeanHoverState | null>(null);
+  const [hoveredNode, setHoveredNode] = useState<LeanBloomNode | null>(null);
   const [webglError, setWebglError] = useState<string>("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState("");
-  const [overlayFrame, setOverlayFrame] = useState<LeanOverlayFrame>({
-    width: 1200,
-    height: 700,
-    landmarks: [],
-    sectors: [],
-  });
 
-  const layout = useMemo(() => buildLeanBloomLayout(modules), [modules]);
+  const layout = useMemo(() => getCachedLeanLayout(projectId, modules), [projectId, modules]);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
 
@@ -90,8 +134,169 @@ export function LeanConstellation3D({
     return idx !== undefined ? layout.nodes[idx] || null : null;
   }, [layout, selectedModId]);
 
-  const callbacksRef = useRef({ onSelectModId });
-  callbacksRef.current = { onSelectModId };
+  const landmarkNodes = useMemo<LeanBloomNode[]>(() => {
+    const seen = new Set<string>();
+    const list: LeanBloomNode[] = [];
+    if (selectedBloomNode) {
+      seen.add(selectedBloomNode.id);
+      list.push(selectedBloomNode);
+    }
+    for (const idx of layout.landmarkIndices) {
+      const nd = layout.nodes[idx];
+      if (nd && !seen.has(nd.id)) {
+        seen.add(nd.id);
+        list.push(nd);
+      }
+    }
+    return list;
+  }, [layout, selectedBloomNode]);
+
+  const overlayStateRef = useRef({ selectedModId, hasInspector: Boolean(detailedSelected) });
+  overlayStateRef.current = { selectedModId, hasInspector: Boolean(detailedSelected) };
+
+  const positionHoverCard = useCallback((x: number, y: number) => {
+    hoverPosRef.current = { x, y };
+    const card = hoverCardRef.current;
+    if (!card) return;
+    const vw = hostRef.current?.clientWidth || 1200;
+    const vh = hostRef.current?.clientHeight || 700;
+    const tx = Math.max(14, Math.min(vw - 260, x + 14));
+    const ty = Math.max(76, Math.min(vh - 140, y - 48));
+    card.style.transform = `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0)`;
+  }, []);
+
+  const applyOverlayFrame = useCallback((frame: LeanOverlayFrame) => {
+    const { width, height, landmarks, sectors } = frame;
+    const mobile = width <= 768;
+    if (lastSizeBucketRef.current !== null && lastSizeBucketRef.current !== mobile) {
+      pinSizesRef.current.clear();
+      sectorSizesRef.current.clear();
+    }
+    lastSizeBucketRef.current = mobile;
+
+    const { selectedModId: selId, hasInspector } = overlayStateRef.current;
+    const maxPills = mobile ? 3 : 6;
+    const minLeft = mobile ? 10 : 76;
+    const maxRight = hasInspector && !mobile ? Math.max(220, width - 384) : width - 14;
+    const minTop = 74;
+    const maxBottom = height - (mobile ? 148 : 88);
+
+    // Phase 1: Batch all layout reads (cached per landmark/sector key)
+    const pinMeasures: Array<{ id: string; el: HTMLButtonElement; x: number; y: number; w: number; h: number }> = [];
+    for (const item of landmarks) {
+      const id = item.node.id;
+      const el = pinElsRef.current.get(id);
+      if (!el) continue;
+      let sz = pinSizesRef.current.get(id);
+      if (!sz) {
+        sz = { w: el.offsetWidth || 96, h: el.offsetHeight || 22 };
+        pinSizesRef.current.set(id, sz);
+      }
+      pinMeasures.push({ id, el, x: item.x, y: item.y, w: sz.w, h: sz.h });
+    }
+    const sectorMeasures: Array<{ key: string; el: HTMLSpanElement; x: number; y: number; w: number; h: number }> = [];
+    for (const s of sectors) {
+      const el = sectorElsRef.current.get(s.key);
+      if (!el) continue;
+      let sz = sectorSizesRef.current.get(s.key);
+      if (!sz) {
+        sz = { w: el.offsetWidth || 64, h: el.offsetHeight || 14 };
+        sectorSizesRef.current.set(s.key, sz);
+      }
+      sectorMeasures.push({ key: s.key, el, x: s.x, y: s.y, w: sz.w, h: sz.h });
+    }
+
+    // Phase 2: Pure collision resolution
+    const placed: Array<{ l: number; r: number; t: number; b: number }> = [];
+    const pinWrites: Array<{ el: HTMLButtonElement; visible: boolean; x?: number; y?: number }> = [];
+    const visiblePinIds = new Set<string>();
+    for (const m of pinMeasures) {
+      const isSel = m.id === selId;
+      const l = m.x - m.w * 0.5;
+      const r = m.x + m.w * 0.5;
+      const t = m.y - 16 - m.h;
+      const b = m.y - 16;
+      const outOfBounds = l < minLeft || r > maxRight || t < minTop || b > maxBottom;
+      const overlaps = !isSel && placed.some(p => l < p.r + 14 && r + 14 > p.l && t < p.b + 10 && b + 10 > p.t);
+      if ((!isSel && placed.length >= maxPills) || (!isSel && outOfBounds) || overlaps) {
+        pinWrites.push({ el: m.el, visible: false });
+      } else {
+        placed.push({ l, r, t, b });
+        visiblePinIds.add(m.id);
+        pinWrites.push({
+          el: m.el,
+          visible: true,
+          x: Math.round(Math.max(minLeft, Math.min(maxRight - m.w, l))),
+          y: Math.round(Math.max(minTop, Math.min(maxBottom - m.h, t))),
+        });
+      }
+    }
+
+    const sectorWrites: Array<{ el: HTMLSpanElement; visible: boolean; x?: number; y?: number }> = [];
+    const visibleSectorKeys = new Set<string>();
+    for (const sm of sectorMeasures) {
+      const l = sm.x - sm.w * 0.5;
+      const t = sm.y - sm.h * 0.5;
+      const r = l + sm.w;
+      const b = t + sm.h;
+      const blocked =
+        mobile ||
+        Boolean(selId) ||
+        l < minLeft ||
+        r > maxRight ||
+        t < minTop + 34 ||
+        b > maxBottom - 16 ||
+        sm.y < height * 0.34 ||
+        placed.some(p => l < p.r + 22 && r + 22 > p.l && t < p.b + 18 && b + 18 > p.t);
+      if (blocked) {
+        sectorWrites.push({ el: sm.el, visible: false });
+      } else {
+        visibleSectorKeys.add(sm.key);
+        sectorWrites.push({ el: sm.el, visible: true, x: Math.round(l), y: Math.round(t) });
+      }
+    }
+
+    // Phase 3: Batch all DOM style writes
+    for (const w of pinWrites) {
+      if (w.visible) {
+        w.el.style.visibility = "visible";
+        w.el.style.transform = `translate3d(${w.x}px, ${w.y}px, 0)`;
+      } else {
+        w.el.style.visibility = "hidden";
+      }
+    }
+    for (const [id, el] of pinElsRef.current.entries()) {
+      if (!visiblePinIds.has(id)) el.style.visibility = "hidden";
+    }
+    for (const w of sectorWrites) {
+      if (w.visible) {
+        w.el.style.opacity = "0.68";
+        w.el.style.transform = `translate3d(${w.x}px, ${w.y}px, 0)`;
+      } else {
+        w.el.style.opacity = "0";
+      }
+    }
+    for (const [key, el] of sectorElsRef.current.entries()) {
+      if (!visibleSectorKeys.has(key)) el.style.opacity = "0";
+    }
+  }, []);
+
+  const callbacksRef = useRef({ onSelectModId, applyOverlayFrame, positionHoverCard });
+  callbacksRef.current = { onSelectModId, applyOverlayFrame, positionHoverCard };
+
+  useEffect(() => {
+    pinSizesRef.current.clear();
+  }, [landmarkNodes]);
+
+  useEffect(() => {
+    sectorSizesRef.current.clear();
+  }, [layout.sectors]);
+
+  useLayoutEffect(() => {
+    if (hoveredNode) {
+      positionHoverCard(hoverPosRef.current.x, hoverPosRef.current.y);
+    }
+  }, [hoveredNode, positionHoverCard]);
 
   // Close quick search popover on outside click / Escape
   useEffect(() => {
@@ -119,7 +324,7 @@ export function LeanConstellation3D({
   useEffect(() => {
     setQuickQuery("");
     setSearchOpen(false);
-    setHover(null);
+    setHoveredNode(null);
   }, [projectId]);
 
   // Mount Three.js scene controller once
@@ -132,13 +337,22 @@ export function LeanConstellation3D({
           callbacksRef.current.onSelectModId(modId);
           if (modId) ctrl.focusModule(modId, true);
         },
-        onHover: state => setHover(state),
-        onOverlayFrame: frame => setOverlayFrame(frame),
+        onHoverChange: node => setHoveredNode(node),
+        onHoverMove: (x, y) => callbacksRef.current.positionHoverCard(x, y),
+        onOverlayFrame: frame => callbacksRef.current.applyOverlayFrame(frame),
         onWebglError: err => setWebglError(err),
       });
+      const savedPose = projectIdRef.current ? savedLeanViews.get(projectIdRef.current) : undefined;
+      if (savedPose && layoutRef.current.nodes.length > 0) {
+        ctrl.restoreView(savedPose);
+      }
+      if (suspended) ctrl.setSuspended(true);
       controllerRef.current = ctrl;
       setWebglError("");
       return () => {
+        if (projectIdRef.current && layoutRef.current.nodes.length > 0) {
+          setBoundedCache(savedLeanViews, projectIdRef.current, ctrl.exportView(), 4);
+        }
         ctrl.dispose();
         controllerRef.current = null;
       };
@@ -149,6 +363,10 @@ export function LeanConstellation3D({
     // Intentionally initialize WebGL context once; updates flow through imperative setters below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    controllerRef.current?.setSuspended(suspended);
+  }, [suspended]);
 
   useEffect(() => {
     controllerRef.current?.setLayout(layout);
@@ -165,6 +383,10 @@ export function LeanConstellation3D({
   useEffect(() => {
     controllerRef.current?.setSelectedId(selectedModId);
   }, [selectedModId]);
+
+  useLayoutEffect(() => {
+    controllerRef.current?.requestOverlaySync();
+  }, [landmarkNodes, detailedSelected, selectedModId]);
 
   const filteredNodes = useMemo(() => {
     const q = quickQuery.trim().toLowerCase();
@@ -207,80 +429,6 @@ export function LeanConstellation3D({
     [onSelectModId],
   );
 
-  // Position collision-free landmark pills and subtle sector tags
-  useEffect(() => {
-    const { width, height, landmarks, sectors } = overlayFrame;
-    const mobile = width <= 768;
-    const maxPills = mobile ? 3 : 6;
-    const minLeft = mobile ? 10 : 76;
-    const maxRight = detailedSelected && !mobile ? Math.max(220, width - 384) : width - 14;
-    const minTop = 74;
-    const maxBottom = height - (mobile ? 148 : 88);
-
-    const placed: Array<{ l: number; r: number; t: number; b: number }> = [];
-    const visibleIds = new Set<string>();
-
-    for (const item of landmarks) {
-      const el = pinElsRef.current.get(item.node.id);
-      if (!el) continue;
-      const isSel = item.node.id === selectedModId;
-      const w = el.offsetWidth || 96;
-      const h = el.offsetHeight || 22;
-      const x = item.x;
-      const y = item.y - 16;
-      const l = x - w * 0.5;
-      const r = x + w * 0.5;
-      const t = y - h;
-      const b = y;
-
-      const outOfBounds = l < minLeft || r > maxRight || t < minTop || b > maxBottom;
-      const overlaps = !isSel && placed.some(p => l < p.r + 14 && r + 14 > p.l && t < p.b + 10 && b + 10 > p.t);
-      if ((!isSel && placed.length >= maxPills) || (!isSel && outOfBounds) || overlaps) {
-        el.style.visibility = "hidden";
-      } else {
-        placed.push({ l, r, t, b });
-        visibleIds.add(item.node.id);
-        el.style.visibility = "visible";
-        el.style.transform = `translate3d(${Math.round(Math.max(minLeft, Math.min(maxRight - w, l)))}px, ${Math.round(Math.max(minTop, Math.min(maxBottom - h, t)))}px, 0)`;
-      }
-    }
-
-    for (const [id, el] of pinElsRef.current.entries()) {
-      if (!visibleIds.has(id)) el.style.visibility = "hidden";
-    }
-
-    const visibleSectors = new Set<string>();
-    for (const s of sectors) {
-      const el = sectorElsRef.current.get(s.key);
-      if (!el) continue;
-      const w = el.offsetWidth || 64;
-      const h = el.offsetHeight || 14;
-      const l = s.x - w * 0.5;
-      const t = s.y - h * 0.5;
-      const r = l + w;
-      const b = t + h;
-      const blocked =
-        mobile ||
-        Boolean(selectedModId) ||
-        l < minLeft ||
-        r > maxRight ||
-        t < minTop + 34 ||
-        b > maxBottom - 16 ||
-        s.y < height * 0.34 ||
-        placed.some(p => l < p.r + 22 && r + 22 > p.l && t < p.b + 18 && b + 18 > p.t);
-      if (blocked) {
-        el.style.opacity = "0";
-      } else {
-        visibleSectors.add(s.key);
-        el.style.opacity = "0.68";
-        el.style.transform = `translate3d(${Math.round(l)}px, ${Math.round(t)}px, 0)`;
-      }
-    }
-    for (const [key, el] of sectorElsRef.current.entries()) {
-      if (!visibleSectors.has(key)) el.style.opacity = "0";
-    }
-  }, [overlayFrame, detailedSelected, selectedModId]);
-
   const legendItems = useMemo(() => {
     if (colorMode === "hub") {
       return [
@@ -303,14 +451,7 @@ export function LeanConstellation3D({
     ];
   }, [colorMode, theme, layout.maxDepth]);
 
-  const hoverPos = useMemo(() => {
-    if (!hover || detailedSelected?.id === hover.node.id) return null;
-    const vw = overlayFrame.width || 1200;
-    const vh = overlayFrame.height || 700;
-    const tx = Math.max(14, Math.min(vw - 260, hover.x + 14));
-    const ty = Math.max(76, Math.min(vh - 140, hover.y - 48));
-    return { x: tx, y: ty };
-  }, [hover, overlayFrame.width, overlayFrame.height, detailedSelected?.id]);
+  const showHoverCard = Boolean(hoveredNode && detailedSelected?.id !== hoveredNode.id);
 
   return (
     <div className="lean-bloom-stage" aria-label="Lean 3D 依赖拓扑图">
@@ -352,23 +493,23 @@ export function LeanConstellation3D({
 
       {/* Collision-free hub landmark pills */}
       <div className="lean-pin-layer">
-        {overlayFrame.landmarks.map(item => {
-          const isSel = item.node.id === selectedModId;
-          const dotCol = rgbCss(resolveLeanNodeRgb(item.node, colorMode, theme));
+        {landmarkNodes.map(nd => {
+          const isSel = nd.id === selectedModId;
+          const dotCol = rgbCss(resolveLeanNodeRgb(nd, colorMode, theme));
           return (
             <button
-              key={item.node.id}
+              key={nd.id}
               type="button"
               ref={el => {
-                if (el) pinElsRef.current.set(item.node.id, el);
-                else pinElsRef.current.delete(item.node.id);
+                if (el) pinElsRef.current.set(nd.id, el);
+                else pinElsRef.current.delete(nd.id);
               }}
               className={`lean-pin-pill mono${isSel ? " is-selected" : ""}`}
-              onClick={() => handlePickNode(item.node.id)}
-              title={`${item.node.id} · D${item.node.topoDepth} · ${item.node.mod.declarationCount} 声明`}
+              onClick={() => handlePickNode(nd.id)}
+              title={`${nd.id} · D${nd.topoDepth} · ${nd.mod.declarationCount} 声明`}
             >
               <span className="lean-pin-dot" style={{ background: dotCol }} />
-              <span>{item.node.shortName}</span>
+              <span>{nd.shortName}</span>
             </button>
           );
         })}
@@ -387,26 +528,26 @@ export function LeanConstellation3D({
       )}
 
       {/* Lightweight hover micro-card */}
-      {hover && hoverPos && (
+      {showHoverCard && hoveredNode && (
         <div
+          ref={hoverCardRef}
           className="lean-hover-card"
-          style={{ transform: `translate3d(${Math.round(hoverPos.x)}px, ${Math.round(hoverPos.y)}px, 0)` }}
           aria-hidden="true"
         >
           <div className="lean-hover-title mono">
             <span
               className="lean-pin-dot"
-              style={{ background: rgbCss(resolveLeanNodeRgb(hover.node, colorMode, theme)) }}
+              style={{ background: rgbCss(resolveLeanNodeRgb(hoveredNode, colorMode, theme)) }}
             />
-            <span>{hover.node.id.replace(/^src\./, "")}</span>
+            <span>{hoveredNode.id.replace(/^src\./, "")}</span>
           </div>
           <div className="lean-hover-meta mono">
-            <span>D{hover.node.topoDepth}</span>
-            <span>{hover.node.mod.declarationCount} 声明</span>
-            <span className="is-up">↑{hover.node.upstreamCount}</span>
-            <span className="is-down">↓{hover.node.downstreamCount}</span>
-            {hover.node.externalImportCount > 0 && <span>外依 {hover.node.externalImportCount}</span>}
-            {hover.node.isolated && <span>孤立模块</span>}
+            <span>D{hoveredNode.topoDepth}</span>
+            <span>{hoveredNode.mod.declarationCount} 声明</span>
+            <span className="is-up">↑{hoveredNode.upstreamCount}</span>
+            <span className="is-down">↓{hoveredNode.downstreamCount}</span>
+            {hoveredNode.externalImportCount > 0 && <span>外依 {hoveredNode.externalImportCount}</span>}
+            {hoveredNode.isolated && <span>孤立模块</span>}
           </div>
         </div>
       )}
