@@ -82,55 +82,57 @@
 .grid-lane-spec { font-size: 11px; color: var(--vl-m-muted); white-space: nowrap; }
 .grid-env-ctrl { position: relative; display: inline-flex; }
 .grid-env-trigger {
-  gap: 5px; height: 22px; padding: 0 7px 0 6px;
-  border-radius: var(--vl-radius-chip);
-  border: 1px solid var(--vl-m-line);
-  background: var(--vl-m-wash);
-  color: var(--vl-m-ink-2);
-  font-size: 11px; font-weight: 500; white-space: nowrap;
+  gap: 4px; height: 20px; padding: 0 5px; margin-left: -2px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--vl-m-muted);
+  font-size: 11px; font-weight: 400; white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 .grid-env-trigger:hover,
 .grid-env-trigger.is-open {
-  background: var(--vl-m-wash-2);
-  border-color: var(--vl-m-line-strong);
+  background: var(--vl-m-wash);
   color: var(--vl-m-ink);
 }
 .grid-env-trigger:focus-visible { outline: 1.5px solid var(--vl-m-celadon); outline-offset: 1px; }
-.grid-env-dot { width: 5.5px; height: 5.5px; }
+.grid-env-dot { width: 5px; height: 5px; opacity: 0.9; }
 .grid-env-dot.is-jade { background: var(--vl-m-jade); }
 .grid-env-dot.is-ochre { background: var(--vl-m-ochre); }
 .grid-env-dot.is-cinnabar { background: var(--vl-m-cinnabar); }
-.grid-env-chev { color: var(--vl-m-muted); transition: transform 140ms ease; }
-.grid-env-trigger.is-open .grid-env-chev { transform: rotate(180deg); color: var(--vl-m-ink); }
+.grid-env-chev { opacity: 0.65; transition: transform 140ms ease, opacity 140ms ease; }
+.grid-env-trigger:hover .grid-env-chev,
+.grid-env-trigger.is-open .grid-env-chev { opacity: 1; }
+.grid-env-trigger.is-open .grid-env-chev { transform: rotate(180deg); }
 
 .grid-env-popover {
-  width: 280px; max-width: calc(100vw - 48px);
-  padding: 0; overflow: hidden;
+  width: 248px; max-width: calc(100vw - 48px);
+  padding: 4px 0; overflow: hidden;
+  border-color: var(--vl-m-line);
 }
 .grid-env-pop-head {
-  padding: 8px 12px;
+  padding: 5px 11px 6px;
   border-bottom: 1px solid var(--vl-m-line);
-  font-size: 11.5px; font-weight: 600; color: var(--vl-m-ink-2);
+  font-size: 10.5px; font-weight: 500; color: var(--vl-m-muted);
 }
-.grid-env-pop-head .vlm-num { color: var(--vl-m-muted); font-weight: 500; }
-.grid-env-pop-list { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow-y: auto; }
-.grid-env-pop-item { display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; }
-.grid-env-pop-item + .grid-env-pop-item { border-top: 1px solid var(--vl-m-line); }
+.grid-env-pop-head .vlm-num { opacity: 0.8; }
+.grid-env-pop-list { list-style: none; margin: 0; padding: 2px 0; max-height: 220px; overflow-y: auto; }
+.grid-env-pop-item { display: flex; flex-direction: column; gap: 1px; padding: 6px 11px; }
+.grid-env-pop-item + .grid-env-pop-item { border-top: 1px solid color-mix(in srgb, var(--vl-m-line) 65%, transparent); }
 .grid-env-pop-row { gap: 8px; }
-.grid-env-pop-ver { gap: 6px; font-size: 12px; min-width: 0; }
-.grid-env-pop-ver > .vlm-dot { width: 5.5px; height: 5.5px; }
-.grid-env-pop-ver strong { font-weight: 600; color: var(--vl-m-ink); }
-.grid-env-pop-state { font-size: 11px; font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.grid-env-pop-ver { gap: 6px; font-size: 11.5px; min-width: 0; }
+.grid-env-pop-ver > .vlm-dot { width: 5px; height: 5px; }
+.grid-env-pop-ver strong { font-weight: 500; color: var(--vl-m-ink); }
+.grid-env-pop-state { font-size: 10.5px; font-weight: 400; white-space: nowrap; flex-shrink: 0; }
 .grid-env-pop-full {
-  padding-left: 11.5px;
-  font-size: 10.5px; color: var(--vl-m-muted);
+  padding-left: 11px;
+  font-size: 10px; color: var(--vl-m-muted); opacity: 0.82;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .grid-env-pop-reason {
-  padding-left: 11.5px; margin-top: 2px;
-  font-size: 11px; line-height: 1.4; color: var(--vl-m-cinnabar);
+  padding-left: 11px; margin-top: 2px;
+  font-size: 10.5px; line-height: 1.4; color: var(--vl-m-cinnabar);
   overflow-wrap: anywhere;
 }
 .grid-lane-stat { display: inline-flex; font-size: 11.5px; color: var(--vl-m-muted); white-space: nowrap; }
