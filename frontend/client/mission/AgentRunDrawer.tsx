@@ -140,6 +140,14 @@ const readLaunchPrefs = (): LaunchPrefMap => { try { return JSON.parse(readStora
 const levelsFor = (cat: CatalogProviderView | null | undefined, modelId: string) =>
   cat?.models.find(m => m.id === modelId.trim())?.thinkingLevels ?? FALLBACK_THINKING_LEVELS;
 
+export function formatModelOptionLabel(id: string, name?: string | null): string {
+  const trimmed = (name || "").trim();
+  if (!trimmed) return id;
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const tail = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
+  return norm(trimmed) !== norm(id) && norm(trimmed) !== norm(tail) ? `${id} · ${trimmed}` : id;
+}
+
 function AgentMarkdownBody({ text }: { text: string }) {
   const html = useMemo(() => sanitizeReadingHtml(renderMarkdownMath(text).html, DOMPurify), [text]);
   return <div className="agent-msg-assistant-body" dangerouslySetInnerHTML={{ __html: html }} />;
@@ -287,7 +295,7 @@ export function StartAgentModal({
   const selectedProvider = useMemo(() => providers.find(c => c.id === profiles.find(p => p.id === form.profileId)?.provider) || null, [providers, profiles, form.profileId]);
   const modelOptions = useMemo(() => selectedProvider?.models.map(m => ({
     value: m.id,
-    label: m.id,
+    label: formatModelOptionLabel(m.id, m.name),
     meta: (m.reasoning || m.vision) ? (
       <>
         {m.reasoning && <span title="支持推理"><Brain size={13} aria-label="推理" /></span>}

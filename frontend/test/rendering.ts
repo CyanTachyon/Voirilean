@@ -35,7 +35,7 @@ import {
   SYNTHETIC_TERMINAL_ID,
 } from "../client/cosmos/cosmosLayout";
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
-import { agentRunElapsedSec, durationInputToMinutes, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
+import { agentRunElapsedSec, durationInputToMinutes, formatModelOptionLabel, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
 import type { AgentRunEventDto, ProgressNode, ProjectSummary } from "../client/schema";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -1287,7 +1287,10 @@ assert(
     durationInputToMinutes("1.5", "h").minutes === 90 &&
     durationInputToMinutes("0.5", "d").minutes === 720 &&
     durationInputToMinutes("1", "d").minutes === 1440 &&
-    durationInputToMinutes("", "h").minutes === null,
+    durationInputToMinutes("", "h").minutes === null &&
+    formatModelOptionLabel("hy4-flash", "Hy4.1 flash") === "hy4-flash · Hy4.1 flash" &&
+    formatModelOptionLabel("glm-5.4", "GLM-5.4") === "glm-5.4" &&
+    formatModelOptionLabel("anthropic/claude-opus-5.6", "Claude Opus 5.6") === "anthropic/claude-opus-5.6",
   "AgentRunDrawer must preserve monotonic seq ordering, mount-race guards, explicit FAILED/INTERRUPTED mapping, same-run /resume, and cumulative elapsedMs timer",
 );
 
