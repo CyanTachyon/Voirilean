@@ -250,7 +250,7 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
           </label>
           {profileSt.error && <p className="vl-error" role="alert">{profileSt.error}</p>}
           <div className="vl-form-actions">
-            <button type="submit" className="vl-btn primary" disabled={profileSt.busy || displayName.trim() === user.displayName}>
+            <button type="submit" className="vlm-btn vlm-btn-cta" disabled={profileSt.busy || displayName.trim() === user.displayName}>
               {profileSt.busy ? "保存中…" : "保存资料"}
             </button>
           </div>
@@ -260,7 +260,7 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
       <div className="vlm-stack vlm-gap-lg sa-section">
         <div className="vlm-row-wrap vlm-row-between sa-section-head">
           <h3><Mail size={15} /> 绑定邮箱</h3>
-          <button type="button" className="vl-btn sm" onClick={() => { setEmailOpen(v => !v); emailSt.clear(); }}>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => { setEmailOpen(v => !v); emailSt.clear(); }}>
             {emailOpen ? "收起" : "换绑邮箱"}
           </button>
         </div>
@@ -270,7 +270,7 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
             <strong className="mono">{showEmail ? user.email : maskEmail(user.email)}</strong>
             <button
               type="button"
-              className="vl-btn ghost sm"
+              className="vlm-btn vlm-btn-ghost vlm-btn-sm"
               style={{ height: 24, minHeight: 24, padding: "0 7px", fontSize: 11.5 }}
               onClick={() => setShowEmail(v => !v)}
             >
@@ -296,7 +296,7 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
             />
             {emailSt.error && <p className="vl-error" role="alert">{emailSt.error}</p>}
             <div className="vl-form-actions">
-              <button type="submit" className="vl-btn primary" disabled={emailSt.busy}>{emailSt.busy ? "提交中…" : "确认换绑"}</button>
+              <button type="submit" className="vlm-btn vlm-btn-cta" disabled={emailSt.busy}>{emailSt.busy ? "提交中…" : "确认换绑"}</button>
             </div>
           </form>
         )}
@@ -325,7 +325,7 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
           <div className="vl-form-actions">
             <button
               type="submit"
-              className="vl-btn primary"
+              className="vlm-btn vlm-btn-cta"
               disabled={pwdSt.busy || !pwdForm.oldPassword || pwdForm.newPassword.length < 6 || !pwdForm.confirmPassword}
             >
               {pwdSt.busy ? "更新中…" : "更新密码"}
@@ -410,7 +410,7 @@ export function AccountView({
               <h2 style={{ margin: 0 }}>请先登录账号</h2>
               <p className="sa-section-desc">登录后可管理接入配置、大模型凭证与账号安全。</p>
               <div style={{ display: "flex", justifyContent: "center" }}>
-                <button type="button" className="vl-btn primary" onClick={onRequestLogin}>
+                <button type="button" className="vlm-btn vlm-btn-cta" onClick={onRequestLogin}>
                   <LogIn size={14} /> 登录 / 注册
                 </button>
               </div>
@@ -544,7 +544,7 @@ export function AccountView({
           <div className="vl-panel-actions" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <button
               type="button"
-              className="vl-btn sm"
+              className="vlm-btn vlm-btn-sm"
               title="返回上一页"
               onClick={() => (window.history.length > 1 ? window.history.back() : onNavigateDomain?.("cosmos"))}
             >
@@ -610,12 +610,12 @@ export function AccountView({
                       <code className="vlm-mono sa-uuid-code">{showWorkUuid ? user.workUuid : maskedWorkUuid}</code>
                     </div>
                     <div className="vlm-row-wrap vlm-gap-sm vlm-shrink-0">
-                      <button type="button" className="vl-btn sm" onClick={() => setShowWorkUuid(v => !v)}>
+                      <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setShowWorkUuid(v => !v)}>
                         {showWorkUuid ? <EyeOff size={13} /> : <Eye size={13} />} {showWorkUuid ? "隐藏" : "显示"}
                       </button>
-                      <CopyButton text={user.workUuid} className="vl-btn sm" iconSize={13} onError={msg => setErrorFor("uuid", msg)} />
+                      <CopyButton text={user.workUuid} className="vlm-btn vlm-btn-sm" iconSize={13} onError={msg => setErrorFor("uuid", msg)} />
                       <span className="vl-topbar-sep" aria-hidden="true" />
-                      <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
+                      <button type="button" className="vlm-btn is-danger vlm-btn-sm" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
                         <RefreshCw size={13} /> 重置
                       </button>
                     </div>
@@ -639,7 +639,7 @@ export function AccountView({
                       )}
                       {sectionError?.section === "workspace" && <p className="vl-error" role="alert">{sectionError.message}</p>}
                       <div className="vl-form-actions vlm-row-wrap sa-actions-row">
-                        <button type="button" className="vl-btn primary" disabled={busy} onClick={() => void downloadWorkspace()}>
+                        <button type="button" className="vlm-btn vlm-btn-cta" disabled={busy} onClick={() => void downloadWorkspace()}>
                           <Download size={14} />{" "}
                           {busy && downloadState?.kind === "workspace" && !downloadState.done
                             ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "打包下载中…")
@@ -665,12 +665,12 @@ export function AccountView({
                                   : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••`}
                               </code>
                               <div className="vlm-row-wrap vlm-gap-sm vlm-shrink-0">
-                                <button type="button" className="vl-btn sm" onClick={() => setShowSecretUrl(v => !v)}>
+                                <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setShowSecretUrl(v => !v)}>
                                   {showSecretUrl ? <EyeOff size={13} /> : <Eye size={13} />} {showSecretUrl ? "隐藏" : "显示"}
                                 </button>
-                                <CopyButton text={user.mcp.secretUrl} className="vl-btn sm" iconSize={13} onError={msg => setErrorFor("mcp", msg)} />
+                                <CopyButton text={user.mcp.secretUrl} className="vlm-btn vlm-btn-sm" iconSize={13} onError={msg => setErrorFor("mcp", msg)} />
                                 <span className="vl-topbar-sep" aria-hidden="true" />
-                                <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetMcpToken()} title="重置 MCP 私密链接密钥">
+                                <button type="button" className="vlm-btn is-danger vlm-btn-sm" disabled={busy} onClick={() => void resetMcpToken()} title="重置 MCP 私密链接密钥">
                                   <RefreshCw size={13} /> 重置密钥
                                 </button>
                               </div>
@@ -682,7 +682,7 @@ export function AccountView({
                             <div className="vlm-row-wrap vlm-row-between">
                               <code className="vlm-mono vlm-flex-1 sa-uuid-code">{user.mcp.mcpUrl}</code>
                               <div className="vlm-row-wrap vlm-gap-sm vlm-shrink-0">
-                                <CopyButton text={user.mcp.mcpUrl} label="复制地址" className="vl-btn sm" iconSize={13} onError={msg => setErrorFor("mcp", msg)} />
+                                <CopyButton text={user.mcp.mcpUrl} label="复制地址" className="vlm-btn vlm-btn-sm" iconSize={13} onError={msg => setErrorFor("mcp", msg)} />
                                 <CopyButton
                                   text={JSON.stringify({
                                     mcpServers: {
@@ -694,7 +694,7 @@ export function AccountView({
                                     },
                                   }, null, 2)}
                                   label="复制 JSON"
-                                  className="vl-btn sm"
+                                  className="vlm-btn vlm-btn-sm"
                                   iconSize={13}
                                   onError={msg => setErrorFor("mcp", msg)}
                                 />
@@ -761,7 +761,7 @@ export function AccountView({
                                   {(p.status === "FAILED" || p.status === "PENDING") && p.includesJre && (
                                     <button
                                       type="button"
-                                      className="vl-btn sm"
+                                      className="vlm-btn vlm-btn-sm"
                                       disabled={busy}
                                       onClick={() => void triggerPrepare(p.id)}
                                     >
@@ -825,10 +825,10 @@ export function AccountView({
                       )}
                       {sectionError?.section === "worker" && <p className="vl-error" role="alert">{sectionError.message}</p>}
                       <div className="vl-form-actions vlm-row-wrap sa-actions-row">
-                        <button type="button" className="vl-btn" disabled={busy || bundleLoading} onClick={() => void refreshBundleStatus(true)}>
+                        <button type="button" className="vlm-btn" disabled={busy || bundleLoading} onClick={() => void refreshBundleStatus(true)}>
                           <RefreshCw size={14} /> 刷新状态
                         </button>
-                        <button type="button" className="vl-btn primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()}>
+                        <button type="button" className="vlm-btn vlm-btn-cta" disabled={!canDownloadWorker} onClick={() => void downloadWorker()}>
                           <Download size={14} />{" "}
                           {busy && downloadState?.kind === "worker" && !downloadState.done
                             ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "打包下载中…")
@@ -862,7 +862,7 @@ export function AccountView({
             </span>
             <button
               type="button"
-              className="vl-btn sm vl-btn-danger-subtle"
+              className="vlm-btn is-danger vlm-btn-sm"
               onClick={onLogout}
             >
               <LogOut size={13} /> 退出登录

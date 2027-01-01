@@ -868,7 +868,7 @@ export function ComputeGridView({
       {monitorError && (
         <div className="vl-error" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <span>{monitorError}</span>
-          <button type="button" className="vl-btn sm" onClick={() => void refreshGrid(true)}>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void refreshGrid(true)}>
             <RefreshCw size={12} /> 重试
           </button>
         </div>
@@ -1274,8 +1274,8 @@ export function ComputeGridView({
         onClose={closeConfigModal}
         footer={managingNode && draft ? (
           <>
-            <button type="button" className="vl-btn" onClick={closeConfigModal} disabled={busyId === managingNode.id}>取消</button>
-            <button type="submit" form="node-config-form" className="vl-btn primary" disabled={busyId === managingNode.id || !isDraftDirty}>
+            <button type="button" className="vlm-btn" onClick={closeConfigModal} disabled={busyId === managingNode.id}>取消</button>
+            <button type="submit" form="node-config-form" className="vlm-btn vlm-btn-cta" disabled={busyId === managingNode.id || !isDraftDirty}>
               {busyId === managingNode.id ? "保存中…" : "保存配置"}
             </button>
           </>

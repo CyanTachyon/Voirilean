@@ -231,15 +231,21 @@ html:has(.vl-shell.is-spatial) {
   margin-top: 2px;
 }
 .vl-landing-cta {
-  height: 40px;
-  padding: 0 20px;
-  font-size: 13.5px;
+  height: 38px;
+  padding: 0 18px;
+  font-size: 13px;
+  background: linear-gradient(var(--vl-m-cta-bg), var(--vl-m-cta-bg)), var(--glass);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   box-shadow: var(--shadow-glass);
 }
+.vl-landing-cta:hover:not(:disabled) {
+  background: linear-gradient(var(--vl-m-cta-hover), var(--vl-m-cta-hover)), var(--glass-strong);
+}
 .vl-landing-secondary {
-  height: 40px;
+  height: 38px;
   padding: 0 18px;
-  font-size: 13.5px;
+  font-size: 13px;
   background: var(--glass);
   backdrop-filter: blur(18px) saturate(135%);
   -webkit-backdrop-filter: blur(18px) saturate(135%);

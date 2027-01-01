@@ -127,7 +127,7 @@ export function ProjectAdminsTab({
             </div>
             <button
               type="submit"
-              className="vl-btn primary"
+              className="vlm-btn vlm-btn-cta"
               disabled={!query.trim() || busyKey !== null}
             >
               <UserPlus size={14} /> 按用户名添加
@@ -144,7 +144,7 @@ export function ProjectAdminsTab({
                   <button
                     key={c.userId}
                     type="button"
-                    className="vl-btn sm"
+                    className="vlm-btn vlm-btn-sm"
                     disabled={busyKey !== null}
                     title={`将 ${c.username} 设为本项目管理员`}
                     onClick={() => void handleGrant({ userId: c.userId }, c.username)}
@@ -190,7 +190,7 @@ export function ProjectAdminsTab({
                   <td className="vl-resp-actions" data-label="">
                     <button
                       type="button"
-                      className="vl-btn danger-inline"
+                      className="vlm-btn is-danger"
                       disabled={busyKey !== null}
                       onClick={() => void handleRevoke(a.userId, a.username)}
                     >

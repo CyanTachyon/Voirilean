@@ -591,15 +591,15 @@ export function ProjectDocsDrive({
             </span>
           ) : canEditDocs ? (
             <>
-              <button type="button" className="vl-btn primary" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+              <button type="button" className="vlm-btn vlm-btn-cta" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
                 <UploadCloud size={14} />
                 <span>{uploading ? "上传中…" : "上传文件"}</span>
               </button>
-              <button type="button" className="vl-btn" onClick={() => void createEmptyFile()}>
+              <button type="button" className="vlm-btn" onClick={() => void createEmptyFile()}>
                 <FilePlus size={14} />
                 <span>新建文档</span>
               </button>
-              <button type="button" className="vl-btn" onClick={() => void createFolder()}>
+              <button type="button" className="vlm-btn" onClick={() => void createFolder()}>
                 <FolderPlus size={14} />
                 <span>新建文件夹</span>
               </button>
@@ -609,14 +609,14 @@ export function ProjectDocsDrive({
               <span className="vl-readonly-badge">
                 <Lock size={12} /> 只读目录（仅 docs/ 可编辑）
               </span>
-              <button type="button" className="vl-btn" onClick={() => changeDir("docs")}>
+              <button type="button" className="vlm-btn" onClick={() => changeDir("docs")}>
                 前往 docs/ 上传
               </button>
             </>
           )}
           <button
             type="button"
-            className="vl-btn"
+            className="vlm-btn"
             disabled={loading}
             aria-label="刷新文件列表"
             title="刷新文件列表"
@@ -763,7 +763,7 @@ export function ProjectDocsDrive({
               <div style={{ padding: "8px 6px 4px", display: "flex", justifyContent: "center" }}>
                 <button
                   type="button"
-                  className="vl-btn sm"
+                  className="vlm-btn vlm-btn-sm"
                   onClick={() => setListLimit(n => n + 120)}
                 >
                   显示更多（已展示 {listLimit.toLocaleString()} / {filteredFiles.length.toLocaleString()} 个文件）
@@ -833,13 +833,13 @@ export function ProjectDocsDrive({
                   {isSelectedText && (
                     <CopyButton text={textContent} onError={setError} />
                   )}
-                  <button type="button" className="vl-btn" onClick={() => void downloadFile(selectedPath)}>
+                  <button type="button" className="vlm-btn" onClick={() => void downloadFile(selectedPath)}>
                     <Download size={13} /> 下载
                   </button>
                   {isSelectedText && isSelectedEditable && (effectiveViewMode === "edit" || isDirty) && (
                     <button
                       type="button"
-                      className="vl-btn primary"
+                      className="vlm-btn vlm-btn-cta"
                       disabled={savingFile || !isDirty}
                       onClick={() => void saveTextFile()}
                     >
@@ -857,7 +857,7 @@ export function ProjectDocsDrive({
                     <div className="vl-drive-pdf-wrap">
                       <div className="vl-drive-pdf-bar">
                         <span className="muted" style={{ fontSize: 12 }}>PDF 预览（若内置预览为空白，可点击右侧在新标签页打开或下载）</span>
-                        <a className="vl-btn sm" href={previewBlobUrl} target="_blank" rel="noopener noreferrer">
+                        <a className="vlm-btn vlm-btn-sm" href={previewBlobUrl} target="_blank" rel="noopener noreferrer">
                           新标签页打开 ↗
                         </a>
                       </div>
@@ -901,7 +901,7 @@ export function ProjectDocsDrive({
                   <div className="vl-drive-empty">
                     <FileIcon size={24} />
                     <p>该文件为二进制格式，暂不支持网页内联预览。</p>
-                    <button type="button" className="vl-btn primary" onClick={() => void downloadFile(selectedPath)}>
+                    <button type="button" className="vlm-btn vlm-btn-cta" onClick={() => void downloadFile(selectedPath)}>
                       <Download size={14} /> 下载文件到本地
                     </button>
                   </div>

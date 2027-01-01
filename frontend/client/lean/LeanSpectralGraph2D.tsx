@@ -1495,7 +1495,7 @@ export function LeanSpectralGraph2D({
                   <div style={{ fontWeight: 500, marginBottom: 4 }}>未找到匹配「{searchQuery.trim()}」的 Lean 模块</div>
                   <div className="muted" style={{ fontSize: 12.5, marginBottom: 12 }}>可以更换关键词或清空检索恢复全部模块图谱。</div>
                   {onClearSearch && (
-                    <button type="button" className="vl-btn sm primary" onClick={onClearSearch}>清空检索</button>
+                    <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" onClick={onClearSearch}>清空检索</button>
                   )}
                 </div>
               </div>

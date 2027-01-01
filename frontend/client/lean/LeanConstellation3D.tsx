@@ -325,7 +325,7 @@ export function LeanConstellation3D({
             {webglError}。您可以切换至 2D 模块依赖图谱继续浏览。
           </span>
           {onSwitchTo2D && (
-            <button type="button" className="vl-btn primary sm" onClick={onSwitchTo2D}>
+            <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" onClick={onSwitchTo2D}>
               <Network size={13} /> 切换 2D 模块图谱
             </button>
           )}

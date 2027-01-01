@@ -724,7 +724,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
           valueFormat: (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v))),
         };
     return (
-      <div className="st-chart-pair">
+      <div className="vlm-stack vlm-gap-md st-chart-pair">
         <div className="vlm-row-wrap vlm-row-between st-chart-head">
           <div className="vlm-row st-chart-head-left">
             {showSwitcher ? (

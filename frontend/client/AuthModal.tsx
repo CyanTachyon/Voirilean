@@ -169,10 +169,10 @@ export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose
         {status.error && <p className="vl-error" role="alert">{status.error}</p>}
 
         <div className="vl-form-actions">
-          <button type="button" className="vl-btn" onClick={tab === "forgot" ? () => switchTab("login") : onClose}>
+          <button type="button" className="vlm-btn" onClick={tab === "forgot" ? () => switchTab("login") : onClose}>
             {tab === "forgot" ? "返回登录" : "取消"}
           </button>
-          <button type="submit" className="vl-btn primary" disabled={status.busy}>
+          <button type="submit" className="vlm-btn vlm-btn-cta" disabled={status.busy}>
             {status.busy ? "提交中…" : tab === "login" ? "登录" : tab === "register" ? "注册" : "重置密码"}
           </button>
         </div>

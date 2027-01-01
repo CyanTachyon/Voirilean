@@ -159,7 +159,7 @@ export function ProjectOverviewEditor({
           <FileImportButton accept=".md,.markdown,.txt" label="导入本地 .md" onText={text => { setContent(text); setMode("edit"); }} />
           <button
             type="button"
-            className="vl-btn sm"
+            className="vlm-btn vlm-btn-sm"
             disabled={saving}
             onClick={() => {
               if (isDirty) setContent(saved);
@@ -170,7 +170,7 @@ export function ProjectOverviewEditor({
           </button>
           <button
             type="button"
-            className="vl-btn primary"
+            className="vlm-btn vlm-btn-cta"
             disabled={saving || !isDirty}
             onClick={() => void handleSave()}
           >
@@ -180,7 +180,7 @@ export function ProjectOverviewEditor({
       ) : (
         <button
           type="button"
-          className="vl-btn sm"
+          className="vlm-btn vlm-btn-sm"
           onClick={() => setMode("edit")}
         >
           <Pencil size={13} /> 编辑总纲

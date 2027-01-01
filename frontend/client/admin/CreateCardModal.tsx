@@ -129,8 +129,8 @@ export function CreateCardModal({
       onClose={onClose}
       footer={(
         <>
-          <button type="button" className="vl-btn" onClick={onClose} disabled={creating}>取消</button>
-          <button type="submit" form="vl-create-card-form" className="vl-btn primary" disabled={creating}>
+          <button type="button" className="vlm-btn" onClick={onClose} disabled={creating}>取消</button>
+          <button type="submit" form="vl-create-card-form" className="vlm-btn vlm-btn-cta" disabled={creating}>
             {creating ? "创建中…" : "创建任务卡"}
           </button>
         </>

@@ -304,13 +304,13 @@ export function CardPracticalViews({
         <div className="vlm-row-between ca-mobile-bar">
           <button
             type="button"
-            className={`vl-btn sm${mobileFilterOpen || filterActive ? " primary" : ""}`}
+            className={`vlm-btn${mobileFilterOpen || filterActive ? " is-active" : ""}`}
             onClick={() => setMobileFilterOpen(v => !v)}
           >
             <SlidersHorizontal size={13} /> {mobileFilterOpen ? "收起筛选" : "筛选与检索"}
             {filterActive && !mobileFilterOpen && <span className="mono">({matchedNodes.length})</span>}
           </button>
-          <button type="button" className="vl-btn sm" onClick={() => canvasRef.current?.fitToAll(true, false)}>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => canvasRef.current?.fitToAll(true, false)}>
             全景适应
           </button>
         </div>
@@ -359,7 +359,7 @@ export function CardPracticalViews({
                   {sortKey !== "default" && (
                     <button
                       type="button"
-                      className="vl-btn sm"
+                      className="vlm-btn vlm-btn-sm"
                       aria-label="切换升降序"
                       onClick={() => setSortDir(d => (d === "asc" ? "desc" : "asc"))}
                     >
@@ -520,7 +520,7 @@ export function CardPracticalViews({
                 <div className="vl-dag-empty-card vl-glass">
                   <div style={{ fontWeight: 500, marginBottom: 4 }}>没有匹配当前筛选条件的卡片</div>
                   <div className="muted" style={{ fontSize: 12.5, marginBottom: 12 }}>可以更换状态标签、清空搜索词，或显示已取消/回滚卡片。</div>
-                  <button type="button" className="vl-btn sm primary" onClick={() => { setQuery(""); setStatusFilter("all"); }}>清除筛选</button>
+                  <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" onClick={() => { setQuery(""); setStatusFilter("all"); }}>清除筛选</button>
                 </div>
               </div>
             )}

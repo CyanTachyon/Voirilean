@@ -739,7 +739,7 @@ export function CardDossierDrawer({
                   {canRepair && onRequestRepairCard && (
                     <button
                       type="button"
-                      className="vl-btn sm"
+                      className="vlm-btn vlm-btn-sm"
                       disabled={actionBusy}
                       onClick={() => onRequestRepairCard(toProjectCardItem(detail))}
                     >
@@ -747,7 +747,7 @@ export function CardDossierDrawer({
                     </button>
                   )}
                   {canReopen && (
-                    <button type="button" className="vl-btn sm" disabled={actionBusy} onClick={() => void handleRollback("reopen")}>
+                    <button type="button" className="vlm-btn vlm-btn-sm" disabled={actionBusy} onClick={() => void handleRollback("reopen")}>
                       <RotateCcw size={12} /> 重开
                     </button>
                   )}
@@ -756,10 +756,10 @@ export function CardDossierDrawer({
                   <div className="vlm-row-wrap vlm-gap-sm cd-admin-danger">
                     {canMarkTerminalState && (
                       <>
-                        <button type="button" className="vl-btn sm vl-btn-danger-subtle" disabled={actionBusy} onClick={() => void handleMarkStatus("ERROR")}>
+                        <button type="button" className="vlm-btn is-danger vlm-btn-sm" disabled={actionBusy} onClick={() => void handleMarkStatus("ERROR")}>
                           标 ERROR
                         </button>
-                        <button type="button" className="vl-btn sm" disabled={actionBusy} onClick={() => void handleMarkStatus("CANCELED")}>
+                        <button type="button" className="vlm-btn vlm-btn-sm" disabled={actionBusy} onClick={() => void handleMarkStatus("CANCELED")}>
                           标 CANCELED
                         </button>
                       </>
@@ -767,7 +767,7 @@ export function CardDossierDrawer({
                     {canRollbackSplit && (
                       <button
                         type="button"
-                        className="vl-btn sm vl-btn-danger-subtle"
+                        className="vlm-btn is-danger vlm-btn-sm"
                         disabled={actionBusy}
                         onClick={() => void handleRollback("rollback_split")}
                         title="整批回滚本次拆卡，取消同次拆出的全部未完成兄弟子卡（保留已完成卡）"
@@ -778,7 +778,7 @@ export function CardDossierDrawer({
                     {canRollbackToGenesis && (
                       <button
                         type="button"
-                        className="vl-btn sm vl-btn-danger-subtle"
+                        className="vlm-btn is-danger vlm-btn-sm"
                         disabled={actionBusy}
                         onClick={() => void handleRollback("rollback_to_genesis")}
                         title="撤销此 TERMINAL 卡、回滚其未完成子拆卡并重新开放 GENESIS"
@@ -908,7 +908,7 @@ export function CardDossierDrawer({
                           {isActive && canManage && (
                             <button
                               type="button"
-                              className="vl-btn sm vl-btn-danger-subtle vlm-shrink-0"
+                              className="vlm-btn is-danger vlm-btn-sm vlm-shrink-0"
                               disabled={actionBusy}
                               onClick={() => void handleForceCloseSession(s.id)}
                             >

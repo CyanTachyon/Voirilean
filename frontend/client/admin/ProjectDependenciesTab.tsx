@@ -153,7 +153,7 @@ export function ProjectDependenciesTab({
               本项目模块根 <code>{project.moduleRoot}</code>，可在 Lean 源码中 <code>import &lt;UpstreamModuleRoot&gt;</code> 并通过 <code>.deps/&lt;slug&gt;/</code> 浏览上游导出源码。
             </p>
           </div>
-          <button type="button" className="vl-btn sm" disabled={loading} onClick={() => void loadDependencies()}>
+          <button type="button" className="vlm-btn vlm-btn-sm" disabled={loading} onClick={() => void loadDependencies()}>
             <RefreshCw size={13} /> 刷新
           </button>
         </div>
@@ -175,7 +175,7 @@ export function ProjectDependenciesTab({
             </div>
             <button
               type="button"
-              className="vl-btn primary"
+              className="vlm-btn vlm-btn-cta"
               disabled={!selectedUpstreamId || busyKey !== null}
               onClick={handleAddDep}
             >
@@ -210,7 +210,7 @@ export function ProjectDependenciesTab({
                     {dep.updateAvailable && (
                       <button
                         type="button"
-                        className="vl-btn sm primary"
+                        className="vlm-btn vlm-btn-cta vlm-btn-sm"
                         disabled={busyKey !== null}
                         onClick={() => void handleUpgradeDep(dep)}
                       >
@@ -220,7 +220,7 @@ export function ProjectDependenciesTab({
                     {forceRemoveId === dep.dependsOnProjectId ? (
                       <button
                         type="button"
-                        className="vl-btn sm danger"
+                        className="vlm-btn is-danger vlm-btn-sm"
                         disabled={busyKey !== null}
                         onClick={() => void handleRemoveDep(dep, true)}
                       >
@@ -229,7 +229,7 @@ export function ProjectDependenciesTab({
                     ) : (
                       <button
                         type="button"
-                        className="vl-btn sm"
+                        className="vlm-btn vlm-btn-sm"
                         disabled={busyKey !== null}
                         onClick={() => void handleRemoveDep(dep, false)}
                       >
@@ -315,7 +315,7 @@ export function ProjectDependenciesTab({
                     />
                     <button
                       type="button"
-                      className="vl-btn sm primary"
+                      className="vlm-btn vlm-btn-cta vlm-btn-sm"
                       disabled={busyKey !== null}
                       onClick={() => void handleReviewRequest(req, true)}
                     >
@@ -323,7 +323,7 @@ export function ProjectDependenciesTab({
                     </button>
                     <button
                       type="button"
-                      className="vl-btn sm danger"
+                      className="vlm-btn is-danger vlm-btn-sm"
                       disabled={busyKey !== null}
                       onClick={() => void handleReviewRequest(req, false)}
                     >

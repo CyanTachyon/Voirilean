@@ -138,7 +138,7 @@ export function ProjectSettingsTab({
             <>
               <button
                 type="button"
-                className="vl-btn primary"
+                className="vlm-btn vlm-btn-cta"
                 disabled={rebuilding || Boolean(activeJobId)}
                 onClick={() => void onRebuild(false)}
               >
@@ -146,7 +146,7 @@ export function ProjectSettingsTab({
               </button>
               <button
                 type="button"
-                className="vl-btn"
+                className="vlm-btn"
                 disabled={rebuilding || Boolean(activeJobId)}
                 title="跳过节点本地热种子与中央缓存，从零执行全量编译校验"
                 onClick={() => void onRebuild(true)}
@@ -158,7 +158,7 @@ export function ProjectSettingsTab({
           {!readOnly && activeJobId && (
             <button
               type="button"
-              className="vl-btn danger"
+              className="vlm-btn is-danger"
               disabled={cancellingRebuild}
               onClick={() => void handleCancelRebuild()}
             >
@@ -168,7 +168,7 @@ export function ProjectSettingsTab({
           {inspectedJobId && onOpenJobLog && (
             <button
               type="button"
-              className="vl-btn"
+              className="vlm-btn"
               onClick={() => onOpenJobLog(inspectedJobId)}
             >
               <Terminal size={13} /> {activeJobId ? "查看实时编译日志 ↗" : "查看最近编译日志 ↗"}
@@ -205,7 +205,7 @@ export function ProjectSettingsTab({
                 <Lock size={12} /> 只读模式（仅全局管理员或本项目管理员可修改配置）
               </span>
             ) : (
-              <button type="submit" className="vl-btn primary" disabled={saving || !isDirty}>{saving ? "保存中…" : "保存配置"}</button>
+              <button type="submit" className="vlm-btn vlm-btn-cta" disabled={saving || !isDirty}>{saving ? "保存中…" : "保存配置"}</button>
             )}
           </div>
         </form>

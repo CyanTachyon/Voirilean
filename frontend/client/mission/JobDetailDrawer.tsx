@@ -73,6 +73,36 @@ interface JobDetailDrawerProps {
 
 const JOB_EVENTS = ["jobs_changed"] as const;
 
+function renderBreakablePath(dir: string) {
+  const parts = dir.split("/");
+  return parts.map((part, i) => (
+    <span key={i}>
+      {part}
+      {i < parts.length - 1 && (
+        <>
+          /<wbr />
+        </>
+      )}
+    </span>
+  ));
+}
+
+function formatTimeRangeCompact(startedAt?: number | null, finishedAt?: number | null, createdAt?: number): string {
+  if (startedAt != null && finishedAt != null) {
+    const startStr = clockTime(startedAt, true);
+    const endStr = clockTime(finishedAt, true);
+    const [sDate] = startStr.split(" ");
+    const [eDate, eTime] = endStr.split(" ");
+    if (sDate && eDate && sDate === eDate && eTime) {
+      return `${startStr} → ${eTime}`;
+    }
+    return `${startStr} → ${endStr}`;
+  }
+  if (startedAt != null) return `${clockTime(startedAt, true)} 起`;
+  if (createdAt && createdAt > 0) return `入队 ${clockTime(createdAt, true)}`;
+  return "—";
+}
+
 function attemptStateLabel(state: string, kind?: string | null): string {
   const s = state.toLowerCase();
   if (s === "requeued") return "已重排";
@@ -542,10 +572,10 @@ export function JobDetailDrawer({
           </div>
 
           <div className="vlm-row-wrap vlm-row-between jd-path-row">
-            <span className="vlm-mono" style={{ minWidth: 0 }}>
+            <span className="vlm-mono" style={{ minWidth: 0 }} title={targetPaths[0] || undefined}>
               {splitPath ? (
                 <>
-                  {splitPath.dir}
+                  {renderBreakablePath(splitPath.dir)}
                   <strong className="jd-path-file">{splitPath.file}</strong>
                   {targetPaths.length > 1 ? ` 等 ${targetPaths.length} 个目标` : ""}
                 </>
@@ -588,31 +618,12 @@ export function JobDetailDrawer({
           {error && <p className="vl-error" style={{ margin: "0 0 14px" }}>{error}</p>}
 
           <div className="vlm-stack vlm-gap-md jd-timing-hero">
-            <div className="vlm-row-wrap vlm-row-between jd-timing-top">
+            <div className="jd-timing-top">
               <div className="jd-duration-main vlm-mono">
                 {jobIsActive
                   ? liveDuration(createdAt > 0 ? Math.max(0, liveNowSec - createdAt) : null)
                   : durationMs(totalElapsedMs)}
                 <small>{jobIsActive ? "已运行" : "总耗时"}</small>
-              </div>
-              <div className="vlm-row-wrap vlm-mono jd-meta-strip">
-                <span>
-                  节点{" "}
-                  <strong title={job?.workerNodeName || undefined}>
-                    {job?.workerNodeName || (jobIsActive ? "排队等待分配" : "—")}
-                  </strong>
-                </span>
-                <span>
-                  发起人{" "}
-                  <strong title={job?.ownerDisplayName || job?.ownerUsername || undefined}>
-                    {job?.ownerDisplayName || job?.ownerUsername || "—"}
-                  </strong>
-                </span>
-                <span>尝试 <strong>第 {job?.attempt ?? 1} 次</strong></span>
-                {createdAt > 0 && <span>入队 <strong>{clockTime(createdAt, true)}</strong></span>}
-                {job?.startedAt != null && <span>开始 <strong>{clockTime(job.startedAt, true)}</strong></span>}
-                {job?.finishedAt != null && <span>结束 <strong>{clockTime(job.finishedAt, true)}</strong></span>}
-                {job?.exitCode != null && <span>Exit <strong>{job.exitCode}</strong></span>}
               </div>
             </div>
 
@@ -626,6 +637,51 @@ export function JobDetailDrawer({
                 hideTotal
               />
             )}
+
+            <div className="jd-meta-grid">
+              <div className="vlm-stack jd-meta-cell">
+                <span className="jd-meta-label">执行节点</span>
+                <span
+                  className="vlm-mono vlm-trunc jd-meta-val"
+                  title={job?.workerNodeName || undefined}
+                >
+                  {job?.workerNodeName || (jobIsActive ? "排队等待分配" : "—")}
+                </span>
+              </div>
+              <div className="vlm-stack jd-meta-cell">
+                <span className="jd-meta-label">发起人</span>
+                <span
+                  className="vlm-trunc jd-meta-val"
+                  title={job?.ownerDisplayName || job?.ownerUsername || undefined}
+                >
+                  {job?.ownerDisplayName || job?.ownerUsername || "—"}
+                </span>
+              </div>
+              <div className="vlm-stack jd-meta-cell">
+                <span className="jd-meta-label">尝试与退出</span>
+                <span className="vlm-row vlm-gap-sm jd-meta-val">
+                  <span className="vlm-mono">第 {job?.attempt ?? 1} 次</span>
+                  {job?.exitCode != null && (
+                    <span className={`vlm-stamp vlm-mono ${job.exitCode === 0 ? "vlm-tone-jade" : "vlm-tone-cinnabar"}`}>
+                      Exit {job.exitCode}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="vlm-stack jd-meta-cell">
+                <span className="jd-meta-label">执行时段</span>
+                <span
+                  className="vlm-mono vlm-trunc jd-meta-val"
+                  title={[
+                    createdAt > 0 ? `入队 ${clockTime(createdAt, true)}` : null,
+                    job?.startedAt != null ? `开始 ${clockTime(job.startedAt, true)}` : null,
+                    job?.finishedAt != null ? `结束 ${clockTime(job.finishedAt, true)}` : null,
+                  ].filter(Boolean).join("\n") || undefined}
+                >
+                  {formatTimeRangeCompact(job?.startedAt, job?.finishedAt, createdAt)}
+                </span>
+              </div>
+            </div>
           </div>
 
           {job?.failureReason && !jobIsActive && (
@@ -656,9 +712,8 @@ export function JobDetailDrawer({
                     })}
                   </div>
                 ) : (
-                  <span className="vlm-eyebrow vlm-mono">
+                  <span className="jd-section-label">
                     执行步骤{activeAttempt ? ` · 第 ${activeAttempt.attempt} 次` : ""}
-                    {activeAttempt?.workerNodeName ? ` · ${activeAttempt.workerNodeName}` : ""}
                   </span>
                 )}
               </div>
@@ -777,10 +832,12 @@ export function JobDetailDrawer({
                   })}
                 </div>
 
-                {activeAttempt.failureReason && (
+                {activeAttempt.failureReason &&
+                  (!job?.failureReason ||
+                    (attempts.length > 1 && activeAttempt.failureReason.trim() !== job.failureReason.trim())) && (
                   <div className="jd-failure-notice">
                     <strong>第 {activeAttempt.attempt} 次尝试失败</strong>
-                    <div className="jd-failure-text mono">{activeAttempt.failureReason}</div>
+                    <div className="jd-failure-text vlm-mono">{activeAttempt.failureReason}</div>
                   </div>
                 )}
               </>

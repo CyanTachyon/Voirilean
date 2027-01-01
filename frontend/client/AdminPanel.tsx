@@ -256,7 +256,7 @@ export function AdminPanel({
             <div className="vl-workspace-ident">
               <button
                 type="button"
-                className="vl-btn"
+                className="vlm-btn"
                 onClick={() => {
                   setEditingProjectId(null);
                   window.scrollTo?.(0, 0);
@@ -280,7 +280,7 @@ export function AdminPanel({
                 <>
                   <button
                     type="button"
-                    className="vl-btn"
+                    className="vlm-btn"
                     disabled={rebuildingProjectId === activeProject.id || Boolean(activeRebuildLabel)}
                     title="触发全量 Lean 编译校验、公理审计并预热中央共享产物缓存"
                     onClick={() => { void handleRebuildProject(activeProject, false); }}
@@ -292,7 +292,7 @@ export function AdminPanel({
                         ? "提交中…"
                         : "重编译预热"}
                   </button>
-                  <button type="button" className="vl-btn primary" onClick={() => openCreateCard(null)}>
+                  <button type="button" className="vlm-btn vlm-btn-cta" onClick={() => openCreateCard(null)}>
                     <Plus size={14} /> 创建任务卡
                   </button>
                 </>

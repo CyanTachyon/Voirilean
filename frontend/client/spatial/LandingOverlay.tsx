@@ -98,7 +98,7 @@ export function LandingOverlay({
         <div className="vl-landing-actions">
           <button
             type="button"
-            className="vl-btn primary vl-landing-cta"
+            className="vlm-btn vlm-btn-cta vl-landing-cta"
             onClick={commit}
             tabIndex={active ? 0 : -1}
           >
@@ -109,7 +109,7 @@ export function LandingOverlay({
           {!authenticated && (
             <button
               type="button"
-              className="vl-btn vl-landing-secondary"
+              className="vlm-btn vl-landing-secondary"
               onClick={onJoinCollaborate}
               tabIndex={active ? 0 : -1}
             >

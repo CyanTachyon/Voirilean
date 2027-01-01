@@ -655,7 +655,7 @@ export function Leaderboard({
   const renderSearchEmpty = (targetLabel: string) => (
     <div className="vlm-empty vl-lb-empty is-compact">
       <p>未找到匹配「{searchQuery}」的{targetLabel}。</p>
-      <button type="button" className="vl-btn sm" onClick={() => setSearchQuery("")}>清空筛选</button>
+      <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setSearchQuery("")}>清空筛选</button>
     </div>
   );
 
@@ -870,7 +870,7 @@ export function Leaderboard({
       {activeError && (
         <div className="vl-error vlm-row-between vlm-row-wrap vlm-gap-md" role="alert">
           <span>{activeError}{activeHasData ? "（保留上次结果）" : ""}</span>
-          <button type="button" className="vl-btn sm" onClick={() => void activeRefresh(true)}>重试</button>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void activeRefresh(true)}>重试</button>
         </div>
       )}
 

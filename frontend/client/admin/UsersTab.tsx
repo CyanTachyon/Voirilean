@@ -61,7 +61,7 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
     <div className="vl-card-box">
       <div className="vl-drive-toolbar" style={{ marginBottom: 12 }}>
         <h3 style={{ margin: 0 }}>用户列表与权限管理 ({total.toLocaleString()})</h3>
-        <button type="button" className="vl-btn sm" onClick={() => setShowEmails(v => !v)}>
+        <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setShowEmails(v => !v)}>
           {showEmails ? <EyeOff size={13} /> : <Eye size={13} />} {showEmails ? "隐藏邮箱" : "显示邮箱"}
         </button>
       </div>
@@ -108,12 +108,12 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
                   </td>
                   <td className="vl-resp-actions" data-label="">
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                      <button type="button" className="vl-btn sm" disabled={rowBusy} onClick={() => { fbSt.clear(); setFallback({ user: u, email: u.email, password: "" }); }} title="管理员修改：直接修改邮箱或重置密码">
+                      <button type="button" className="vlm-btn vlm-btn-sm" disabled={rowBusy} onClick={() => { fbSt.clear(); setFallback({ user: u, email: u.email, password: "" }); }} title="管理员修改：直接修改邮箱或重置密码">
                         <KeyRound size={12} /> 管理员修改
                       </button>
                       <button
                         type="button"
-                        className="vl-btn sm"
+                        className="vlm-btn vlm-btn-sm"
                         disabled={rowBusy || isSelf}
                         title={isSelf ? "不能降级当前登录的管理员账号" : undefined}
                         onClick={async () => {
@@ -125,7 +125,7 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
                       </button>
                       <button
                         type="button"
-                        className={u.disabled ? "vl-btn sm primary" : "vl-btn sm danger"}
+                        className={u.disabled ? "vlm-btn vlm-btn-sm vlm-btn-cta" : "vlm-btn vlm-btn-sm is-danger"}
                         disabled={rowBusy || isSelf}
                         title={isSelf ? "不能禁用当前登录的管理员账号" : undefined}
                         onClick={async () => {
@@ -163,8 +163,8 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
           </label>
           {fbSt.error && <p className="vl-error" role="alert">{fbSt.error}</p>}
           <div className="vl-form-actions">
-            <button type="button" className="vl-btn" disabled={fbSt.busy} onClick={() => setFallback(null)}>取消</button>
-            <button type="submit" className="vl-btn primary" disabled={fbSt.busy}>{fbSt.busy ? "保存中…" : "保存修改"}</button>
+            <button type="button" className="vlm-btn" disabled={fbSt.busy} onClick={() => setFallback(null)}>取消</button>
+            <button type="submit" className="vlm-btn vlm-btn-cta" disabled={fbSt.busy}>{fbSt.busy ? "保存中…" : "保存修改"}</button>
           </div>
         </form>
       </Modal>

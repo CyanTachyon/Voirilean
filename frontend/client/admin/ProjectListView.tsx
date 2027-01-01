@@ -61,7 +61,7 @@ export function ProjectListView({
             <span className="muted" style={{ fontSize: 13 }}>项目列表 ({projects.length})</span>
           )}
           {canCreateProject && onCreateProject && (
-            <button type="button" className="vl-btn primary" onClick={onCreateProject}>
+            <button type="button" className="vlm-btn vlm-btn-cta" onClick={onCreateProject}>
               <Plus size={15} /> 新建项目
             </button>
           )}
@@ -162,13 +162,13 @@ export function ProjectListView({
                     </td>
                     <td className="vl-resp-actions" data-label="">
                       <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-start", gap: 6, flexWrap: "wrap" }}>
-                        <button type="button" className="vl-btn sm" onClick={() => onOpenProject(p)}>
+                        <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => onOpenProject(p)}>
                           {canManage ? <Settings size={12} /> : <Eye size={12} />} {canManage ? "管理配置" : "只读查看"}
                         </button>
                         {canManage && onRebuildProject && (
                           <button
                             type="button"
-                            className="vl-btn sm ghost"
+                            className="vlm-btn vlm-btn-ghost vlm-btn-sm"
                             disabled={rebuildingProjectId === p.id || Boolean(p.buildCache?.activeRebuildJobId)}
                             title="在不修改项目状态与主线的前提下，触发可信节点全量 Lean 编译校验、显式公理审计并预热中央 .olean 缓存"
                             onClick={() => onRebuildProject(p)}

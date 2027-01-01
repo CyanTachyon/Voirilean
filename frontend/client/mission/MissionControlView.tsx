@@ -325,7 +325,7 @@ function InfiniteListFooter({
       {error ? (
         <>
           <span style={{ color: "var(--danger-text)" }}>加载失败：{error}</span>
-          <button type="button" className="vl-btn sm" onClick={onRetry}>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={onRetry}>
             重试加载
           </button>
         </>
@@ -340,7 +340,7 @@ function InfiniteListFooter({
             已加载 {loadedCount.toLocaleString()}
             {totalSize != null ? ` / ${totalSize.toLocaleString()}` : ""} 条
           </span>
-          <button type="button" className="vl-btn sm" onClick={onLoadMore}>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={onLoadMore}>
             加载更多
           </button>
         </>
@@ -1874,11 +1874,11 @@ export function MissionControlView({
                     : "当前暂无进行中的任务卡片，可从右侧「可领取」队列直接派单。"}
                 </span>
                 {activeFilterCount > 0 ? (
-                  <button type="button" className="vl-btn sm" onClick={resetPopoverFilters}>
+                  <button type="button" className="vlm-btn vlm-btn-sm" onClick={resetPopoverFilters}>
                     清除筛选条件
                   </button>
                 ) : user && onLaunchAgent && !normalizedQuery ? (
-                  <button type="button" className="vl-btn sm" onClick={() => onLaunchAgent(projectFilter, null)}>
+                  <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => onLaunchAgent(projectFilter, null)}>
                     <Bot size={13} /> 启动托管 Agent
                   </button>
                 ) : null}
@@ -2279,7 +2279,7 @@ export function MissionControlView({
                   <div className="vlm-empty dc-empty">
                     <span>当前筛选条件下暂无历史作业记录。</span>
                     {historyFilterChips.length > 0 && (
-                      <button type="button" className="vl-btn sm" onClick={resetHistoryFilters}>
+                      <button type="button" className="vlm-btn vlm-btn-sm" onClick={resetHistoryFilters}>
                         清除筛选条件
                       </button>
                     )}

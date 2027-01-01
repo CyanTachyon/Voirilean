@@ -659,7 +659,7 @@ export function PaginationBar({
     <div className="leaderboard-pagination" style={style}>
       <button
         type="button"
-        className="vl-btn sm"
+        className="vlm-btn vlm-btn-sm"
         disabled={disabled || page <= 1}
         onClick={() => onPageChange(Math.max(1, page - 1))}
       >上一页</button>
@@ -712,7 +712,7 @@ export function PaginationBar({
       </span>
       <button
         type="button"
-        className="vl-btn sm"
+        className="vlm-btn vlm-btn-sm"
         disabled={disabled || page >= totalPages}
         onClick={() => onPageChange(Math.min(totalPages, page + 1))}
       >下一页</button>
@@ -787,7 +787,7 @@ export function EmailCodeField({
       <span>{label}</span>
       <div className="vl-code-row">
         <input required inputMode="numeric" maxLength={6} value={value} onChange={e => onChange(e.target.value)} placeholder="6 位数字验证码" />
-        <button type="button" className="vl-btn" disabled={sending || cooldownSeconds > 0} onClick={onSend}>
+        <button type="button" className="vlm-btn" disabled={sending || cooldownSeconds > 0} onClick={onSend}>
           {sending ? "发送中…" : cooldownSeconds > 0 ? `${cooldownSeconds}s 后重发` : "发送验证码"}
         </button>
       </div>
@@ -818,7 +818,7 @@ export function DagZoomControls({
       {fitLabel ? (
         <button
           type="button"
-          className="vl-btn sm"
+          className="vlm-btn vlm-btn-sm"
           style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
           onClick={onFit}
           title={fitLabel}

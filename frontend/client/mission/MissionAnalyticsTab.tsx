@@ -382,7 +382,7 @@ export function MissionAnalyticsTab({
       {metricsError && (
         <div className="vlm-row-wrap vlm-row-between vlm-tone-cinnabar ma-error-bar">
           <span>{metricsError}</span>
-          <button type="button" className="vl-btn sm" onClick={() => void refreshMetrics(true)}>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void refreshMetrics(true)}>
             <RefreshCw size={12} /> 重试
           </button>
         </div>
@@ -757,7 +757,7 @@ export function MissionAnalyticsTab({
                     : "该通道暂无已完成慢作业记录。"}
                 </span>
                 {selectedNodeName && (
-                  <button type="button" className="vl-btn sm" onClick={() => setSelectedNodeName(null)}>
+                  <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setSelectedNodeName(null)}>
                     清除筛选
                   </button>
                 )}
@@ -875,14 +875,14 @@ export function MissionAnalyticsTab({
                         <div className="vlm-row-wrap">
                           <button
                             type="button"
-                            className="vl-btn primary sm"
+                            className="vlm-btn vlm-btn-cta"
                             onClick={() => onOpenJobDrawer(sj.id, "overview")}
                           >
-                            <Terminal size={12} /> 查看作业步骤与日志 ↗
+                            <Terminal size={12} /> 查看作业步骤与日志
                           </button>
                           <button
                             type="button"
-                            className="vl-btn sm"
+                            className="vlm-btn"
                             onClick={() =>
                               onOpenCardDossier(sj.cardCode, sj.projectId, {
                                 tab: "sessions",
@@ -891,7 +891,7 @@ export function MissionAnalyticsTab({
                               })
                             }
                           >
-                            <ExternalLink size={12} /> 打开卡片档案并定位此作业 ↗
+                            <ExternalLink size={12} /> 打开卡片档案并定位此作业
                           </button>
                         </div>
                       </div>

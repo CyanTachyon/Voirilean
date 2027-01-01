@@ -120,16 +120,17 @@
 }
 
 .vl-topo-fallback button {
-  border: 0;
+  border: 1px solid var(--vl-m-cta-bd);
   border-radius: 999px;
   padding: 12px 24px;
-  background: #09090b;
-  color: #fff;
+  background: var(--vl-m-cta-bg);
+  color: var(--vl-m-cta-fg);
+  font-weight: 600;
   cursor: pointer;
-  transition: transform 150ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
 }
 
-.vl-topo-fallback button:hover { background: #27272a; }
+.vl-topo-fallback button:hover { background: var(--vl-m-cta-hover); border-color: var(--vl-m-celadon); }
 .vl-topo-fallback button:active { transform: scale(0.96); }
 
 /* L2 Focused Project Floating Monochrome Landmark & Frontier Micro-Labels */

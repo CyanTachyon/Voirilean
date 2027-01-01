@@ -608,7 +608,7 @@ class FocusField extends HeightField {
   appliedKey = "";
   uploadStage: 0 | 1 | 2 = 0;
 
-  constructor(private terrain: Terrain, project: TopoProjectLayout, payload: FocusBakePayload, key: string) {
+  constructor(terrain: Terrain, project: TopoProjectLayout, payload: FocusBakePayload, key: string) {
     super(FOCUS_GRID, terrain.growth, { data: payload.data, maturity: payload.maturity, full: payload.full });
     this.ids = floatMap(FOCUS_GRID, FOCUS_GRID, payload.ids);
     this.edges = floatMap(FOCUS_GRID, FOCUS_GRID, payload.edges);

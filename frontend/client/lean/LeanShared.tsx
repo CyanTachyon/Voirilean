@@ -256,7 +256,7 @@ function DeclarationOutlineList({
         <button
           key={`${d.name}:${d.line}`}
           type="button"
-          className="vl-btn ghost sm vl-decl-item"
+          className="vlm-btn vlm-btn-ghost vl-decl-item"
           title={d.signature || `${d.kind ? `${d.kind} ` : ""}${d.name}`}
           onClick={() => onSelectLine(d.line)}
         >
@@ -334,7 +334,7 @@ export function ModuleInspectorAside({
         )}
         <button
           type="button"
-          className="vl-btn primary sm"
+          className="vlm-btn vlm-btn-cta vlm-btn-sm"
           onClick={() => onOpenReader(module.id)}
         >
           <Code2 size={13} /> 打开源码文件
@@ -342,7 +342,7 @@ export function ModuleInspectorAside({
         {module.taskIds.length > 0 && (
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
             {module.taskIds.map(tid => (
-              <button key={tid} type="button" className="vl-btn sm" onClick={() => onOpenCardDossier(tid)}>
+              <button key={tid} type="button" className="vlm-btn vlm-btn-sm" onClick={() => onOpenCardDossier(tid)}>
                 卡片 {tid} ↗
               </button>
             ))}

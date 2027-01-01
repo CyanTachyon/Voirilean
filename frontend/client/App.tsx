@@ -59,7 +59,7 @@ import { SpatialTelemetryBar } from "./spatial/SpatialTelemetryBar";
 import "./spatial/spatialOverlay.css";
 import { usePulse } from "./spatial/usePulse";
 import { useSnapshot, useUniverseCardGraphs } from "./useSnapshot";
-import { useSseConnectionState, useSseEvents } from "./useSseEvents";
+import { useSseConnectionState } from "./useSseEvents";
 
 
 const AccountView = lazy(() => import("./AccountView").then(m => ({ default: m.AccountView })));
@@ -1116,7 +1116,7 @@ export default function App() {
             {user ? (
               <button
                 type="button"
-                className={`vl-btn ghost sm vl-topbar-user${domain === "account" ? " active" : ""}`}
+                className={`vlm-btn vlm-btn-ghost vl-topbar-user${domain === "account" ? " active" : ""}`}
                 onClick={() => openAccount("security")}
                 title={`设置 · ${user.displayName || user.username} (@${user.username} · ${user.permission})`}
               >
@@ -1128,7 +1128,7 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                className="vl-btn primary sm vl-topbar-cta vl-login-cta"
+                className="vlm-btn vlm-btn-cta vl-topbar-cta vl-login-cta"
                 onClick={() => setAuthOpen(true)}
               >
                 <span className="vl-login-full">参与协作</span>
@@ -1276,7 +1276,7 @@ export default function App() {
                 {isProjectAdmin(user, activeProject.id) && (
                   <button
                     type="button"
-                    className="vl-btn sm"
+                    className="vlm-btn vlm-btn-sm"
                     onClick={() => navigateDomain("governance", { gProject: activeProject.id, ptab: "docs" })}
                     title="前往治理中心管理项目全仓文件（上传、新建、重命名与删除）"
                   >

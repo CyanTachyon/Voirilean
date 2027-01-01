@@ -2562,7 +2562,7 @@ export function CosmosCanvas({
       {webglError ? (
         <div className="vl-loading cosmos-hud-dark" style={{ height: "100%", flexDirection: "column", gap: 12 }}>
           <p className="vl-error">{webglError}</p>
-          <button type="button" className="vl-btn primary" onClick={onSwitchTo2D}>
+          <button type="button" className="vlm-btn vlm-btn-cta" onClick={onSwitchTo2D}>
             切换到 2D 卡片拓扑图
           </button>
         </div>
@@ -2607,7 +2607,7 @@ export function CosmosCanvas({
           </div>
           <button
             type="button"
-            className="vl-btn primary"
+            className="vlm-btn vlm-btn-cta"
             style={{ width: "100%" }}
             onClick={() => {
               onSelectProject(highlightedProject.id);
@@ -2665,7 +2665,7 @@ export function CosmosCanvas({
           </div>
           <button
             type="button"
-            className="vl-btn primary"
+            className="vlm-btn vlm-btn-cta"
             style={{ width: "100%" }}
             onClick={() => onOpenDossier(previewNode.id, previewDetail)}
           >
