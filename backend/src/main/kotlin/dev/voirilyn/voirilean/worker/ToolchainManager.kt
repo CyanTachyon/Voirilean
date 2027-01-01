@@ -6,6 +6,7 @@ import dev.voirilyn.voirilean.dataClass.RuntimeEnvSnapshot
 import dev.voirilyn.voirilean.dataClass.RuntimeSourceSpec
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
+import dev.voirilyn.voirilean.source.LakefileToml
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.ArchiveDownloader
 import dev.voirilyn.voirilean.utils.ArchiveKind
@@ -225,10 +226,28 @@ class ToolchainManager {
         fun isMathlibCacheHealthy(pkgOrWorkDir: File): Boolean =
             isMathlibDirHealthy(File(pkgOrWorkDir, ".lake/packages/mathlib"))
 
+        fun isProofWidgetsDirHealthy(pkgDir: File): Boolean =
+            !File(pkgDir, "widget/package-lock.json.trace").isFile || File(pkgDir, "widget/package-lock.json.hash").isFile
+
+        fun isPackageDirHealthy(pkgDir: File, pkgName: String): Boolean = when {
+            pkgName.equals("mathlib", ignoreCase = true) -> isMathlibDirHealthy(pkgDir)
+            pkgName.equals("proofwidgets", ignoreCase = true) -> isProofWidgetsDirHealthy(pkgDir)
+            else -> true
+        }
+
         fun isStorePackageHealthy(storeDir: File, pkgName: String): Boolean =
-            storeDir.isDirectory &&
-                File(storeDir, PKG_READY_FILE).isFile &&
-                (pkgName != "mathlib" || isMathlibDirHealthy(storeDir))
+            storeDir.isDirectory && File(storeDir, PKG_READY_FILE).isFile && isPackageDirHealthy(storeDir, pkgName)
+
+        fun findUnbuiltExternalPackages(pkgWorkDir: File, lakefileToml: String): List<String> {
+            val dirs = File(pkgWorkDir, ".lake/packages").listFiles()?.filter { it.isDirectory } ?: return emptyList()
+            return LakefileToml.extractExternalDependencies(lakefileToml).mapNotNull { dep ->
+                if (dep.name.equals("mathlib", ignoreCase = true)) return@mapNotNull null
+                val pkgDir = dirs.firstOrNull { it.name.equals(dep.name, ignoreCase = true) } ?: return@mapNotNull null
+                if (Files.isSymbolicLink(pkgDir.toPath())) return@mapNotNull null
+                val lib = File(dep.subDir?.let { File(pkgDir, it) }?.takeIf { it.isDirectory } ?: pkgDir, ".lake/build/lib")
+                pkgDir.name.takeUnless { lib.isDirectory && lib.walkTopDown().any { it.isFile && it.name.endsWith(".olean") } }
+            }.distinct()
+        }
 
         fun computePackageStoreKeys(leanToolchain: String, pkgWorkDir: File): Map<String, String> {
             val rootManifestFile = File(pkgWorkDir, "lake-manifest.json")
@@ -325,7 +344,7 @@ class ToolchainManager {
             for ((pkgName, pkgKey) in storeKeys) {
                 val pkgDir = File(pkgWorkDir, ".lake/packages/$pkgName")
                 if (!pkgDir.isDirectory || Files.isSymbolicLink(pkgDir.toPath())) continue
-                if (pkgName == "mathlib" && !isMathlibDirHealthy(pkgDir)) continue
+                if (!isPackageDirHealthy(pkgDir, pkgName)) continue
                 val mutex = pkgMutexes.computeIfAbsent(pkgKey) { Mutex() }
                 mutex.withLock {
                     if (!pkgDir.isDirectory || Files.isSymbolicLink(pkgDir.toPath())) return@withLock
@@ -410,6 +429,10 @@ class ToolchainManager {
                 if (!isMathlibCacheHealthy(pkgWorkDir)) {
                     return "Missing precompiled Mathlib cache artifacts (.lake/packages/mathlib/.lake/build/lib/Mathlib.olean)"
                 }
+            }
+            val pwDir = File(pkgWorkDir, ".lake/packages/proofwidgets")
+            if (pwDir.isDirectory && !isProofWidgetsDirHealthy(pwDir)) {
+                return "Missing ProofWidgets hash artifact (.lake/packages/proofwidgets/widget/package-lock.json.hash)"
             }
             return null
         }
@@ -668,6 +691,18 @@ class ToolchainManager {
                             onOutputLine = { line -> onProgress("cache", line) },
                         )
                     }
+                }
+
+                val pwDir = File(pkgWorkDir, ".lake/packages/proofwidgets")
+                if (pwDir.isDirectory && !Files.isSymbolicLink(pwDir.toPath()) && !isProofWidgetsDirHealthy(pwDir)) {
+                    onProgress("cache", "Generating ProofWidgets widget hash for env ${envHash.take(12)}")
+                    runCommand(listOf(execs.lakeExe, "build", "proofwidgets/widgetJsAll"), pkgWorkDir, execs.toolchainDir, onOutputLine = { onProgress("cache", it) })
+                }
+                val unbuiltExternal = findUnbuiltExternalPackages(pkgWorkDir, spec.lakefileToml)
+                if (unbuiltExternal.isNotEmpty()) {
+                    val targets = unbuiltExternal.map { "@$it" }
+                    onProgress("cache", "Prebuilding external package(s) ${targets.joinToString(", ")} for env ${envHash.take(12)}")
+                    runCommand(listOf(execs.lakeExe, "build") + targets, pkgWorkDir, execs.toolchainDir, onOutputLine = { onProgress("cache", it) })
                 }
 
                 if (storeKeys.isNotEmpty()) {

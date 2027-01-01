@@ -1864,6 +1864,32 @@ private fun testToolchainManagerMathlibCacheHealthAndSelfHeal() {
         File(initDir417, "Init.trace").writeText("ok")
         assertTrue(ToolchainManager.isMathlibCacheHealthy(mathlib417), "Lean 4.17+ layout must be healthy")
         assertTrue(ToolchainManager.diagnosePackageEnvHealth(mathlib417) == null, "Lean 4.17+ manifest mathlib env must pass")
+
+        val pwWidgetDir = File(mathlib417, ".lake/packages/proofwidgets/widget").apply { mkdirs() }
+        val pwPkgDir = pwWidgetDir.parentFile.also { File(it, ToolchainManager.PKG_READY_FILE).writeText("ok\n") }
+        File(pwWidgetDir, "package-lock.json.trace").writeText("trace")
+        assertTrue(!ToolchainManager.isProofWidgetsDirHealthy(pwPkgDir) && !ToolchainManager.isStorePackageHealthy(pwPkgDir, "proofwidgets"), "proofwidgets without .hash must be unhealthy")
+        assertTrue(ToolchainManager.diagnosePackageEnvHealth(mathlib417)?.contains("ProofWidgets") == true, "env health must reject missing proofwidgets .hash")
+        File(pwWidgetDir, "package-lock.json.hash").writeText("179e66574f04806e")
+        assertTrue(ToolchainManager.isStorePackageHealthy(pwPkgDir, "proofwidgets") && ToolchainManager.diagnosePackageEnvHealth(mathlib417) == null, "proofwidgets with .hash must be healthy")
+
+        val tpEnv = File(tmpRoot, "third-party-env").apply { mkdirs() }
+        val tpLakefile = LeanImportsGenerator.defaultLakefileToml(
+            ProjectId("tp"), "Tp",
+            externalDeps = listOf(
+                ExternalLakeDependency("mathlib", "https://github.com/leanprover-community/mathlib4.git", "v4.38.0-rc2"),
+                ExternalLakeDependency("cfsg", "https://github.com/AxiomMath/CFSG.git", "abc"),
+                ExternalLakeDependency("lean-pool", "https://github.com/Vilin97/lean-pool.git", "def", "lean"),
+                ExternalLakeDependency("reused-pkg", "https://github.com/org/reused.git", "ghi"),
+            ),
+        )
+        listOf("mathlib", "CFSG").forEach { File(tpEnv, ".lake/packages/$it").mkdirs() }
+        File(tpEnv, ".lake/packages/lean-pool/lean/.lake/build/lib/lean").apply { mkdirs(); File(this, "Pool.olean").writeText("ok") }
+        val storeReused = File(tmpRoot, "store-reused").apply { mkdirs() }
+        Files.createSymbolicLink(File(tpEnv, ".lake/packages/reused-pkg").toPath(), storeReused.toPath())
+        assertTrue(ToolchainManager.findUnbuiltExternalPackages(tpEnv, tpLakefile) == listOf("CFSG"), "must detect only unbuilt non-mathlib non-symlink external pkg")
+        File(tpEnv, ".lake/packages/CFSG/.lake/build/lib/lean").apply { mkdirs(); File(this, "CFSG.olean").writeText("ok") }
+        assertTrue(ToolchainManager.findUnbuiltExternalPackages(tpEnv, tpLakefile).isEmpty(), "must skip external pkg once .olean exists")
     } finally {
         FileUtils.deleteRecursivelySafe(tmpRoot)
     }
