@@ -1,8 +1,6 @@
 /* === Spatial Main Visual Overlay Styles (Day Topography / Night Cosmos, Landing & Bottom Telemetry) === */
 :root, [data-theme="dark"] {
   --vl-spatial-bg: oklch(0.125 0.004 260);
-  --vl-radius-outer: 16px;
-  --vl-radius-pill: 9999px;
 }
 
 [data-theme="light"] {
