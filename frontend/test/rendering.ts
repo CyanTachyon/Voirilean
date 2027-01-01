@@ -1114,6 +1114,16 @@ assert(
   !stylesCss.includes("border-left-color:"),
   "styles.css must not use border-left-color accent stripes",
 );
+// 9i. Cascade order guard: .vlm-* primitives MUST stay declared before base layout, responsive, and .vl-lb-* rules
+const vlmPrimitivesPos = stylesCss.indexOf("Unified Mineral Editorial Primitives (.vlm-*)");
+assert(
+  vlmPrimitivesPos > 0 &&
+    vlmPrimitivesPos < stylesCss.indexOf(".vl-main-workspace") &&
+    vlmPrimitivesPos < stylesCss.indexOf(".vl-topbar-cta") &&
+    vlmPrimitivesPos < stylesCss.indexOf("/* === Responsive Breakpoints === */") &&
+    vlmPrimitivesPos < stylesCss.indexOf(".vl-lb-root"),
+  ".vlm-* primitives in styles.css must appear before .vl-main-workspace, .vl-topbar-cta, Responsive Breakpoints, and .vl-lb-root",
+);
 
 const distIndexPath = resolve(import.meta.dir, "../dist/index.html");
 assert(existsSync(distIndexPath), "frontend/dist/index.html must exist");

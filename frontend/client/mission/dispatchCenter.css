@@ -43,7 +43,7 @@
 .dc-filter-trigger:hover:not(.is-active) { background: var(--dc-card-hover); }
 .dc-filter-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 4px; background: var(--vl-m-celadon); color: #ffffff; font-size: 10px; font-weight: 700; line-height: 1; }
 [data-theme="dark"] .dc-filter-badge { color: #0c0d10; }
-.dc-filter-popover { top: calc(100% + 7px); z-index: 65; width: min(404px, calc(100vw - 32px)); padding: 14px; border-radius: 12px; background: var(--glass-strong); box-shadow: var(--shadow-glass); }
+.dc-filter-popover { top: calc(100% + 7px); z-index: 65; width: min(404px, calc(100vw - 32px)); padding: 14px; gap: 12px; border-radius: 12px; background: var(--glass-strong); box-shadow: var(--shadow-glass); }
 .dc-fp-pill { height: 25px; padding: 0 9px; border-color: var(--vl-m-line); background: var(--vl-m-wash); }
 .dc-fp-pill.is-active { background: var(--vl-m-cta-bg); border-color: var(--vl-m-cta-bd); color: var(--vl-m-cta-fg); }
 .dc-fp-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -184,7 +184,7 @@ button.dc-model-inline:hover { background: var(--vl-m-wash); color: var(--vl-m-i
 .dc-ready-count { font-size: 11px; font-weight: 500; color: var(--vl-m-muted); }
 .dc-ready-icon-btn { position: relative; width: 24px; padding: 0; color: var(--vl-m-muted); }
 .dc-ready-dot { position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 9999px; background: var(--vl-m-celadon); }
-.dc-ready-controls { padding: 8px 9px; border-radius: 8px; }
+.dc-ready-controls { padding: 8px 9px; gap: 7px; border-radius: 8px; }
 .dc-ready-search { width: 100%; min-width: 0; margin: 0; }
 .dc-ready-pill { height: 22px; padding: 0 7px; border-radius: 5px; border-color: var(--vl-m-line); font-size: 11px; color: var(--vl-m-muted); }
 .dc-ready-sort-row { font-size: 11px; color: var(--vl-m-muted); }

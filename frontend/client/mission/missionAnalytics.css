@@ -4,6 +4,7 @@
 
 /* Layer 0: Masthead & Hover Popover */
 .ma-masthead { gap: 10px 18px; padding-bottom: 14px; border-bottom: 1px solid var(--vl-m-line); }
+.ma-masthead-right { gap: 12px; }
 .ma-title { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; }
 .ma-live-meta { font-size: 11.5px; color: var(--ma-mist); white-space: nowrap; }
 .ma-live-meta-mobile { display: none; }
@@ -49,7 +50,7 @@
 /* Layer 2: Asymmetric Mid Stage (Queue Anatomy + Node Throughput Matrix) */
 .ma-mid-stage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.22fr); gap: 32px; align-items: stretch; padding: 22px 0 24px; border-bottom: 1px solid var(--vl-m-line); }
 .ma-nodes { border-left: 1px solid var(--vl-m-line); padding-left: 32px; }
-.ma-sec-head { min-height: 28px; }
+.ma-sec-head { min-height: 28px; gap: 8px 14px; }
 .ma-sec-title-wrap { align-items: baseline; gap: 4px 10px; }
 .ma-sec-title { margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
 .ma-sec-hint { font-size: 11.5px; color: var(--ma-mist); }
@@ -100,10 +101,10 @@
 .ma-node-rate-col { font-weight: 500; }
 .ma-node-lat-col.is-slow { color: var(--vl-m-ochre); font-weight: 600; }
 .ma-node-lat-col em { margin: 0 3px; }
-.ma-node-foot { margin-top: auto; padding-top: 10px; font-size: 11.5px; color: var(--ma-mist); }
+.ma-node-foot { margin-top: auto; padding-top: 10px; gap: 6px 12px; font-size: 11.5px; color: var(--ma-mist); }
 
 /* Layer 3: Slow Jobs Bottleneck Waterfall */
-.ma-waterfall { padding-top: 22px; }
+.ma-waterfall { padding-top: 22px; gap: 12px; }
 .ma-filter-chip { border-radius: 4px; padding: 0 7px 0 9px; }
 .ma-filter-chip:hover { background: var(--vl-m-celadon-hover); }
 .ma-wf-list { gap: 0; border-top: 1px solid var(--vl-m-line); }
@@ -118,7 +119,7 @@
 .ma-wf-bar-wrap { width: 100%; min-width: 0; }
 .ma-wf-bottleneck { border: none; border-radius: 3px; font-weight: 600; justify-self: end; }
 .ma-wf-dur { text-align: right; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
-.ma-wf-detail { padding: 14px 16px 16px 34px; border-top: 1px dashed var(--vl-m-line-strong); background: color-mix(in srgb, var(--vl-m-ink) 2.5%, transparent); }
+.ma-wf-detail { padding: 14px 16px 16px 34px; gap: 12px; border-top: 1px dashed var(--vl-m-line-strong); background: color-mix(in srgb, var(--vl-m-ink) 2.5%, transparent); }
 .ma-wf-detail-title { font-size: 12.5px; }
 .ma-wf-detail-time { font-size: 11.5px; color: var(--ma-mist); white-space: nowrap; }
 .ma-wf-kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
