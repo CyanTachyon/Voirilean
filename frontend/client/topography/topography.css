@@ -130,7 +130,7 @@
   transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
 }
 
-.vl-topo-fallback button:hover { background: var(--vl-m-cta-hover); border-color: var(--vl-m-celadon); }
+.vl-topo-fallback button:hover { background: var(--vl-m-cta-hover); border-color: var(--vl-m-cta-hover); }
 .vl-topo-fallback button:active { transform: scale(0.96); }
 
 /* L2 Focused Project Floating Monochrome Landmark & Frontier Micro-Labels */

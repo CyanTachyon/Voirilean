@@ -82,10 +82,10 @@
   --vl-m-wash: rgba(238, 241, 245, 0.045);
   --vl-m-wash-2: rgba(238, 241, 245, 0.08);
   --vl-m-card-bg: #121418;
-  --vl-m-cta-bg: rgba(126, 166, 194, 0.14);
-  --vl-m-cta-hover: rgba(126, 166, 194, 0.22);
-  --vl-m-cta-bd: rgba(126, 166, 194, 0.44);
-  --vl-m-cta-fg: #a8cbe2;
+  --vl-m-cta-bg: #eef1f5;
+  --vl-m-cta-hover: #dde2e9;
+  --vl-m-cta-bd: #eef1f5;
+  --vl-m-cta-fg: #0c0d10;
   --vl-m-input-bg: rgba(238, 241, 245, 0.035);
   --vl-m-pop-bg: rgba(18, 20, 24, 0.96);
   --vl-m-pop-bg-soft: rgba(18, 20, 24, 0.9);
@@ -166,10 +166,10 @@
   --vl-m-wash: rgba(29, 35, 43, 0.036);
   --vl-m-wash-2: rgba(29, 35, 43, 0.07);
   --vl-m-card-bg: #ffffff;
-  --vl-m-cta-bg: rgba(74, 107, 130, 0.09);
-  --vl-m-cta-hover: rgba(74, 107, 130, 0.155);
-  --vl-m-cta-bd: rgba(74, 107, 130, 0.42);
-  --vl-m-cta-fg: #2e4f65;
+  --vl-m-cta-bg: #1d232b;
+  --vl-m-cta-hover: #2c3540;
+  --vl-m-cta-bd: #1d232b;
+  --vl-m-cta-fg: #f6f7f9;
   --vl-m-input-bg: #ffffff;
   --vl-m-pop-bg: rgba(255, 255, 255, 0.97);
   --vl-m-pop-bg-soft: rgba(255, 255, 255, 0.92);
@@ -191,10 +191,10 @@ html.theme-switching *, html.theme-switching *::before, html.theme-switching *::
   --vl-m-line: rgba(238, 241, 245, 0.10);
   --vl-m-line-strong: rgba(238, 241, 245, 0.20);
   --vl-m-wash: rgba(238, 241, 245, 0.08);
-  --vl-m-cta-bg: rgba(126, 166, 194, 0.14);
-  --vl-m-cta-hover: rgba(126, 166, 194, 0.22);
-  --vl-m-cta-bd: rgba(126, 166, 194, 0.44);
-  --vl-m-cta-fg: #a8cbe2;
+  --vl-m-cta-bg: #eef1f5;
+  --vl-m-cta-hover: #dde2e9;
+  --vl-m-cta-bd: #eef1f5;
+  --vl-m-cta-fg: #0c0d10;
   --dot-blocked: #98A2B2;
   --dot-ready: #EEF1F5;
   --shadow-glass: 0 12px 36px rgba(0, 0, 0, 0.54);
@@ -329,7 +329,7 @@ a { color: inherit; text-decoration: none; }
 }
 .vlm-btn-cta:hover:not(:disabled) {
   background: var(--vl-m-cta-hover);
-  border-color: var(--vl-m-celadon);
+  border-color: var(--vl-m-cta-hover);
   color: var(--vl-m-cta-fg);
 }
 .vlm-btn-cta:disabled {
@@ -1691,7 +1691,7 @@ a { color: inherit; text-decoration: none; }
 }
 .vl-chk:not(.is-disabled):hover .vl-chk-box { border-color: var(--text-2); }
 .vl-chk-input:focus-visible + .vl-chk-box { outline: 2px solid var(--text-1); outline-offset: 2px; }
-.vl-chk-input:checked + .vl-chk-box { background: var(--vl-m-cta-bg); border-color: var(--vl-m-celadon); color: var(--vl-m-cta-fg); }
+.vl-chk-input:checked + .vl-chk-box { background: var(--vl-m-cta-bg); border-color: var(--vl-m-cta-bd); color: var(--vl-m-cta-fg); }
 .vl-chk-label { line-height: 1.4; }
 .vl-slide-track {
   position: relative;
@@ -2978,7 +2978,7 @@ a { color: inherit; text-decoration: none; }
 .agent-sandbox-card-specs svg { color: var(--text-3); flex-shrink: 0; }
 .agent-sandbox-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; color: var(--text-3); margin-top: auto; }
 .agent-composer-send { width: 34px; height: 34px; border-radius: 9999px; border: 1px solid var(--vl-m-cta-bd); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; background: var(--vl-m-cta-bg); color: var(--vl-m-cta-fg); transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease; }
-.agent-composer-send:hover:not(:disabled) { background: var(--vl-m-cta-hover); border-color: var(--vl-m-celadon); transform: translateY(-1px); }
+.agent-composer-send:hover:not(:disabled) { background: var(--vl-m-cta-hover); border-color: var(--vl-m-cta-hover); transform: translateY(-1px); }
 .agent-composer-send:disabled { background: var(--surface-3); color: var(--text-3); cursor: not-allowed; opacity: 0.7; }
 @media (max-width: 768px) {
   .agent-chat-scroll { padding: 14px 14px 18px; }
