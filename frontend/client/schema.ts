@@ -492,10 +492,6 @@ export interface ProjectDocument {
   content: string;
 }
 
-export interface ModuleSearchResponse {
-  ids: string[];
-}
-
 export interface OpsJobRow extends JobExecutionFields {
   id: string;
   projectId: string;

@@ -426,8 +426,17 @@ function bakeFocusPayload(input: FocusBakeInput, macroFn: (b: BakeInput, f?: Flo
   return { cx, cz, size, step, top, data, maturity, full, ids, edges, focusCardGrid: leaf, samples, sx, sz, cost };
 }
 
+function createBlobWorker(source: string) {
+  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  try {
+    return new Worker(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function focusWorker() {
-  const source = `const bakeMacro = ${bakeMacro};
+  return createBlobWorker(`const bakeMacro = ${bakeMacro};
   const bakeFocusPayload = ${bakeFocusPayload};
   onmessage = ({data: {seq, key, input}}) => {
     const payload = bakeFocusPayload(input, bakeMacro);
@@ -436,13 +445,7 @@ function focusWorker() {
       payload.ids.buffer, payload.edges.buffer, payload.focusCardGrid.buffer,
       payload.samples.buffer, payload.sx.buffer, payload.sz.buffer, payload.cost.buffer,
     ]);
-  }`;
-  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-  try {
-    return new Worker(url);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  }`);
 }
 
 function buildFocusInput(project: TopoProjectLayout): FocusBakeInput {
@@ -473,7 +476,7 @@ function buildFocusInput(project: TopoProjectLayout): FocusBakeInput {
 }
 
 function growthWorker() {
-  const source = `const caches = [];
+  return createBlobWorker(`const caches = [];
   const bake = ${bakeMacro};
   onmessage = ({data: {seq, inputs}}) => {
     const fields = inputs.map((input, i) => {
@@ -482,13 +485,7 @@ function growthWorker() {
       return bake({...input, cache: caches[i]});
     });
     postMessage({seq, fields}, fields.flatMap(f => f ? [f.data.buffer, f.maturity.buffer] : []));
-  }`;
-  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-  try {
-    return new Worker(url);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  }`);
 }
 
 // Both meshes and CPU picking address the same texel centres, including the outer row.
@@ -1763,7 +1760,6 @@ export class TopographySceneController {
   private readonly surfaceHit = new V3();
   private flight: TopoFlight | null = null;
   private dirty = true;
-  private projectView = false;
   private reportedScope: "universe" | "project" = "universe";
   private reportedProjectId = "";
   private hasUserExplored = false;
@@ -2039,7 +2035,6 @@ export class TopographySceneController {
       target[2] + Math.cos(azimuth) * Math.cos(elevation) * dist,
     );
     this.camera.zoom = 1;
-    this.scene.position.set(0, 0, 0);
   }
 
   private computeProjectPose(p: TopoProjectLayout, selectedCardId?: string) {
@@ -2058,7 +2053,7 @@ export class TopographySceneController {
         ready ? yaw => this.terrain.bounds([p], yaw, elevation, 1) : undefined,
       );
       base = {
-        aim: [v.aimX - v.shiftX, v.aimY, v.aimZ - v.shiftZ] as Vec3Tuple,
+        aim: [v.aimX, v.aimY, v.aimZ] as Vec3Tuple,
         azimuth: v.azimuth,
         elevation,
         span: v.span,
@@ -2256,7 +2251,6 @@ export class TopographySceneController {
       const thresholds = this.currentThresholds(this.focused);
       if (this.span > thresholds.exitSpan) {
         this.reportedScope = "universe";
-        this.projectView = false;
         this.focused = undefined;
         this.selected = undefined;
         this.pendingCard = undefined;
@@ -2286,7 +2280,6 @@ export class TopographySceneController {
     if (this.span < thresholds.enterSpan) {
       this.reportedScope = "project";
       this.reportedProjectId = target.project.id;
-      this.projectView = true;
       this.focused = target;
       this.baseFocusSpan = this.computeProjectPose(target).baseFocusSpan;
       this.ensureFocusBaked(target, false);
@@ -2320,7 +2313,6 @@ export class TopographySceneController {
     this.pendingCard = undefined;
     this.reportedScope = "project";
     this.reportedProjectId = projectId;
-    this.projectView = true;
     this.focused = target;
     const pose = this.computeProjectPose(target);
     this.baseFocusSpan = pose.baseFocusSpan;
@@ -2348,7 +2340,6 @@ export class TopographySceneController {
     this.selected = undefined;
     this.pendingCard = undefined;
     this.reportedScope = "universe";
-    this.projectView = false;
     this.focused = undefined;
     const overview = this.computeOverviewPose();
     this.startFlight({
@@ -2398,7 +2389,6 @@ export class TopographySceneController {
   restoreView(saved: SavedTopographyView) {
     this.reportedScope = saved.scope;
     this.reportedProjectId = saved.projectId;
-    this.projectView = saved.scope === "project";
     this.selected = saved.selected;
     this.hasUserExplored = true;
     this.viewRestored = true;
@@ -2483,20 +2473,17 @@ export class TopographySceneController {
         this.selected = this.pendingCard;
       }
     }
-    if (first && this.viewRestored) {
-      this.projectView = this.reportedScope === "project";
-    } else if (scopeChanged) {
-      this.projectView = props.scope === "project";
+    if (!(first && this.viewRestored) && scopeChanged) {
       this.reportedScope = props.scope;
       this.reportedProjectId = props.activeProjectId;
     }
     if (cmd) {
-      this.projectView = cmd.kind !== "universe";
-      this.reportedScope = this.projectView ? "project" : "universe";
-      if (this.projectView) this.reportedProjectId = props.activeProjectId;
+      const nextProjectView = cmd.kind !== "universe";
+      this.reportedScope = nextProjectView ? "project" : "universe";
+      if (nextProjectView) this.reportedProjectId = props.activeProjectId;
     }
     this.invalidate();
-    this.focused = !props.landingActive && this.projectView
+    this.focused = !props.landingActive && this.reportedScope === "project"
       ? layout.projects.find(p => p.project.id === (this.reportedProjectId || props.activeProjectId))
       : undefined;
     const focusChanged = oldId !== this.focused?.project.id;
@@ -2562,7 +2549,7 @@ export class TopographySceneController {
           else this.ensureFocusBaked(focused, false);
         } else {
           // Only cold initial deep-link renders bake synchronously so the very first frame is complete.
-          this.ensureFocusBaked(focused, first && !props.landingActive && this.projectView);
+          this.ensureFocusBaked(focused, first && !props.landingActive && this.reportedScope === "project");
         }
         if (this.hovered?.node && this.isFocusReady(focused.project.id)) {
           const idx = this.terrain.focus!.cardIndex.get(this.hovered.node.id);
@@ -2815,7 +2802,7 @@ export class TopographySceneController {
       point.y += target.monument.anchorY * target.monument.body.scale.y;
     } else if (target.pin?.bead) point.copy(target.pin.bead.position);
     else point.set(p.x, this.terrain.height(p) + (target.pin ? 0.025 : 0), p.z);
-    return point.applyMatrix4(this.scene.matrixWorld);
+    return point;
   }
 
   private pick(e: PointerEvent) {
@@ -2842,7 +2829,7 @@ export class TopographySceneController {
     }
     if (!project || !this.isFocusReady(project.project.id)) return hit;
     const f = this.terrain.focus!, point = this.surfaceHit;
-    this.localRay.copy(ray).origin.sub(this.scene.position);
+    this.localRay.copy(ray);
     const onGround = f.intersect(this.localRay, u.uReliefMix.value, point);
     // A tip behind the visible slope cannot take the pointer from the foreground cell.
     if (hit && (!onGround || closest <= point.distanceToSquared(this.localRay.origin))) {
@@ -2955,12 +2942,12 @@ export class TopographySceneController {
     for (const site of project.cards) {
       const { id, node, tier } = site, marker = markers.get(id);
       const ground = this.terrain.height(site);
-      const q = this.projected.set(site.x, ground, site.z).add(this.scene.position).project(this.camera);
+      const q = this.projected.set(site.x, ground, site.z).project(this.camera);
       const baseY = (1 - q.y) * this.height / 2;
       let markY = ground;
       if (marker) {
         this.anchor(marker, q);
-        markY = q.y - this.scene.position.y;
+        markY = q.y;
         q.project(this.camera);
       }
       const x = (q.x + 1) * this.width / 2, y = (1 - q.y) * this.height / 2;
@@ -2981,7 +2968,7 @@ export class TopographySceneController {
       // Reserve slots across the viewport, even in the middle of a dense fan.
       if (points.some(p => Math.abs(p.x - x) < 54 && Math.abs(p.y - y) < 30)) continue;
       this.raycaster.setFromCamera(new V2(x * 2 / this.width - 1, 1 - y * 2 / this.height), this.camera);
-      this.localRay.copy(this.raycaster.ray).origin.sub(this.scene.position);
+      this.localRay.copy(this.raycaster.ray);
       if (this.terrain.focus!.intersect(this.localRay, u.uReliefMix.value, this.surfaceHit)
         && this.surfaceHit.y > markY + 0.05) continue;
       points.push(candidate);
@@ -3047,7 +3034,7 @@ export class TopographySceneController {
     if (!this.props.landingActive) {
       for (const p of projects) {
         const q = p.summit;
-        const v = this.projected.set(q.x, this.terrain.height(q), q.z).applyMatrix4(this.scene.matrixWorld).project(this.camera);
+        const v = this.projected.set(q.x, this.terrain.height(q), q.z).project(this.camera);
         const x = (v.x + 1) * this.width / 2;
         let top = (1 - v.y) * this.height / 2;
         for (const t of this.targets) {
@@ -3130,7 +3117,6 @@ export class TopographySceneController {
     this.focusGround.visible = Boolean(this.terrain.focus && u.uFocusMix.value > 0.002);
     if (this.threads) this.threads.visible = this.ground.visible;
     if (!u.uFocusMix.value && !this.focused) u.uSlot.value = -1;
-    this.scene.updateWorldMatrix(false, false);
     camera.top = this.span / 2;
     camera.bottom = -camera.top;
     camera.right = (this.span / 2) * (this.width / this.height);
@@ -3146,7 +3132,7 @@ export class TopographySceneController {
       // breath so the camera never follows the tiny oscillation of the brim.
       const { summit, terminalHoverHeight } = this.focused;
       const y = this.terrain.baseHeight(summit) + terminalHoverHeight * CANOPY_BRIM + 0.008;
-      const brim = this.projected.set(summit.x, y, summit.z).add(this.scene.position).applyMatrix4(camera.matrixWorldInverse);
+      const brim = this.projected.set(summit.x, y, summit.z).applyMatrix4(camera.matrixWorldInverse);
       const up = camera.matrixWorld.elements[5];
       const top = brim.y + canopyRadius(1) * Math.sqrt(Math.max(0, 1 - up * up));
       const offset = Math.max(0, top - effectiveSpan * (0.5 - 76 / this.height))

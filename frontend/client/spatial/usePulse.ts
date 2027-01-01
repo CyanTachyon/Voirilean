@@ -18,21 +18,29 @@ const PULSE_EVENTS = [
 
 const pulseSwrCache = new Map<number, GlobalPulseResponse>();
 
-export function formatCompactTokens(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value) || value <= 0) return "0";
-  if (value < 1_000) return Math.round(value).toLocaleString();
-  if (value < 10_000) return `${(value / 1_000).toFixed(1)}k`;
-  if (value < 1_000_000) return `${Math.round(value / 1_000)}k`;
-  if (value < 10_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (value < 1_000_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  return `${(value / 1_000_000_000).toFixed(2)}B`;
+export function extractSnapshotFrontierCards(
+  snapshot: Snapshot | null,
+  projectId: string,
+  limit = 12,
+): FrontierCardPulse[] {
+  if (!snapshot || snapshot.project.id !== projectId) return [];
+  const actives = snapshot.nodes.filter(n => n.status === "active");
+  const readies = snapshot.nodes
+    .filter(n => n.status === "ready")
+    .sort((a, b) => b.priority - a.priority);
+  return [...actives, ...readies].slice(0, limit).map(n => ({
+    code: n.id,
+    title: n.title,
+    kind: n.cardKind,
+    status: n.status,
+  }));
 }
 
 /**
  * Graceful fallback pulse derived purely from already-loaded projects & active snapshot
  * whenever `/api/pulse` is still loading or temporarily unreachable.
  */
-export function buildFallbackPulse(
+function buildFallbackPulse(
   projects: ProjectSummary[],
   snapshot: Snapshot | null,
 ): GlobalPulseResponse {
@@ -49,19 +57,7 @@ export function buildFallbackPulse(
     activeAgentsCount += p.activeSessions || 0;
     onlineWorkersCount = Math.max(onlineWorkersCount, p.readyWorkers || 0);
 
-    let frontierCards: FrontierCardPulse[] = [];
-    if (snapshot && snapshot.project.id === p.id) {
-      const actives = snapshot.nodes.filter(n => n.status === "active");
-      const readies = snapshot.nodes
-        .filter(n => n.status === "ready")
-        .sort((a, b) => b.priority - a.priority);
-      frontierCards = [...actives, ...readies].slice(0, 12).map(n => ({
-        code: n.id,
-        title: n.title,
-        kind: n.cardKind,
-        status: n.status,
-      }));
-    }
+    const frontierCards = extractSnapshotFrontierCards(snapshot, p.id);
 
     const activeWeight =
       p.activeSessions > 0

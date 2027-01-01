@@ -1,56 +1,11 @@
 /* === Job Detail Drawer (作业详情): Guofeng Mineral Palette & Zero-Box Hairline Stepper === */
 .jd-drawer {
-  --jd-celadon: #7ea6c2;
-  --jd-celadon-bg: rgba(126, 166, 194, 0.14);
-  --jd-jade: #4fa893;
-  --jd-jade-bg: rgba(79, 168, 147, 0.14);
-  --jd-ochre: #dfa55b;
-  --jd-ochre-bg: rgba(223, 165, 91, 0.15);
-  --jd-cinnabar: #d96b5a;
-  --jd-cinnabar-bg: rgba(217, 107, 90, 0.14);
-  --jd-ink: #eef1f5;
-  --jd-ink-2: #c4ccd8;
-  --jd-muted: #98a2b2;
-  --jd-line: rgba(238, 241, 245, 0.09);
-  --jd-line-strong: rgba(238, 241, 245, 0.18);
-  --jd-wash: rgba(238, 241, 245, 0.045);
-  --jd-wash-2: rgba(238, 241, 245, 0.08);
-  color: var(--jd-ink);
-}
-
-[data-theme="light"] .jd-drawer {
-  --jd-celadon: #4a6b82;
-  --jd-celadon-bg: rgba(74, 107, 130, 0.09);
-  --jd-jade: #2f7d6d;
-  --jd-jade-bg: rgba(47, 125, 109, 0.09);
-  --jd-ochre: #b87333;
-  --jd-ochre-bg: rgba(184, 115, 51, 0.1);
-  --jd-cinnabar: #a63d2f;
-  --jd-cinnabar-bg: rgba(166, 61, 47, 0.09);
-  --jd-ink: #1d232b;
-  --jd-ink-2: #434d5a;
-  --jd-muted: #586270;
-  --jd-line: rgba(29, 35, 43, 0.095);
-  --jd-line-strong: rgba(29, 35, 43, 0.18);
-  --jd-wash: rgba(29, 35, 43, 0.036);
-  --jd-wash-2: rgba(29, 35, 43, 0.07);
+  color: var(--vl-m-ink);
 }
 
 /* === Three-Tier Restrained Header === */
 .jd-drawer .dossier-head {
-  padding: 14px 24px 0;
   gap: 6px;
-  border-bottom: 1px solid var(--jd-line);
-}
-.jd-drawer.maximized .dossier-head {
-  padding-inline: 28px;
-}
-.jd-drawer.maximized .dossier-body {
-  padding-inline: 28px;
-}
-.jd-drawer .dossier-head-top {
-  align-items: center;
-  gap: 8px 12px;
 }
 .jd-top-meta {
   display: flex;
@@ -58,7 +13,7 @@
   align-items: center;
   gap: 5px 8px;
   font-size: 12px;
-  color: var(--jd-muted);
+  color: var(--vl-m-muted);
   min-width: 0;
 }
 .jd-state {
@@ -66,22 +21,22 @@
   align-items: center;
   gap: 6px;
   font-weight: 500;
-  color: var(--jd-ink-2);
+  color: var(--vl-m-ink-2);
   white-space: nowrap;
 }
-.jd-state.is-passed { color: var(--jd-jade); }
+.jd-state.is-passed { color: var(--vl-m-jade); }
 .jd-state.is-running,
-.jd-state.is-dispatching { color: var(--jd-celadon); }
-.jd-state.is-queued { color: var(--jd-ochre); }
+.jd-state.is-dispatching { color: var(--vl-m-celadon); }
+.jd-state.is-queued { color: var(--vl-m-ochre); }
 .jd-state.is-failed,
-.jd-state.is-resource_failed { color: var(--jd-cinnabar); }
+.jd-state.is-resource_failed { color: var(--vl-m-cinnabar); }
 .jd-meta-sep {
   opacity: 0.35;
   user-select: none;
 }
 .jd-meta-kind {
   font-size: 11.5px;
-  color: var(--jd-ink-2);
+  color: var(--vl-m-ink-2);
 }
 .jd-copy-id {
   display: inline-flex;
@@ -91,7 +46,7 @@
   border-radius: 5px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--jd-muted);
+  color: var(--vl-m-muted);
   font-size: 11.5px;
   font-family: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
@@ -100,46 +55,17 @@
   transition-timing-function: ease;
 }
 .jd-copy-id:hover {
-  background: var(--jd-wash);
-  border-color: var(--jd-line);
-  color: var(--jd-ink);
+  background: var(--vl-m-wash);
+  border-color: var(--vl-m-line);
+  color: var(--vl-m-ink);
 }
-.jd-head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.jd-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--jd-line-strong);
-  background: transparent;
-  color: var(--jd-ink-2);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition-property: background-color, border-color, color, transform;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-}
-.jd-action-btn:hover:not(:disabled) {
-  background: var(--jd-wash);
-  color: var(--jd-ink);
-}
-.jd-action-btn:active:not(:disabled) {
-  transform: scale(0.96);
-}
+/* .jd-head-actions & .jd-action-btn consolidated in styles.css */
 .jd-action-btn.is-danger {
-  color: var(--jd-cinnabar);
+  color: var(--vl-m-cinnabar);
   border-color: rgba(217, 107, 90, 0.34);
 }
 .jd-action-btn.is-danger:hover:not(:disabled) {
-  background: var(--jd-cinnabar-bg);
+  background: var(--vl-m-cinnabar-bg);
 }
 
 .jd-title-row {
@@ -158,7 +84,7 @@
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.32;
-  color: var(--jd-ink);
+  color: var(--vl-m-ink);
   text-align: left;
   min-width: 0;
   max-width: 100%;
@@ -169,7 +95,7 @@
   transition-timing-function: ease;
 }
 .jd-card-link:hover {
-  color: var(--jd-celadon);
+  color: var(--vl-m-celadon);
 }
 .jd-card-static {
   margin: 0;
@@ -177,7 +103,7 @@
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.32;
-  color: var(--jd-ink);
+  color: var(--vl-m-ink);
   overflow-wrap: break-word;
 }
 .jd-path-row {
@@ -187,69 +113,23 @@
   justify-content: space-between;
   gap: 4px 12px;
   font-size: 12px;
-  color: var(--jd-muted);
+  color: var(--vl-m-muted);
   overflow-wrap: anywhere;
   line-height: 1.4;
 }
 .jd-path-file {
-  color: var(--jd-ink-2);
+  color: var(--vl-m-ink-2);
   font-weight: 500;
 }
 .jd-rev-tag {
   font-size: 11.5px;
-  color: var(--jd-jade);
+  color: var(--vl-m-jade);
   font-weight: 500;
   white-space: nowrap;
 }
 
-/* Borderless 2px Celadon Underline Tabs */
 .jd-tabs {
-  display: flex;
-  align-items: center;
-  gap: 20px;
   margin-top: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.jd-tabs::-webkit-scrollbar { display: none; }
-.jd-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 7px 0 9px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--jd-muted);
-  white-space: nowrap;
-  transition-property: color;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-}
-.jd-tab:hover {
-  color: var(--jd-ink);
-}
-.jd-tab.is-active {
-  color: var(--jd-ink);
-  font-weight: 600;
-}
-.jd-tab.is-active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: var(--jd-celadon);
-}
-.jd-tab-count {
-  font-size: 11.5px;
-  font-weight: 400;
-  color: var(--jd-muted);
-  font-variant-numeric: tabular-nums;
-}
-.jd-tab.is-active .jd-tab-count {
-  color: var(--jd-celadon);
 }
 
 /* === Open Hairline Body === */
@@ -264,7 +144,7 @@
   flex-direction: column;
   gap: 12px;
   padding-bottom: 18px;
-  border-bottom: 1px solid var(--jd-line);
+  border-bottom: 1px solid var(--vl-m-line);
 }
 .jd-timing-top {
   display: flex;
@@ -278,7 +158,7 @@
   font-weight: 600;
   letter-spacing: -0.025em;
   line-height: 1.2;
-  color: var(--jd-ink);
+  color: var(--vl-m-ink);
   font-variant-numeric: tabular-nums;
 }
 .jd-duration-main small {
@@ -286,7 +166,7 @@
   font-size: 12px;
   font-weight: 400;
   letter-spacing: 0;
-  color: var(--jd-muted);
+  color: var(--vl-m-muted);
 }
 .jd-meta-strip {
   display: flex;
@@ -294,11 +174,11 @@
   align-items: center;
   gap: 5px 12px;
   font-size: 12px;
-  color: var(--jd-muted);
+  color: var(--vl-m-muted);
   font-variant-numeric: tabular-nums;
 }
 .jd-meta-strip strong {
-  color: var(--jd-ink-2);
+  color: var(--vl-m-ink-2);
   font-weight: 500;
 }
 .jd-drawer .gantt-wrap {
@@ -310,7 +190,7 @@
 .jd-drawer .gantt-legend {
   gap: 6px 14px;
   font-size: 11.5px;
-  color: var(--jd-muted);
+  color: var(--vl-m-muted);
 }
 
 /* Flat Failure Notice */
@@ -318,9 +198,9 @@
   margin-top: 16px;
   padding: 11px 14px;
   border-radius: 8px;
-  background: var(--jd-cinnabar-bg);
+  background: var(--vl-m-cinnabar-bg);
   border: 1px solid rgba(217, 107, 90, 0.28);
-  color: var(--jd-cinnabar);
+  color: var(--vl-m-cinnabar);
 }
 .jd-failure-notice strong {
   display: block;
@@ -356,12 +236,7 @@
   gap: 8px;
   min-width: 0;
 }
-.jd-eyebrow {
-  font-size: 11.5px;
-  font-weight: 500;
-  letter-spacing: 0.03em;
-  color: var(--jd-muted);
-}
+
 .jd-att-tabs {
   display: inline-flex;
   flex-wrap: wrap;
@@ -375,9 +250,9 @@
   height: 26px;
   padding: 0 9px;
   border-radius: 6px;
-  border: 1px solid var(--jd-line);
+  border: 1px solid var(--vl-m-line);
   background: transparent;
-  color: var(--jd-muted);
+  color: var(--vl-m-muted);
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
@@ -386,13 +261,13 @@
   transition-timing-function: ease;
 }
 .jd-att-tab:hover {
-  background: var(--jd-wash);
-  color: var(--jd-ink);
+  background: var(--vl-m-wash);
+  color: var(--vl-m-ink);
 }
 .jd-att-tab.is-active {
-  background: var(--jd-wash-2);
-  border-color: var(--jd-line-strong);
-  color: var(--jd-ink);
+  background: var(--vl-m-wash-2);
+  border-color: var(--vl-m-line-strong);
+  color: var(--vl-m-ink);
 }
 .jd-att-meta {
   display: inline-flex;
@@ -400,7 +275,7 @@
   align-items: center;
   gap: 6px 10px;
   font-size: 11.5px;
-  color: var(--jd-muted);
+  color: var(--vl-m-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -416,22 +291,22 @@
 }
 .jd-drawer .job-step-node.is-passed {
   border-color: rgba(79, 168, 147, 0.55);
-  background: var(--jd-jade-bg);
-  color: var(--jd-jade);
+  background: var(--vl-m-jade-bg);
+  color: var(--vl-m-jade);
 }
 [data-theme="light"] .jd-drawer .job-step-node.is-passed {
   border-color: rgba(47, 125, 109, 0.5);
 }
 .jd-drawer .job-step-node.is-running {
-  border-color: var(--jd-celadon);
-  background: var(--jd-celadon-bg);
-  color: var(--jd-celadon);
-  box-shadow: 0 0 0 3px var(--jd-celadon-bg);
+  border-color: var(--vl-m-celadon);
+  background: var(--vl-m-celadon-bg);
+  color: var(--vl-m-celadon);
+  box-shadow: 0 0 0 3px var(--vl-m-celadon-bg);
 }
 .jd-drawer .job-step-rail {
   width: 1px;
   margin: 4px 0;
-  background: var(--jd-line);
+  background: var(--vl-m-line);
 }
 .jd-drawer .job-step-rail.is-passed {
   background: rgba(79, 168, 147, 0.34);
@@ -445,31 +320,31 @@
 }
 .jd-drawer .job-step-row.is-passed .job-step-label {
   font-weight: 500;
-  color: var(--jd-ink-2);
+  color: var(--vl-m-ink-2);
 }
 .jd-drawer .job-step-row.is-running .job-step-label {
   font-weight: 600;
-  color: var(--jd-ink);
+  color: var(--vl-m-ink);
 }
 .jd-drawer .job-step-row.is-running .job-step-count {
-  color: var(--jd-celadon);
+  color: var(--vl-m-celadon);
 }
 .jd-drawer .job-step-detail {
-  color: var(--jd-muted);
+  color: var(--vl-m-muted);
 }
 .jd-drawer .job-step-progress-track {
   height: 3px;
   margin-top: 3px;
-  background: var(--jd-wash-2);
+  background: var(--vl-m-wash-2);
 }
 .jd-drawer .job-step-progress-fill {
-  background: var(--jd-celadon);
+  background: var(--vl-m-celadon);
 }
 
 /* === Streaming Log Terminal Toolbar === */
 .jd-log-toolbar {
   padding: 9px 24px;
-  border-bottom: 1px solid var(--jd-line);
+  border-bottom: 1px solid var(--vl-m-line);
   background: transparent;
   display: flex;
   flex-wrap: wrap;
@@ -479,40 +354,24 @@
 }
 .jd-log-scope {
   padding: 8px 24px;
-  border-bottom: 1px solid var(--jd-line);
+  border-bottom: 1px solid var(--vl-m-line);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 .jd-tool-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
   height: 26px;
   padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--jd-line-strong);
-  background: transparent;
-  color: var(--jd-muted);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition-property: background-color, border-color, color, transform;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
 }
 .jd-tool-btn:hover:not(:disabled) {
-  background: var(--jd-wash);
-  color: var(--jd-ink);
-}
-.jd-tool-btn:active:not(:disabled) {
-  transform: scale(0.96);
+  background: var(--vl-m-wash);
+  color: var(--vl-m-ink);
 }
 .jd-tool-btn.is-active {
-  background: var(--jd-celadon-bg);
-  border-color: var(--jd-celadon);
-  color: var(--jd-ink);
+  background: var(--vl-m-celadon-bg);
+  border-color: var(--vl-m-celadon);
+  color: var(--vl-m-ink);
 }
 .jd-drawer .mission-terminal-pre {
   padding-inline: 24px;

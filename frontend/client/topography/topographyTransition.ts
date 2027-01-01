@@ -1,3 +1,5 @@
+import { clamp, lerp, smoothstep } from "../math";
+
 export type Vec3Tuple = [number, number, number];
 
 export interface TopoZoomThresholds {
@@ -18,7 +20,7 @@ export interface TopoProjectedProjectAnchor {
   aim: Vec3Tuple;
 }
 
-export interface TopoProjectedSpringAnchor {
+interface TopoProjectedSpringAnchor {
   x: number;
   y: number;
   visible: boolean;
@@ -28,7 +30,7 @@ export type TopoZoomLatch =
   | { kind: "spring" }
   | { kind: "project"; projectId: string };
 
-export type TopoResolvedAnchor =
+type TopoResolvedAnchor =
   | { kind: "spring"; aim: Vec3Tuple }
   | { kind: "project"; projectId: string; aim: Vec3Tuple };
 
@@ -47,7 +49,7 @@ export interface TopoFlight {
   toTarget: Vec3Tuple;
 }
 
-export interface TopoFlightPose {
+interface TopoFlightPose {
   azimuth: number;
   elevation: number;
   span: number;
@@ -68,15 +70,7 @@ export interface SavedTopographyView {
 
 export const ZOOM_LATCH_WINDOW_MS = 450;
 
-const clamp = (x: number, min: number, max: number) => Math.max(min, Math.min(max, x));
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const smoothstep = (edge0: number, edge1: number, x: number) => {
-  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
-};
-
-export function shortestAzimuthTarget(fromAzimuth: number, rawToAzimuth: number): number {
+function shortestAzimuthTarget(fromAzimuth: number, rawToAzimuth: number): number {
   return fromAzimuth + Math.atan2(Math.sin(rawToAzimuth - fromAzimuth), Math.cos(rawToAzimuth - fromAzimuth));
 }
 

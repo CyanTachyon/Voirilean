@@ -14,7 +14,7 @@ import {
 import { apiFetch } from "../api";
 import { confirmDialog } from "../DialogHost";
 import { JOB_PHASE_LABELS, jobKindShortLabel } from "../domain";
-import { clockTime, formatBytes, formatSandboxMemMb } from "../format";
+import { clockTime, compactSpan, formatBytes, formatSandboxMemMb } from "../format";
 import { SkeletonLines, VlCheckbox, VlSelect } from "../FormControls";
 import { useKeyedAction } from "../hooks";
 import { Modal } from "../Modal";
@@ -49,12 +49,6 @@ interface ComputeGridViewProps {
 }
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const compactSpan = (sec: number): string => {
-  const s = Math.max(60, Math.round(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${Math.max(1, m)}m`;
-};
 
 function buildPolyline(
   points: MonitorPoint[],
@@ -1017,10 +1011,7 @@ export function ComputeGridView({
                         <div className="grid-lane-body">
                           {node.activeJobs.map((job, jobIdx) => {
                             const phaseKey = job.phase.toLowerCase();
-                            const phaseText =
-                              JOB_PHASE_LABELS[phaseKey] ||
-                              ({ building: "编译中", auditing: "审计中", compiling: "编译中", queued: "排队中" } as Record<string, string>)[phaseKey] ||
-                              job.phase;
+                            const phaseText = JOB_PHASE_LABELS[phaseKey] || job.phase;
                             const kindShort = jobKindShortLabel(job.kind);
                             const jobLabel = job.cardCode ? `${job.projectId}:${job.cardCode}` : job.id.slice(0, 8);
                             return (

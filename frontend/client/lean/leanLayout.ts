@@ -1,4 +1,6 @@
+import { clamp, GOLDEN_ANGLE, TAU } from "../math";
 import type { LeanModule } from "../schema";
+import { hashStr } from "../spatial/cardHierarchy";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
 import { buildModuleImportEdges, classifyModuleLayer, type ModuleLayer } from "./LeanShared";
 
@@ -32,13 +34,12 @@ export interface LeanBloomEdge {
   toId: string;
   fromDepthNorm: number;
   toDepthNorm: number;
-  crossBranch: boolean;
   depthSpan: number;
   weight: number;
   backbone: boolean;
 }
 
-export interface LeanBloomSector {
+interface LeanBloomSector {
   key: string;
   label: string;
   startAngle: number;
@@ -60,17 +61,15 @@ export interface LeanBloomLayout {
   landmarkIndices: number[];
 }
 
-export interface DirectionalCone {
+interface DirectionalCone {
   upstreamNodes: Set<number>;
   downstreamNodes: Set<number>;
   upstreamEdges: LeanBloomEdge[];
   downstreamEdges: LeanBloomEdge[];
 }
 
-const GOLDEN_ANGLE = 2.399963229728653;
 const MAX_SECTORS = 10;
 const SECTOR_GAP_RAD = 0.045;
-const TAU = Math.PI * 2;
 
 const DEPTH_STOPS_LIGHT: ReadonlyArray<[number, number, number]> = [
   [154 / 255, 108 / 255, 66 / 255],
@@ -112,10 +111,6 @@ const ROLE_RGB_DARK: Record<ModuleLayer, [number, number, number]> = {
   docs: [141 / 255, 152 / 255, 168 / 255],
 };
 
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
-}
-
 function lerpStops(stops: ReadonlyArray<[number, number, number]>, t: number): [number, number, number] {
   const s = clamp(t, 0, 0.9999) * (stops.length - 1);
   const i = Math.floor(s);
@@ -130,12 +125,7 @@ function lerpStops(stops: ReadonlyArray<[number, number, number]>, t: number): [
 }
 
 function hashUnit(text: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return ((h >>> 0) % 10000) / 10000;
+  return (hashStr(text) % 10000) / 10000;
 }
 
 function extractBranchKey(mod: LeanModule, layer: ModuleLayer): string {
@@ -487,7 +477,6 @@ export function buildLeanBloomLayout(modules: readonly LeanModule[]): LeanBloomL
       toId: b.id,
       fromDepthNorm: a.depthNorm,
       toDepthNorm: b.depthNorm,
-      crossBranch,
       depthSpan,
       weight,
       backbone: false,

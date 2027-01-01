@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { middleTruncate } from "../format";
 import { DagZoomControls } from "../FormControls";
-import { useMediaQuery } from "../hooks";
+import { prefersReducedMotion, smoothstep } from "../math";
 import {
   bindTouchAndWindowReset,
   clampPinchRatio,
@@ -61,7 +61,6 @@ type MicroLayoutSnapshot = {
   nodesList: MicroNode[];
   bounds: { minX: number; maxX: number; minY: number; maxY: number };
   headers: { layer: ModuleLayer; label: string; countText: string; x: number }[];
-  maxDecls: number;
 };
 type MacroCluster = {
   key: string;
@@ -90,9 +89,7 @@ type MacroClusterData = {
   height: number;
   cardW: number;
   cardH: number;
-  maxDecls: number;
   isPortrait: boolean;
-  modToCluster: Map<string, string>;
 };
 type EdgeItem = { from: string; to: string };
 type MicroAdj = { up: EdgeItem[]; down: EdgeItem[]; neighbors: Set<string> };
@@ -125,11 +122,6 @@ function easeOutCubic(t: number): number {
   return 1 - (1 - u) * (1 - u) * (1 - u);
 }
 
-function smoothstep(a: number, b: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - a) / Math.max(1e-5, b - a)));
-  return t * t * (3 - 2 * t);
-}
-
 function parseHexRgb(c: string): [number, number, number] | null {
   const m = /^#([0-9a-f]{6})$/i.exec(c.trim());
   if (!m) return null;
@@ -151,6 +143,55 @@ function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h
   ctx.arcTo(x, y + h, x, y, rr);
   ctx.arcTo(x, y, x + w, y, rr);
   ctx.closePath();
+}
+
+function spectralPalette(tTheme: ThemeMode) {
+  const isLight = tTheme === "light";
+  return {
+    isLight,
+    edgeOut: isLight ? "#2F7D6D" : "#4FA893",
+    edgeIn: isLight ? "#4A6B82" : "#7EA6C2",
+    baseEdge: isLight ? "rgba(29,35,43,0.34)" : "rgba(238,241,245,0.28)",
+    hairline: isLight ? "rgba(29,35,43,0.12)" : "rgba(238,241,245,0.11)",
+    trackBg: isLight ? "rgba(29,35,43,0.08)" : "rgba(238,241,245,0.08)",
+    text1: isLight ? "#1D232B" : "#EEF1F5",
+    text2: isLight ? "#586270" : "#A6B0BE",
+    text3: isLight ? "#647080" : "#8D98A8",
+  };
+}
+
+function drawCardShell(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  layer: ModuleLayer,
+  tTheme: ThemeMode,
+  emphasized: boolean,
+  alpha: number,
+  haloOuter: number,
+  haloInner: number,
+  strokeEmphAlpha: number,
+): string {
+  const lc = layerColor(layer, tTheme);
+  if (emphasized) {
+    ctx.fillStyle = lc;
+    ctx.globalAlpha = alpha * haloOuter;
+    rrect(ctx, x - 6, y - 6, w + 12, h + 12, 12);
+    ctx.fill();
+    ctx.globalAlpha = alpha * haloInner;
+    rrect(ctx, x - 3, y - 3, w + 6, h + 6, 9);
+    ctx.fill();
+  }
+  ctx.globalAlpha = alpha;
+  rrect(ctx, x, y, w, h, 7);
+  ctx.fillStyle = layerWashFill(layer, tTheme, emphasized);
+  ctx.fill();
+  ctx.strokeStyle = hexAlpha(lc, emphasized ? strokeEmphAlpha : 0.34);
+  ctx.lineWidth = emphasized ? 1.5 : 1;
+  ctx.stroke();
+  return lc;
 }
 
 function drawZoomAwareArrow(
@@ -276,7 +317,7 @@ function computeMicroLayout(activeModules: LeanModule[]): MicroLayoutSnapshot {
         : null;
     })
     .filter((x): x is { layer: ModuleLayer; label: string; countText: string; x: number } => Boolean(x));
-  return { positions, nodesList, bounds, headers, maxDecls };
+  return { positions, nodesList, bounds, headers };
 }
 
 function buildMicroAdjacency(edges: readonly EdgeItem[]): Map<string, MicroAdj> {
@@ -362,10 +403,6 @@ function traceEdgeCurve(
   return { x2, y2, cpx2, cpy2 };
 }
 
-function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-}
-
 export function LeanSpectralGraph2D({
   projectId,
   theme = "dark",
@@ -387,7 +424,6 @@ export function LeanSpectralGraph2D({
   const [focusedCluster, setFocusedCluster] = useState<{ key: string; label: string; modIds: Set<string> } | null>(null);
   const [matchStepIdx, setMatchStepIdx] = useState(0);
   const [wrapSize, setWrapSize] = useState({ w: 1200, h: 620 });
-  const isTouchLike = useMediaQuery("(pointer: coarse), (max-width: 768px)");
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -438,11 +474,8 @@ export function LeanSpectralGraph2D({
     sync();
     const ro = new ResizeObserver(sync);
     ro.observe(el);
-    const mo = new MutationObserver(() => scheduleDrawRef.current());
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
       ro.disconnect();
-      mo.disconnect();
     };
   }, []);
 
@@ -514,8 +547,6 @@ export function LeanSpectralGraph2D({
     const layers: ModuleLayer[] = ["specs", "impl", "targets", "docs"];
     const rawPlaced: (RawCluster & { x: number; y: number; cx: number; cy: number })[] = [];
     const headers: { layer: ModuleLayer; label: string; countText: string; x: number; y: number }[] = [];
-    const layerTitle = (l: ModuleLayer) =>
-      l === "specs" ? "Specs 规约层" : l === "impl" ? "Impl 实现层" : l === "docs" ? "Docs 笔记草稿" : "Targets 目标层";
     let cursorX = padX;
     let cursorY = 26;
     let placedLayer = false;
@@ -552,7 +583,7 @@ export function LeanSpectralGraph2D({
       if (isPortraitMacro) {
         if (placedLayer) cursorY += layerGap;
         placedLayer = true;
-        headers.push({ layer: l, label: layerTitle(l), countText: list.reduce((acc, c) => acc + c.count, 0).toLocaleString(), x: padX, y: cursorY });
+        headers.push({ layer: l, label: layerColumnLabel(l), countText: list.reduce((acc, c) => acc + c.count, 0).toLocaleString(), x: padX, y: cursorY });
         cursorY += 18;
         const rows = Math.ceil(list.length / 2);
         list.forEach((c, idx) => {
@@ -564,7 +595,7 @@ export function LeanSpectralGraph2D({
       } else {
         if (placedLayer) cursorX += layerGap;
         placedLayer = true;
-        headers.push({ layer: l, label: layerTitle(l), countText: list.reduce((acc, c) => acc + c.count, 0).toLocaleString(), x: cursorX, y: 26 });
+        headers.push({ layer: l, label: layerColumnLabel(l), countText: list.reduce((acc, c) => acc + c.count, 0).toLocaleString(), x: cursorX, y: 26 });
         for (let off = 0; off < list.length; off += maxMacroRows) {
           const col = list.slice(off, off + maxMacroRows);
           if (col.length > maxRowsUsed) maxRowsUsed = col.length;
@@ -618,7 +649,7 @@ export function LeanSpectralGraph2D({
     const height = isPortraitMacro
       ? Math.max(200, cursorY + 12)
       : Math.max(200, startY + maxRowsUsed * rowStep + 28);
-    return { clusters, byKey, incidentByKey, edges, headers, width, height, cardW: MACRO_W, cardH: MACRO_H, maxDecls, isPortrait: isPortraitMacro, modToCluster };
+    return { clusters, byKey, incidentByKey, edges, headers, width, height, cardW: MACRO_W, cardH: MACRO_H, isPortrait: isPortraitMacro };
   }, [visibleModules, isPortraitMacro]);
 
   const showMacroClusters = Boolean(macroClusterData && !focusedCluster && !searchMatchedIds && forceMacro);
@@ -704,15 +735,7 @@ export function LeanSpectralGraph2D({
       pivotScreen?: { sx: number; sy: number },
     ) => {
       if (layerAlpha <= 0.015) return;
-      const isLight = tTheme === "light";
-      const edgeOut = isLight ? "#2F7D6D" : "#4FA893";
-      const edgeIn = isLight ? "#4A6B82" : "#7EA6C2";
-      const baseEdge = isLight ? "rgba(29,35,43,0.34)" : "rgba(238,241,245,0.28)";
-      const hairline = isLight ? "rgba(29,35,43,0.12)" : "rgba(238,241,245,0.11)";
-      const trackBg = isLight ? "rgba(29,35,43,0.08)" : "rgba(238,241,245,0.08)";
-      const text1 = isLight ? "#1D232B" : "#EEF1F5";
-      const text2 = isLight ? "#586270" : "#A6B0BE";
-      const text3 = isLight ? "#647080" : "#8D98A8";
+      const { isLight, edgeOut, edgeIn, baseEdge, hairline, trackBg, text1, text2, text3 } = spectralPalette(tTheme);
       const drawText = layerAlpha >= 0.16 && data.cardH * cam.scale * scaleMul >= 14;
       const incidentSet = hovKey ? data.incidentByKey.get(hovKey) : undefined;
 
@@ -797,23 +820,10 @@ export function LeanSpectralGraph2D({
       for (const c of data.clusters) {
         const isHov = hovKey === c.key;
         const a = layerAlpha * (!incidentSet || incidentSet.has(c.key) ? 1 : 0.34);
-        const lc = layerColor(c.layer, tTheme);
-        if (isHov) {
-          ctx.fillStyle = lc;
-          ctx.globalAlpha = a * (isLight ? 0.07 : 0.11);
-          rrect(ctx, c.x - 6, c.y - 6, data.cardW + 12, data.cardH + 12, 12);
-          ctx.fill();
-          ctx.globalAlpha = a * (isLight ? 0.14 : 0.2);
-          rrect(ctx, c.x - 3, c.y - 3, data.cardW + 6, data.cardH + 6, 9);
-          ctx.fill();
-        }
-        ctx.globalAlpha = a;
-        rrect(ctx, c.x, c.y, data.cardW, data.cardH, 7);
-        ctx.fillStyle = layerWashFill(c.layer, tTheme, isHov);
-        ctx.fill();
-        ctx.strokeStyle = hexAlpha(lc, isHov ? 0.9 : 0.34);
-        ctx.lineWidth = isHov ? 1.5 : 1;
-        ctx.stroke();
+        const lc = drawCardShell(
+          ctx, c.x, c.y, data.cardW, data.cardH, c.layer, tTheme, isHov, a,
+          isLight ? 0.07 : 0.11, isLight ? 0.14 : 0.2, 0.9,
+        );
 
         ctx.fillStyle = lc;
         ctx.beginPath();
@@ -859,15 +869,7 @@ export function LeanSpectralGraph2D({
       pivotScreen?: { sx: number; sy: number },
     ) => {
       if (layerAlpha <= 0.015) return;
-      const isLight = tTheme === "light";
-      const edgeOut = isLight ? "#2F7D6D" : "#4FA893";
-      const edgeIn = isLight ? "#4A6B82" : "#7EA6C2";
-      const baseEdge = isLight ? "rgba(29,35,43,0.34)" : "rgba(238,241,245,0.28)";
-      const hairline = isLight ? "rgba(29,35,43,0.12)" : "rgba(238,241,245,0.11)";
-      const trackBg = isLight ? "rgba(29,35,43,0.08)" : "rgba(238,241,245,0.08)";
-      const text1 = isLight ? "#1D232B" : "#EEF1F5";
-      const text2 = isLight ? "#586270" : "#A6B0BE";
-      const text3 = isLight ? "#647080" : "#8D98A8";
+      const { isLight, edgeOut, edgeIn, baseEdge, hairline, trackBg, text1, text2, text3 } = spectralPalette(tTheme);
       const activeId = hovId || selectedId;
       const effScale = cam.scale * scaleMul;
 
@@ -1000,24 +1002,10 @@ export function LeanSpectralGraph2D({
         const inSearch = !searchIds || searchIds.has(id);
         const inHov = !hovAdj || hovAdj.neighbors.has(id);
         const a = layerAlpha * (isSel ? 1 : inCone && inSearch && inHov ? 1 : 0.36);
-        const lc = layerColor(mn.layer, tTheme);
-
-        if (isSel) {
-          ctx.fillStyle = lc;
-          ctx.globalAlpha = a * (isLight ? 0.075 : 0.11);
-          rrect(ctx, mn.x - 6, mn.y - 6, MICRO_W + 12, MICRO_H + 12, 12);
-          ctx.fill();
-          ctx.globalAlpha = a * (isLight ? 0.15 : 0.21);
-          rrect(ctx, mn.x - 3, mn.y - 3, MICRO_W + 6, MICRO_H + 6, 9);
-          ctx.fill();
-        }
-        ctx.globalAlpha = a;
-        rrect(ctx, mn.x, mn.y, MICRO_W, MICRO_H, 7);
-        ctx.fillStyle = layerWashFill(mn.layer, tTheme, isSel);
-        ctx.fill();
-        ctx.strokeStyle = hexAlpha(lc, isSel ? 0.92 : 0.34);
-        ctx.lineWidth = isSel ? 1.5 : 1;
-        ctx.stroke();
+        const lc = drawCardShell(
+          ctx, mn.x, mn.y, MICRO_W, MICRO_H, mn.layer, tTheme, isSel, a,
+          isLight ? 0.075 : 0.11, isLight ? 0.15 : 0.21, 0.92,
+        );
 
         ctx.fillStyle = lc;
         ctx.beginPath();

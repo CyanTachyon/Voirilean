@@ -4,7 +4,6 @@ import { ArrowUp, Bot, Brain, Check, ChevronRight, Cpu, Eye, MemoryStick, Play, 
 import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
 import { isProjectAdmin } from "../domain";
 import { clockTimeMs, errorMessage, formatSandboxMemMb, formatTokens, liveDuration } from "../format";
-export { formatTokens };
 import { VlCheckbox, VlSelect } from "../FormControls";
 import { useDismissibleLayer, useKeyedAction, useNowSec } from "../hooks";
 import { renderMarkdownMath, sanitizeReadingHtml } from "../math";

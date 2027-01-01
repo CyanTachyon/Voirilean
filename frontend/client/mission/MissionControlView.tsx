@@ -26,30 +26,37 @@ import { fetchAgentRunsPage, fetchOperationsHistory } from "../api";
 import {
   canCancelJob as canUserCancelJob,
   CARD_KIND_LABELS,
+  FORMAL_JOB_KINDS,
   isActiveJobState,
   isProjectAdmin,
-  JOB_PHASE_PROGRESS,
+  isQueuedJobState,
   jobDisplayStateLabel,
   jobKindShortLabel,
-  jobStateLabel,
-  jobStateTone,
-  LAKE_COMPILE_STEP_LABELS,
+  jobStateMineralTone,
   patchJobProgressRow,
 } from "../domain";
 import {
   clockTime,
-  computeProgressPercent,
   durationMs,
-  errorMessage,
   finishedJobDurationMs,
   formatDateTime,
   formatProgressPercent,
+  formatTokens,
   matchesQuery,
   middleTruncate,
   middleTruncatePath,
 } from "../format";
 import { SearchInput, VlCheckbox, VlSelect } from "../FormControls";
-import { promptCancelJob, promptForceCloseSession, useDismissibleLayer, useKeyedAction, useMediaQuery, useNowSec } from "../hooks";
+import {
+  promptCancelJob,
+  promptForceCloseSession,
+  useDismissibleLayer,
+  useInfiniteSseSlice,
+  useKeyedAction,
+  useMediaQuery,
+  useNowSec,
+  usePopoverDismiss,
+} from "../hooks";
 import { replaceQueryParams } from "../navigation";
 import { toast } from "../ToastHost";
 import { InlineMathText } from "../RenderedMathView";
@@ -63,16 +70,14 @@ import type {
   OpsJobRow,
   ProjectSummary,
   ReadyCardRow,
-  Slice,
   UserProfile,
 } from "../schema";
-import { useSseEvents, useSseResource } from "../useSseEvents";
+import { useSseResource } from "../useSseEvents";
 import {
   agentRunElapsedSec,
   agentStatusBadge,
   applyAgentRunStep,
   formatAgentStopReason,
-  formatTokens,
   isAgentRunActive,
   roundOutcomeMeta,
   totalRunTokens,
@@ -81,9 +86,12 @@ import {
 import {
   CardKindGlyph,
   CardStatusRing,
+  computeJobStageProgress,
+  computeJobTimingSegments,
   formatCompactElapsed,
   formatModelShort,
   inferModelFamily,
+  JobStageBar,
   MODEL_FAMILY_LABELS,
   ModelBrandIcon,
   resolveDispatchCardStatus,
@@ -99,7 +107,6 @@ import { MissionAnalyticsTab } from "./MissionAnalyticsTab";
 const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed", "agent_runs_changed"] as const;
 const HISTORY_EVENTS = ["jobs_changed"] as const;
 const AGENT_EVENTS = ["agent_runs_changed"] as const;
-const FORMAL_JOB_KINDS = new Set(["ACCEPTANCE", "SPLIT_TYPECHECK", "TERMINAL_TYPECHECK", "REFUTATION_CHECK"]);
 const HISTORY_PAGE_SIZE = 50;
 const AGENT_PAGE_SIZE = 30;
 const LONG_RUN_WARN_SEC = 7200;
@@ -152,6 +159,19 @@ const SORT_LABELS: Record<SortBy, string> = {
   newest: "最新开始",
 };
 
+const HISTORY_STATE_LABELS: Record<HistoryStateFilter, string> = {
+  all: "全部结果",
+  succeeded: "已通过",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+const HISTORY_DOMINO_LABELS: Record<HistoryDominoFilter, string> = {
+  all: "全部",
+  true: "仅多米诺",
+  false: "非多米诺",
+};
+
 type UnifiedClaimItem = {
   kind: "claim";
   key: string;
@@ -201,17 +221,24 @@ function parseEpochSec(iso?: string | null): number {
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
 }
 
-function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
-  const parts = (
-    [["等待", j.waitMs], ["准备", j.prepareMs], ["构建", j.buildMs], ["审计", j.auditMs]] as const
-  )
-    .filter(([, v]) => v != null)
-    .map(([label, v]) => `${label} ${durationMs(v)}`);
-  return parts.length > 0 ? parts.join(" · ") : undefined;
-}
-
 function formatCompactCount(n: number): string {
   return n >= 10000 ? `${(n / 1000).toFixed(1)}k` : n.toLocaleString();
+}
+
+function AgentRunMetrics({ run, className }: { run: AgentRunSummary; className: string }) {
+  return (
+    <div className={className}>
+      <span>
+        步数 <b>{run.stepCount}/{run.maxSteps <= 0 ? "∞" : run.maxSteps}</b>
+      </span>
+      <span>
+        Token <b>{formatTokens(totalRunTokens(run))}</b>
+      </span>
+      <span>
+        完成 <b>{run.cardsCompleted}/{run.maxCards}</b>
+      </span>
+    </div>
+  );
 }
 
 function DispatchCardsSkeleton({ label }: { label: string }) {
@@ -260,201 +287,6 @@ function HistoryLedgerSkeleton({ label }: { label: string }) {
       ))}
     </div>
   );
-}
-
-function computeActiveCardProgress(j: OpsJobRow): { label: string; pct: number | null; countText?: string; fractionText?: string } {
-  const ph = (j.phase || "").toLowerCase();
-  const hasCounts =
-    j.activeStepProgressTotal != null &&
-    j.activeStepProgressTotal > 0 &&
-    j.activeStepProgressCurrent != null;
-  if (j.activeStepLabel) {
-    if (hasCounts) {
-      const pct = computeProgressPercent(j.activeStepProgressCurrent!, j.activeStepProgressTotal!);
-      const frac = `${j.activeStepProgressCurrent!.toLocaleString()} / ${j.activeStepProgressTotal!.toLocaleString()}`;
-      return {
-        label: j.activeStepLabel,
-        pct,
-        countText: `${frac} (${formatProgressPercent(pct)})`,
-        fractionText: `${frac} · ${formatProgressPercent(pct)}`,
-      };
-    }
-    if (LAKE_COMPILE_STEP_LABELS.has(j.activeStepLabel)) {
-      return { label: j.activeStepLabel, pct: 0, countText: "0%", fractionText: "0%" };
-    }
-    return { label: j.activeStepLabel, pct: null };
-  }
-  const fallback = JOB_PHASE_PROGRESS[ph];
-  if (fallback) {
-    return { label: fallback[1], pct: fallback[0], fractionText: formatProgressPercent(fallback[0]) };
-  }
-  return { label: jobStateLabel(j.state, j.kind), pct: null };
-}
-
-function useInfiniteSlice<T extends { id: string }>({
-  enabled,
-  scopeKey,
-  pageSize,
-  events,
-  authVersion,
-  fetchPage,
-  errorFallback,
-  onAgentRunStep,
-}: {
-  enabled: boolean;
-  scopeKey: string;
-  pageSize: number;
-  events: readonly string[];
-  authVersion: number;
-  fetchPage: (begin: number, count: number, signal: AbortSignal) => Promise<Slice<T>>;
-  errorFallback: string;
-  onAgentRunStep?: (event: AgentRunStepSseEvent) => void;
-}) {
-  const [items, setItems] = useState<T[]>([]);
-  const [totalSize, setTotalSize] = useState<number | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [initialLoading, setInitialLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState("");
-  const [loadedScope, setLoadedScope] = useState<string | null>(null);
-
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const fetchPageRef = useRef(fetchPage);
-  fetchPageRef.current = fetchPage;
-  const scopeKeyRef = useRef(scopeKey);
-  scopeKeyRef.current = scopeKey;
-  const loadedScopeRef = useRef<string | null>(null);
-  const nextBeginRef = useRef(0);
-  const loadingMoreRef = useRef(false);
-  const loadMoreAbortRef = useRef<AbortController | null>(null);
-
-  const refreshFirstPage = useCallback(async (signal: AbortSignal) => {
-    const scopeAtStart = scopeKeyRef.current;
-    if (loadedScopeRef.current !== scopeAtStart) setInitialLoading(true);
-    try {
-      const slice = await fetchPageRef.current(0, pageSize, signal);
-      if (signal.aborted || scopeKeyRef.current !== scopeAtStart) return;
-      const rows = slice.list;
-      setItems(prev => {
-        if (nextBeginRef.current <= pageSize || prev.length === 0) return rows;
-        const firstIds = new Set(rows.map(r => r.id));
-        return [...rows, ...prev.filter(r => !firstIds.has(r.id))];
-      });
-      if (nextBeginRef.current < rows.length) nextBeginRef.current = rows.length;
-      setTotalSize(slice.totalSize);
-      setHasMore(rows.length > 0 && nextBeginRef.current < slice.totalSize);
-      setError("");
-      loadedScopeRef.current = scopeAtStart;
-      setLoadedScope(scopeAtStart);
-    } catch (err) {
-      if (!signal.aborted && scopeKeyRef.current === scopeAtStart) {
-        setError(errorMessage(err) || errorFallback);
-      }
-    } finally {
-      if (scopeKeyRef.current === scopeAtStart) setInitialLoading(false);
-    }
-  }, [pageSize, errorFallback]);
-
-  const sse = useSseEvents({
-    enabled,
-    events,
-    authVersion,
-    onRefresh: refreshFirstPage,
-    onAgentRunStep,
-  });
-
-  const prevScopeRef = useRef(scopeKey);
-  useEffect(() => {
-    if (prevScopeRef.current === scopeKey) return;
-    prevScopeRef.current = scopeKey;
-    loadMoreAbortRef.current?.abort();
-    loadMoreAbortRef.current = null;
-    loadingMoreRef.current = false;
-    nextBeginRef.current = 0;
-    setItems([]);
-    setTotalSize(null);
-    setHasMore(false);
-    setLoadingMore(false);
-    setError("");
-    if (enabled) void sse.refresh(true);
-  }, [scopeKey, enabled, sse.refresh]);
-
-  useEffect(() => () => { loadMoreAbortRef.current?.abort(); }, []);
-
-  const loadMore = useCallback(async () => {
-    if (!enabled || loadingMoreRef.current || !hasMore) return;
-    const scopeAtStart = scopeKeyRef.current;
-    const reqBegin = nextBeginRef.current;
-    loadMoreAbortRef.current?.abort();
-    const ac = new AbortController();
-    loadMoreAbortRef.current = ac;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
-    setError("");
-    try {
-      const slice = await fetchPageRef.current(reqBegin, pageSize, ac.signal);
-      if (ac.signal.aborted || scopeKeyRef.current !== scopeAtStart) return;
-      const rows = slice.list;
-      setItems(prev => {
-        if (rows.length === 0) return prev;
-        const seen = new Set(prev.map(r => r.id));
-        const merged = [...prev];
-        for (const r of rows) {
-          if (!seen.has(r.id)) {
-            seen.add(r.id);
-            merged.push(r);
-          }
-        }
-        return merged;
-      });
-      const nextBegin = slice.begin + rows.length;
-      nextBeginRef.current = nextBegin;
-      setTotalSize(slice.totalSize);
-      setHasMore(rows.length > 0 && nextBegin < slice.totalSize);
-    } catch (err) {
-      if (!ac.signal.aborted && scopeKeyRef.current === scopeAtStart) {
-        setError(errorMessage(err) || errorFallback);
-      }
-    } finally {
-      if (scopeKeyRef.current === scopeAtStart) {
-        loadingMoreRef.current = false;
-        setLoadingMore(false);
-      }
-    }
-  }, [enabled, hasMore, pageSize, errorFallback]);
-
-  useEffect(() => {
-    if (!enabled || !hasMore || error) return;
-    const el = sentinelRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(e => e.isIntersecting) && !loadingMoreRef.current) {
-          void loadMore();
-        }
-      },
-      { root: null, rootMargin: "280px 0px", threshold: 0 },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [enabled, hasMore, error, loadMore, items.length]);
-
-  return {
-    items,
-    setItems,
-    totalSize,
-    hasMore,
-    initialLoading,
-    loadingMore,
-    error,
-    loaded: loadedScope === scopeKey,
-    sentinelRef,
-    loadMore,
-    retry: () => {
-      if (items.length === 0) void sse.refresh(true);
-      else void loadMore();
-    },
-  };
 }
 
 function InfiniteListFooter({
@@ -591,33 +423,8 @@ export function MissionControlView({
     });
   }, [view, sourceFilter, searchQuery]);
 
-  // Dismiss popover on outside mousedown or Escape (ignoring clicks inside portaled VlSelect popovers)
-  useEffect(() => {
-    if (!filterPopoverOpen && !historyFilterOpen) return;
-    const onMouseDown = (ev: MouseEvent) => {
-      const target = ev.target as Element | null;
-      if (!target) return;
-      if (target.closest(".vl-select-popover")) return;
-      if (filterPopoverOpen && !filterWrapRef.current?.contains(target)) {
-        setFilterPopoverOpen(false);
-      }
-      if (historyFilterOpen && !historyFilterWrapRef.current?.contains(target)) {
-        setHistoryFilterOpen(false);
-      }
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key !== "Escape") return;
-      if (document.querySelector(".vl-select-popover")) return;
-      setFilterPopoverOpen(false);
-      setHistoryFilterOpen(false);
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [filterPopoverOpen, historyFilterOpen]);
+  usePopoverDismiss(filterPopoverOpen, filterWrapRef, () => setFilterPopoverOpen(false));
+  usePopoverDismiss(historyFilterOpen, historyFilterWrapRef, () => setHistoryFilterOpen(false));
 
   const { busyKey: busyOpsKey, run: runOps } = useKeyedAction();
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
@@ -658,12 +465,13 @@ export function MissionControlView({
     });
 
   const historyScopeKey = `${projectFilter}:${historySub}:${historyStateFilter}:${historyDominoFilter}:${debouncedQuery}:${authVersion}`;
-  const historyList = useInfiniteSlice<OpsJobRow>({
+  const historyList = useInfiniteSseSlice<OpsJobRow>({
     enabled: view === "history",
     scopeKey: historyScopeKey,
     pageSize: HISTORY_PAGE_SIZE,
     events: HISTORY_EVENTS,
     authVersion,
+    observeSentinel: true,
     errorFallback: "加载历史作业失败",
     fetchPage: useCallback(
       (begin, count, signal) =>
@@ -701,12 +509,13 @@ export function MissionControlView({
   const agentQueryParam = showFinishedManaged ? debouncedQuery || undefined : undefined;
   const agentScopeKey = `${agentStatusParam}:${showFinishedManaged && onlyMyAgents ? "mine" : "all"}:${agentQueryParam || ""}:${authVersion}`;
 
-  const agentList = useInfiniteSlice<AgentRunSummary>({
+  const agentList = useInfiniteSseSlice<AgentRunSummary>({
     enabled: view === "board",
     scopeKey: agentScopeKey,
     pageSize: AGENT_PAGE_SIZE,
     events: AGENT_EVENTS,
     authVersion,
+    observeSentinel: true,
     errorFallback: "加载托管 Agent 运行记录失败",
     onAgentRunStep: handleAgentRunStep,
     fetchPage: useCallback(
@@ -731,17 +540,6 @@ export function MissionControlView({
     ),
   });
   agentRunsSetItemsRef.current = agentList.setItems;
-
-  const handleOpenCardFromMission = useCallback(
-    (
-      cardCode: string,
-      projectId?: string,
-      opts?: { tab?: "overview" | "sessions" | "notes"; highlightJobId?: string; highlightSessionId?: string | null },
-    ) => {
-      onOpenCardDossier(cardCode, projectId, opts);
-    },
-    [onOpenCardDossier],
-  );
 
   const activeJobsAll = ops?.activeJobs || [];
 
@@ -768,8 +566,7 @@ export function MissionControlView({
       else map.set(j.sessionId, [j]);
     }
     const jobPriority = (j: OpsJobRow) => {
-      const s = j.state.toLowerCase();
-      const queued = s === "queued" || s === "dispatching";
+      const queued = isQueuedJobState(j.state);
       const formal = FORMAL_JOB_KINDS.has(j.kind.toUpperCase());
       if (!queued && formal) return 0;
       if (!queued) return 1;
@@ -877,22 +674,17 @@ export function MissionControlView({
     for (const c of ops?.claims || []) {
       const activeJobs = activeJobsBySession.get(c.sessionId) || [];
       const activeJob = activeJobs[0] || null;
-      const progress = activeJob && isActiveJobState(activeJob.state) ? computeActiveCardProgress(activeJob) : null;
-      const statusMeta = resolveDispatchCardStatus(c.state, activeJob, progress);
+      const progress = activeJob && isActiveJobState(activeJob.state) ? computeJobStageProgress(activeJob) : null;
+      const statusMeta = resolveDispatchCardStatus(
+        c.state,
+        activeJob,
+        progress ? { label: progress.label, pct: progress.pct, countText: progress.countWithPctText } : null,
+      );
       const agentRun = c.agentRunId ? agentById.get(c.agentRunId) : undefined;
       const rawModel = c.agentModel || agentRun?.model || null;
-      const isQueued = activeJobs.some(j => {
-        const s = j.state.toLowerCase();
-        return s === "queued" || s === "dispatching";
-      });
-      const isAccepting = activeJobs.some(j => {
-        const s = j.state.toLowerCase();
-        return s !== "queued" && s !== "dispatching" && FORMAL_JOB_KINDS.has(j.kind.toUpperCase());
-      });
-      const isCompiling = activeJobs.some(j => {
-        const s = j.state.toLowerCase();
-        return s !== "queued" && s !== "dispatching" && !FORMAL_JOB_KINDS.has(j.kind.toUpperCase());
-      });
+      const isQueued = activeJobs.some(j => isQueuedJobState(j.state));
+      const isAccepting = activeJobs.some(j => !isQueuedJobState(j.state) && FORMAL_JOB_KINDS.has(j.kind.toUpperCase()));
+      const isCompiling = activeJobs.some(j => !isQueuedJobState(j.state) && !FORMAL_JOB_KINDS.has(j.kind.toUpperCase()));
       const nodeSet = new Set<string>();
       for (const j of activeJobs) {
         if (j.workerNodeName) nodeSet.add(j.workerNodeName);
@@ -1152,6 +944,35 @@ export function MissionControlView({
 
   const readyHasFilter = Boolean(readyKindFilter || readySort !== "wait" || readySearch.trim());
 
+  const isReadyGroupOpen = (projectId: string, idx: number) =>
+    readyExpandedMap[projectId] !== undefined
+      ? readyExpandedMap[projectId]
+      : readyGroups.length === 1 ||
+        Boolean(projectFilter) ||
+        Boolean(readySearch.trim()) ||
+        filteredReadyCards.length <= 12 ||
+        idx === 0;
+
+  const historyFilterChips = useMemo(() => {
+    const chips: { key: string; label: string; onClear: () => void }[] = [];
+    if (historyStateFilter !== "all") {
+      chips.push({ key: "hstate", label: `结果：${HISTORY_STATE_LABELS[historyStateFilter]}`, onClear: () => setHistoryStateFilter("all") });
+    }
+    if (projectFilter) {
+      chips.push({ key: "hproj", label: `项目：${projectFilter}`, onClear: () => setProjectFilter("") });
+    }
+    if (historyDominoFilter !== "all") {
+      chips.push({ key: "hdom", label: `多米诺：${HISTORY_DOMINO_LABELS[historyDominoFilter]}`, onClear: () => setHistoryDominoFilter("all") });
+    }
+    return chips;
+  }, [historyStateFilter, projectFilter, historyDominoFilter]);
+
+  const resetHistoryFilters = () => {
+    setHistoryStateFilter("all");
+    setHistoryDominoFilter("all");
+    setProjectFilter("");
+  };
+
   const projectFilterOptions = useMemo(
     () => [
       { value: "", label: "全部项目" },
@@ -1165,20 +986,21 @@ export function MissionControlView({
     const cursor = cardJobCursor[c.sessionId];
     const jobIdx = activeJobs.length > 0 ? Math.min(cursor?.idx ?? 0, activeJobs.length - 1) : 0;
     const displayedJob = activeJobs[jobIdx] || null;
-    const activeProgress = displayedJob && isActiveJobState(displayedJob.state) ? computeActiveCardProgress(displayedJob) : null;
+    const activeProgress = displayedJob && isActiveJobState(displayedJob.state) ? computeJobStageProgress(displayedJob) : null;
     const statusMeta =
       activeJobs.length > 1 && displayedJob
-        ? resolveDispatchCardStatus(c.state, displayedJob, activeProgress)
+        ? resolveDispatchCardStatus(
+            c.state,
+            displayedJob,
+            activeProgress ? { label: activeProgress.label, pct: activeProgress.pct, countText: activeProgress.countWithPctText } : null,
+          )
         : item.statusMeta;
     const modelShort = formatModelShort(rawModel, agentRun?.reasoningEffort);
     const activeRound = agentRun?.rounds?.length ? agentRun.rounds[agentRun.rounds.length - 1] : null;
     const roundSuffix = c.agentRunId && activeRound ? ` #${activeRound.round}` : "";
     const jobActiveSec =
       displayedJob && isActiveJobState(displayedJob.state) ? Math.max(0, liveNowSec - displayedJob.createdAt) : null;
-    const isQueued = Boolean(
-      displayedJob &&
-        (displayedJob.state.toLowerCase() === "queued" || displayedJob.state.toLowerCase() === "dispatching"),
-    );
+    const isQueued = Boolean(displayedJob && isQueuedJobState(displayedJob.state));
     const canResume = Boolean(
       user &&
         user.id === c.ownerUserId &&
@@ -1263,7 +1085,7 @@ export function MissionControlView({
           <button
             type="button"
             className="vl-card-title-btn vl-stretched-trigger dc-card-code mono"
-            onClick={() => handleOpenCardFromMission(c.cardCode, c.projectId)}
+            onClick={() => onOpenCardDossier(c.cardCode, c.projectId)}
           >
             <span className="vl-truncate-text" title={`${c.projectId}:${c.cardCode}`}>
               {middleTruncate(c.cardCode, denseCards ? 26 : 34)}
@@ -1287,17 +1109,7 @@ export function MissionControlView({
             }}
           >
             <div className="dc-ab-r1">
-              <div className="dc-ab-stats mono">
-                <span>
-                  步数 <b>{agentRun.stepCount}/{agentRun.maxSteps <= 0 ? "∞" : agentRun.maxSteps}</b>
-                </span>
-                <span>
-                  Token <b>{formatTokens(totalRunTokens(agentRun))}</b>
-                </span>
-                <span>
-                  完成 <b>{agentRun.cardsCompleted}/{agentRun.maxCards}</b>
-                </span>
-              </div>
+              <AgentRunMetrics run={agentRun} className="dc-ab-stats mono" />
               {rounds.length > 0 && (
                 <div className="dc-ab-rounds mono">
                   {recentDots.map(r => {
@@ -1582,7 +1394,7 @@ export function MissionControlView({
                     title={`#${r.round} ${cardPid ? `${cardPid}/` : ""}${r.cardCode} · ${meta.label}`}
                     onClick={e => {
                       e.stopPropagation();
-                      handleOpenCardFromMission(r.cardCode, cardPid);
+                      onOpenCardDossier(r.cardCode, cardPid);
                     }}
                   >
                     <span className={r.status === "RUNNING" && isRunning ? "vl-dot dot-active" : `agent-round-dot tone-${meta.tone}`} />
@@ -1606,17 +1418,7 @@ export function MissionControlView({
           </div>
         )}
 
-        <div className="dc-agent-metrics mono">
-          <span>
-            步数 <b>{run.stepCount}/{run.maxSteps <= 0 ? "∞" : run.maxSteps}</b>
-          </span>
-          <span>
-            Token <b>{formatTokens(totalRunTokens(run))}</b>
-          </span>
-          <span>
-            完成 <b>{run.cardsCompleted}/{run.maxCards}</b>
-          </span>
-        </div>
+        <AgentRunMetrics run={run} className="dc-agent-metrics mono" />
 
         <div className="dc-card-foot">
           <div className="dc-foot-left">
@@ -1649,35 +1451,12 @@ export function MissionControlView({
     const active = isActiveJobState(st);
     const activeElapsedSec = Math.max(0, liveNowSec - j.createdAt);
     const totalDurMs = active ? null : finishedJobDurationMs(j);
-    const stageBreakdown = active ? undefined : formatJobStageBreakdown(j);
+    const timing = computeJobTimingSegments(j, totalDurMs);
+    const stageBreakdown = active ? undefined : timing.breakdownTitle;
     const stateText = jobDisplayStateLabel(st, j.kind, ph);
     const selected = activeJobId === j.id;
-    const rawTone = jobStateTone(st);
-    const stampTone =
-      rawTone === "ok"
-        ? "tone-jade"
-        : rawTone === "danger"
-          ? "tone-cinnabar"
-          : rawTone === "info"
-            ? "tone-celadon"
-            : rawTone === "warn"
-              ? "tone-ochre"
-              : "tone-muted";
-
-    const w = Math.max(0, j.waitMs || 0);
-    const p = Math.max(0, j.prepareMs || 0);
-    const b = Math.max(0, j.buildMs || 0);
-    const a = Math.max(0, j.auditMs || 0);
-    const sum = w + p + b + a;
-    const overheadMs = totalDurMs != null && totalDurMs > sum + 200 ? totalDurMs - sum : 0;
-    const denom = Math.max(1, sum, totalDurMs || 0);
-    const pct = (v: number) => `${((v / denom) * 100).toFixed(2)}%`;
-    const metaParts: string[] = [];
-    if (w > 0) metaParts.push(`等待 ${durationMs(w)}`);
-    if (p > 0) metaParts.push(`准备 ${durationMs(p)}`);
-    if (b > 0) metaParts.push(`构建 ${durationMs(b)}`);
-    if (a > 0) metaParts.push(`审计 ${durationMs(a)}`);
-    const hasGantt = !active && (sum > 0 || (totalDurMs != null && totalDurMs > 0));
+    const stampTone = jobStateMineralTone(st);
+    const hasGantt = !active && (timing.sum > 0 || (totalDurMs != null && totalDurMs > 0));
     const ownerLabel = j.ownerDisplayName || j.ownerUsername || "—";
 
     return (
@@ -1726,14 +1505,8 @@ export function MissionControlView({
             </div>
           ) : hasGantt ? (
             <div className="dc-hist-gantt" title={stageBreakdown || undefined}>
-              <div className="dc-hg-track" aria-label="四阶段耗时构成">
-                {w > 0 && <i className="g-w" style={{ width: pct(w) }} />}
-                {p > 0 && <i className="g-p" style={{ width: pct(p) }} />}
-                {b > 0 && <i className="g-b" style={{ width: pct(b) }} />}
-                {a > 0 && <i className="g-a" style={{ width: pct(a) }} />}
-                {overheadMs > 0 && <i className="g-o" style={{ width: pct(overheadMs) }} />}
-              </div>
-              {metaParts.length > 0 && <div className="dc-hg-meta mono">{metaParts.join(" · ")}</div>}
+              <JobStageBar timing={timing} className="dc-hg-track" />
+              {timing.metaParts.length > 0 && <div className="dc-hg-meta mono">{timing.metaParts.join(" · ")}</div>}
             </div>
           ) : null}
         </div>
@@ -1794,7 +1567,7 @@ export function MissionControlView({
             <button
               type="button"
               className="vl-card-title-btn vl-stretched-trigger dc-ready-code mono"
-              onClick={() => handleOpenCardFromMission(item.code, item.projectId)}
+              onClick={() => onOpenCardDossier(item.code, item.projectId)}
             >
               <span className="vl-truncate-text" title={`${item.projectId}:${item.code}`}>
                 {middleTruncate(item.code, 24)}
@@ -2116,7 +1889,7 @@ export function MissionControlView({
               <div className="dc-sys-jobs" aria-label="系统与无会话作业">
                 {systemJobs.map(j => {
                   const st = j.state.toLowerCase();
-                  const prog = computeActiveCardProgress(j);
+                  const prog = computeJobStageProgress(j);
                   const tone = FORMAL_JOB_KINDS.has(j.kind.toUpperCase()) ? "ochre" : "celadon";
                   const elapsed = Math.max(0, liveNowSec - j.createdAt);
                   return (
@@ -2135,7 +1908,7 @@ export function MissionControlView({
                           <span className="vl-truncate-text">{j.projectId}:{j.cardCode}</span>
                         </button>
                         <span className="mono" style={{ fontSize: 11.5, color: "var(--dc-muted)" }}>
-                          {prog.countText || prog.label}
+                          {prog.countWithPctText || prog.label}
                         </span>
                       </div>
                       <div className="dc-sys-job-meta mono">
@@ -2237,11 +2010,7 @@ export function MissionControlView({
                   {(readyKindFilter || readySort !== "wait") && <i className="dc-ready-dot" aria-hidden="true" />}
                 </button>
                 {readyGroups.length > 1 && (() => {
-                  const allOpen = readyGroups.every((g, idx) =>
-                    readyExpandedMap[g.projectId] !== undefined
-                      ? readyExpandedMap[g.projectId]
-                      : Boolean(projectFilter || readySearch.trim() || filteredReadyCards.length <= 12 || idx === 0),
-                  );
+                  const allOpen = readyGroups.every((g, idx) => isReadyGroupOpen(g.projectId, idx));
                   return (
                     <button
                       type="button"
@@ -2373,14 +2142,7 @@ export function MissionControlView({
             ) : (
               <div className="dc-ready-list">
                 {readyGroups.map((group, idx) => {
-                  const isOpen =
-                    readyExpandedMap[group.projectId] !== undefined
-                      ? readyExpandedMap[group.projectId]
-                      : readyGroups.length === 1 ||
-                        Boolean(projectFilter) ||
-                        Boolean(readySearch.trim()) ||
-                        filteredReadyCards.length <= 12 ||
-                        idx === 0;
+                  const isOpen = isReadyGroupOpen(group.projectId, idx);
                   return (
                     <section key={group.projectId} className="dc-ready-group">
                       <div className="dc-ready-group-head">
@@ -2446,203 +2208,175 @@ export function MissionControlView({
           onOpenJobDetail={(jobId, fallback) =>
             onOpenJobDetail(jobId, "overview", fallback ?? allJobs.find(j => j.id === jobId) ?? null)
           }
-          onOpenCardDossier={handleOpenCardFromMission}
+          onOpenCardDossier={onOpenCardDossier}
         />
       )}
 
       {/* SUBVIEW: History Jobs (1A Hairline Ledger + 2A Single-Row Filter Popover) */}
-      {view === "history" && (() => {
-        const stateLabels: Record<HistoryStateFilter, string> = {
-          all: "全部结果",
-          succeeded: "已通过",
-          failed: "失败",
-          cancelled: "已取消",
-        };
-        const dominoLabels: Record<HistoryDominoFilter, string> = {
-          all: "全部",
-          true: "仅多米诺",
-          false: "非多米诺",
-        };
-        const chips: { key: string; label: string; onClear: () => void }[] = [];
-        if (historyStateFilter !== "all") {
-          chips.push({ key: "hstate", label: `结果：${stateLabels[historyStateFilter]}`, onClear: () => setHistoryStateFilter("all") });
-        }
-        if (projectFilter) {
-          chips.push({ key: "hproj", label: `项目：${projectFilter}`, onClear: () => setProjectFilter("") });
-        }
-        if (historyDominoFilter !== "all") {
-          chips.push({ key: "hdom", label: `多米诺：${dominoLabels[historyDominoFilter]}`, onClear: () => setHistoryDominoFilter("all") });
-        }
-        const resetHistoryFilters = () => {
-          setHistoryStateFilter("all");
-          setHistoryDominoFilter("all");
-          setProjectFilter("");
-        };
-        return (
-          <div className="dc-hist-view">
-            <div className="dc-hist-bar">
-              <div className="dc-hist-bar-left">
-                <button type="button" className="dc-back-btn" onClick={() => setView("board")}>
-                  <ArrowLeft size={13} /> 返回
-                </button>
-                <h2>历史作业</h2>
-                {backendRecentTotal != null && (
-                  <span className="dc-nav-count mono">{backendRecentTotal.toLocaleString()}</span>
-                )}
-                <div className="dc-hist-tabs" role="tablist" aria-label="历史作业分类">
-                  {([
-                    ["all", "全部"],
-                    ["acceptance", "验收"],
-                    ["typecheck", "类型检查"],
-                    ["diagnostic", "诊断"],
-                  ] as const).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      role="tab"
-                      aria-selected={historySub === val}
-                      className={`dc-hist-tab${historySub === val ? " is-active" : ""}`}
-                      onClick={() => setHistorySub(val)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="dc-hist-bar-right">
-                <SearchInput
-                  className="dc-search"
-                  iconSize={13}
-                  clearable
-                  value={searchQuery}
-                  onChange={setSearchQuery}
-                  placeholder="搜索卡号 / 节点 / 持有者…"
-                  ariaLabel="搜索历史作业"
-                />
-                <div className="dc-filter-menu-wrap" ref={historyFilterWrapRef}>
+      {view === "history" && (
+        <div className="dc-hist-view">
+          <div className="dc-hist-bar">
+            <div className="dc-hist-bar-left">
+              <button type="button" className="dc-back-btn" onClick={() => setView("board")}>
+                <ArrowLeft size={13} /> 返回
+              </button>
+              <h2>历史作业</h2>
+              {backendRecentTotal != null && (
+                <span className="dc-nav-count mono">{backendRecentTotal.toLocaleString()}</span>
+              )}
+              <div className="dc-hist-tabs" role="tablist" aria-label="历史作业分类">
+                {([
+                  ["all", "全部"],
+                  ["acceptance", "验收"],
+                  ["typecheck", "类型检查"],
+                  ["diagnostic", "诊断"],
+                ] as const).map(([val, label]) => (
                   <button
+                    key={val}
                     type="button"
-                    className={`dc-filter-trigger${chips.length > 0 || historyFilterOpen ? " is-active" : ""}`}
-                    aria-expanded={historyFilterOpen}
-                    aria-haspopup="dialog"
-                    onClick={() => setHistoryFilterOpen(o => !o)}
+                    role="tab"
+                    aria-selected={historySub === val}
+                    className={`dc-hist-tab${historySub === val ? " is-active" : ""}`}
+                    onClick={() => setHistorySub(val)}
                   >
-                    <SlidersHorizontal size={13} />
-                    <span>筛选</span>
-                    {chips.length > 0 && <span className="dc-filter-badge mono">{chips.length}</span>}
-                    <ChevronDown size={12} />
+                    {label}
                   </button>
-
-                  {historyFilterOpen && (
-                    <div className="dc-filter-popover is-right" role="dialog" aria-label="历史作业筛选条件">
-                      <div className="dc-fp-section">
-                        <span className="dc-fp-label">结果</span>
-                        <div className="dc-fp-pills">
-                          {(["all", "succeeded", "failed", "cancelled"] as const).map(st => (
-                            <button
-                              key={st}
-                              type="button"
-                              className={`dc-fp-pill${historyStateFilter === st ? " is-active" : ""}`}
-                              onClick={() => setHistoryStateFilter(st)}
-                            >
-                              {stateLabels[st]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="dc-fp-section">
-                        <span className="dc-fp-label">多米诺自动验收</span>
-                        <div className="dc-fp-pills">
-                          {(["all", "true", "false"] as const).map(dm => (
-                            <button
-                              key={dm}
-                              type="button"
-                              className={`dc-fp-pill${historyDominoFilter === dm ? " is-active" : ""}`}
-                              onClick={() => setHistoryDominoFilter(dm)}
-                            >
-                              {dominoLabels[dm]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {projects.length > 0 && (
-                        <div className="dc-fp-field">
-                          <span className="dc-fp-label">项目</span>
-                          <VlSelect
-                            size="sm"
-                            ariaLabel="按项目筛选历史作业"
-                            value={projectFilter}
-                            options={projectFilterOptions}
-                            onChange={setProjectFilter}
-                          />
-                        </div>
-                      )}
-
-                      {chips.length > 0 && (
-                        <div className="dc-fp-foot">
-                          <button type="button" className="dc-af-clear" onClick={resetHistoryFilters}>
-                            重置筛选
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                ))}
               </div>
             </div>
 
-            {chips.length > 0 && (
-              <div className="dc-active-filters" aria-label="当前生效筛选">
-                {chips.map(chip => (
-                  <button key={chip.key} type="button" className="dc-af-chip" onClick={chip.onClear} title="移除此筛选">
-                    <span>{chip.label}</span>
-                    <X size={11} />
-                  </button>
-                ))}
-                <button type="button" className="dc-af-clear" onClick={resetHistoryFilters}>
-                  重置全部
+            <div className="dc-hist-bar-right">
+              <SearchInput
+                className="dc-search"
+                iconSize={13}
+                clearable
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="搜索卡号 / 节点 / 持有者…"
+                ariaLabel="搜索历史作业"
+              />
+              <div className="dc-filter-menu-wrap" ref={historyFilterWrapRef}>
+                <button
+                  type="button"
+                  className={`dc-filter-trigger${historyFilterChips.length > 0 || historyFilterOpen ? " is-active" : ""}`}
+                  aria-expanded={historyFilterOpen}
+                  aria-haspopup="dialog"
+                  onClick={() => setHistoryFilterOpen(o => !o)}
+                >
+                  <SlidersHorizontal size={13} />
+                  <span>筛选</span>
+                  {historyFilterChips.length > 0 && <span className="dc-filter-badge mono">{historyFilterChips.length}</span>}
+                  <ChevronDown size={12} />
                 </button>
-              </div>
-            )}
 
-            {historyList.initialLoading && historyList.items.length === 0 ? (
-              <HistoryLedgerSkeleton label="正在加载调度中心历史作业数据…" />
-            ) : (
-              <>
-                {historyList.items.length === 0 ? (
-                  !historyList.error && (
-                    <div className="dc-empty">
-                      <span>当前筛选条件下暂无历史作业记录。</span>
-                      {chips.length > 0 && (
-                        <button type="button" className="vl-btn sm" onClick={resetHistoryFilters}>
-                          清除筛选条件
-                        </button>
-                      )}
+                {historyFilterOpen && (
+                  <div className="dc-filter-popover is-right" role="dialog" aria-label="历史作业筛选条件">
+                    <div className="dc-fp-section">
+                      <span className="dc-fp-label">结果</span>
+                      <div className="dc-fp-pills">
+                        {(["all", "succeeded", "failed", "cancelled"] as const).map(st => (
+                          <button
+                            key={st}
+                            type="button"
+                            className={`dc-fp-pill${historyStateFilter === st ? " is-active" : ""}`}
+                            onClick={() => setHistoryStateFilter(st)}
+                          >
+                            {HISTORY_STATE_LABELS[st]}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  )
-                ) : (
-                  <div className="dc-hist-ledger">{historyList.items.map(renderHistoryJobRow)}</div>
-                )}
 
-                <InfiniteListFooter
-                  sentinelRef={historyList.sentinelRef}
-                  loadedCount={historyList.items.length}
-                  totalSize={historyList.totalSize}
-                  hasMore={historyList.hasMore}
-                  loadingMore={historyList.loadingMore}
-                  error={historyList.error}
-                  unit="历史作业"
-                  onLoadMore={() => void historyList.loadMore()}
-                  onRetry={historyList.retry}
-                />
-              </>
-            )}
+                    <div className="dc-fp-section">
+                      <span className="dc-fp-label">多米诺自动验收</span>
+                      <div className="dc-fp-pills">
+                        {(["all", "true", "false"] as const).map(dm => (
+                          <button
+                            key={dm}
+                            type="button"
+                            className={`dc-fp-pill${historyDominoFilter === dm ? " is-active" : ""}`}
+                            onClick={() => setHistoryDominoFilter(dm)}
+                          >
+                            {HISTORY_DOMINO_LABELS[dm]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {projects.length > 0 && (
+                      <div className="dc-fp-field">
+                        <span className="dc-fp-label">项目</span>
+                        <VlSelect
+                          size="sm"
+                          ariaLabel="按项目筛选历史作业"
+                          value={projectFilter}
+                          options={projectFilterOptions}
+                          onChange={setProjectFilter}
+                        />
+                      </div>
+                    )}
+
+                    {historyFilterChips.length > 0 && (
+                      <div className="dc-fp-foot">
+                        <button type="button" className="dc-af-clear" onClick={resetHistoryFilters}>
+                          重置筛选
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
-        );
-      })()}
+
+          {historyFilterChips.length > 0 && (
+            <div className="dc-active-filters" aria-label="当前生效筛选">
+              {historyFilterChips.map(chip => (
+                <button key={chip.key} type="button" className="dc-af-chip" onClick={chip.onClear} title="移除此筛选">
+                  <span>{chip.label}</span>
+                  <X size={11} />
+                </button>
+              ))}
+              <button type="button" className="dc-af-clear" onClick={resetHistoryFilters}>
+                重置全部
+              </button>
+            </div>
+          )}
+
+          {historyList.initialLoading && historyList.items.length === 0 ? (
+            <HistoryLedgerSkeleton label="正在加载调度中心历史作业数据…" />
+          ) : (
+            <>
+              {historyList.items.length === 0 ? (
+                !historyList.error && (
+                  <div className="dc-empty">
+                    <span>当前筛选条件下暂无历史作业记录。</span>
+                    {historyFilterChips.length > 0 && (
+                      <button type="button" className="vl-btn sm" onClick={resetHistoryFilters}>
+                        清除筛选条件
+                      </button>
+                    )}
+                  </div>
+                )
+              ) : (
+                <div className="dc-hist-ledger">{historyList.items.map(renderHistoryJobRow)}</div>
+              )}
+
+              <InfiniteListFooter
+                sentinelRef={historyList.sentinelRef}
+                loadedCount={historyList.items.length}
+                totalSize={historyList.totalSize}
+                hasMore={historyList.hasMore}
+                loadingMore={historyList.loadingMore}
+                error={historyList.error}
+                unit="历史作业"
+                onLoadMore={() => void historyList.loadMore()}
+                onRetry={historyList.retry}
+              />
+            </>
+          )}
+        </div>
+      )}
 
       {/* SUBVIEW: Latency & Throughput Analytics */}
       {view === "analytics" && (
@@ -2651,7 +2385,7 @@ export function MissionControlView({
             authVersion={authVersion}
             onBack={() => setView("board")}
             onOpenJobDrawer={openJobDrawer}
-            onOpenCardDossier={handleOpenCardFromMission}
+            onOpenCardDossier={onOpenCardDossier}
           />
         </div>
       )}

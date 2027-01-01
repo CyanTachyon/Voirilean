@@ -1,6 +1,6 @@
 // Native WebGL2 (#version 300 es) Procedural Shaders for the Voirilean 3D Cosmos Engine
 
-export const GLSL_NOISE = `
+const GLSL_NOISE = `
 float hash31(vec3 p) {
   p = fract(p * 0.1031);
   p += dot(p, p.yzx + 33.33);
@@ -30,16 +30,6 @@ float fbm(vec3 p) {
   for (int i = 0; i < 4; i++) {
     v += a * vnoise(p);
     p = p * 2.04 + vec3(17.1, 31.7, 11.3);
-    a *= 0.5;
-  }
-  return v;
-}
-float fbm3(vec3 p) {
-  float v = 0.0;
-  float a = 0.5;
-  for (int i = 0; i < 3; i++) {
-    v += a * vnoise(p);
-    p = p * 2.07 + vec3(13.7, 29.3, 7.9);
     a *= 0.5;
   }
   return v;
@@ -860,14 +850,12 @@ precision highp int;
 uniform int uGalaxyWellCount;
 uniform float uMeshRadius;
 uniform float uScale;
-uniform bool uPrimordial;
 `;
 
 export const BULK_STRATA_VS = `#version 300 es
 precision highp float;
 uniform mat4 uViewProj;
 uniform vec3 uWorldPos;
-uniform mat3 uBasis;
 ${WELL_UNIFORMS}
 out vec2 vPlane;
 out float vDepth;
@@ -877,16 +865,14 @@ void main() {
   float rn = uMeshRadius * t * t;
   vPlane = rn * vec2(cos(a), sin(a));
   vec2 xz = vPlane * uScale;
-  float y = uPrimordial
-    ? -0.34 * uScale / length(vec2(rn / 0.32, 1.0))
-    : -0.13 * uScale * (1.0 - smoothstep(0.32, 1.0, rn)) / length(vec2(rn / 0.14, 1.0));
+  float y = -0.34 * uScale / length(vec2(rn / 0.32, 1.0));
   for (int i = 0; i < uGalaxyWellCount; ++i) {
     vec4 well = uGalaxyWells[i];
     vec2 delta = (xz - well.xy) / well.z;
     float d2 = dot(delta, delta);
     y -= 0.022 * uScale * well.w * (1.0 - smoothstep(1.0, 4.0, d2)) / (1.0 + d2);
   }
-  vec3 p = uWorldPos + uBasis * vec3(xz.x, y, xz.y);
+  vec3 p = uWorldPos + vec3(xz.x, y, xz.y);
   gl_Position = uViewProj * vec4(p, 1.0);
   vDepth = gl_Position.w;
 }`;
@@ -946,7 +932,7 @@ void main() {
   float horizonRef = max(uDistance, uScale * 1.15);
   float depth = 1.0 - smoothstep(1.15, 3.10, vDepth / horizonRef);
   float alpha = rings * (0.048 + 0.034 * warm) + stream * drift * 0.022;
-  float spark = uPrimordial ? 0.56 * exp(-r * r * 58000.0) * (1.0 - smoothstep(0.01, 0.025, r)) : 0.0;
+  float spark = 0.56 * exp(-r * r * 58000.0) * (1.0 - smoothstep(0.01, 0.025, r));
   fragColor = vec4(ink, (min(alpha, 0.098) * falloff * depth + spark) * uFade);
 }`;
 

@@ -7,6 +7,7 @@ import {
   compactDateTime,
   durationMs,
   errorMessage,
+  fmtShare,
   formatDateTime,
   matchesQuery,
   middleTruncate,
@@ -17,6 +18,7 @@ import {
   TableSkeletonRows,
   VlSelect,
 } from "./FormControls";
+import { sortAriaValue, sortGlyph, toggleSortState, type SortDir } from "./hooks";
 import type {
   ComputeLeaderboardEntry,
   ComputeLeaderboardResponse,
@@ -28,13 +30,11 @@ import type {
   UserProfile,
 } from "./schema";
 import { SlideOverDrawer } from "./SlideOverDrawer";
-import type { ThemeMode } from "./spatial/SpatialSceneAdapter";
 import { useSseResource } from "./useSseEvents";
 
 type LeaderboardTab = "tasks" | "compute";
 type TaskSortKey = "rank" | "completed" | "avg" | "total" | "recent";
 type ComputeSortKey = "rank" | "total" | "lean" | "sandbox";
-type SortDir = "asc" | "desc";
 
 interface CompositionSegment {
   key: string;
@@ -67,12 +67,6 @@ const COMPUTE_META = [
   { key: "sandbox", label: "Agent 沙箱", color: "var(--lb-celadon)" },
 ] as const;
 const [COMPUTE_LEAN_META, COMPUTE_SANDBOX_META] = COMPUTE_META;
-
-const fmtShare = (part: number, total: number): string => {
-  if (total <= 0 || part <= 0) return "0.0%";
-  const pct = (part / total) * 100;
-  return pct >= 100 ? "100%" : `${pct < 0.1 ? "<0.1" : pct.toFixed(1)}%`;
-};
 
 const padRank = (rank: number) => String(rank).padStart(2, "0");
 
@@ -446,6 +440,28 @@ function ContributorDossierDrawer({
   );
 }
 
+function LeaderboardSortTh<K extends string>({
+  sortState,
+  col,
+  label,
+  onToggle,
+}: {
+  sortState: { key: K; dir: SortDir };
+  col: K;
+  label: string;
+  onToggle: (key: K) => void;
+}) {
+  const active = sortState.key === col;
+  return (
+    <th aria-sort={sortAriaValue(active, sortState.dir)}>
+      <button type="button" className="vl-th-sort-btn" onClick={() => onToggle(col)}>
+        <span>{label}</span>
+        <span className="vl-lb-sort-glyph">{sortGlyph(active, sortState.dir)}</span>
+      </button>
+    </th>
+  );
+}
+
 export function Leaderboard({
   projects,
   user = null,
@@ -455,7 +471,6 @@ export function Leaderboard({
 }: {
   projects: ProjectSummary[];
   user?: UserProfile | null;
-  theme?: ThemeMode;
   refreshKey: number;
   authVersion?: number;
   onSelect: (cardCode: string, projectId?: string) => void;
@@ -642,28 +657,10 @@ export function Leaderboard({
     });
   }, [computeData, normalizedQuery, computeSort]);
 
-  const toggleTaskSort = (key: TaskSortKey) => {
-    const defaultDir: SortDir = key === "rank" || key === "avg" ? "asc" : "desc";
-    setTaskSort(cur => (cur.key === key ? { key, dir: cur.dir === "desc" ? "asc" : "desc" } : { key, dir: defaultDir }));
-  };
-  const toggleComputeSort = (key: ComputeSortKey) => {
-    const defaultDir: SortDir = key === "rank" ? "asc" : "desc";
-    setComputeSort(cur => (cur.key === key ? { key, dir: cur.dir === "desc" ? "asc" : "desc" } : { key, dir: defaultDir }));
-  };
-
-  const renderSortTh = <K extends string>(
-    sortState: { key: K; dir: SortDir },
-    col: K,
-    label: string,
-    onToggle: (key: K) => void,
-  ) => (
-    <th aria-sort={sortState.key === col ? (sortState.dir === "asc" ? "ascending" : "descending") : "none"}>
-      <button type="button" className="vl-th-sort-btn" onClick={() => onToggle(col)}>
-        <span>{label}</span>
-        <span className="vl-lb-sort-glyph">{sortState.key === col ? (sortState.dir === "asc" ? "↑" : "↓") : "↕"}</span>
-      </button>
-    </th>
-  );
+  const toggleTaskSort = (key: TaskSortKey) =>
+    setTaskSort(cur => toggleSortState(cur, key, key === "rank" || key === "avg" ? "asc" : "desc"));
+  const toggleComputeSort = (key: ComputeSortKey) =>
+    setComputeSort(cur => toggleSortState(cur, key, key === "rank" ? "asc" : "desc"));
 
   const scopeLabel = effectiveScope === "all"
     ? "全部项目"
@@ -975,13 +972,13 @@ export function Leaderboard({
                 <table className="vl-lb-table vl-resp-table">
                   <thead>
                     <tr>
-                      {renderSortTh(taskSort, "rank", "排名", toggleTaskSort)}
+                      <LeaderboardSortTh sortState={taskSort} col="rank" label="排名" onToggle={toggleTaskSort} />
                       <th>协作者</th>
-                      {renderSortTh(taskSort, "completed", "完成卡", toggleTaskSort)}
+                      <LeaderboardSortTh sortState={taskSort} col="completed" label="完成卡" onToggle={toggleTaskSort} />
                       <th className="vl-lb-comp-col">卡型构成</th>
-                      {renderSortTh(taskSort, "avg", "平均耗时", toggleTaskSort)}
-                      {renderSortTh(taskSort, "total", "累计耗时", toggleTaskSort)}
-                      {renderSortTh(taskSort, "recent", "最近完成", toggleTaskSort)}
+                      <LeaderboardSortTh sortState={taskSort} col="avg" label="平均耗时" onToggle={toggleTaskSort} />
+                      <LeaderboardSortTh sortState={taskSort} col="total" label="累计耗时" onToggle={toggleTaskSort} />
+                      <LeaderboardSortTh sortState={taskSort} col="recent" label="最近完成" onToggle={toggleTaskSort} />
                     </tr>
                   </thead>
                   <tbody>
@@ -1119,12 +1116,12 @@ export function Leaderboard({
                 <table className="vl-lb-table vl-resp-table">
                   <thead>
                     <tr>
-                      {renderSortTh(computeSort, "rank", "排名", toggleComputeSort)}
+                      <LeaderboardSortTh sortState={computeSort} col="rank" label="排名" onToggle={toggleComputeSort} />
                       <th>协作者</th>
-                      {renderSortTh(computeSort, "lean", "Lean 编译", toggleComputeSort)}
-                      {renderSortTh(computeSort, "sandbox", "Agent 沙箱", toggleComputeSort)}
+                      <LeaderboardSortTh sortState={computeSort} col="lean" label="Lean 编译" onToggle={toggleComputeSort} />
+                      <LeaderboardSortTh sortState={computeSort} col="sandbox" label="Agent 沙箱" onToggle={toggleComputeSort} />
                       <th className="vl-lb-comp-col">算力构成</th>
-                      {renderSortTh(computeSort, "total", "总算力时长", toggleComputeSort)}
+                      <LeaderboardSortTh sortState={computeSort} col="total" label="总算力时长" onToggle={toggleComputeSort} />
                     </tr>
                   </thead>
                   <tbody>

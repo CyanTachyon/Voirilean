@@ -1,4 +1,5 @@
 import { statusToShaderCode } from "../cosmos/cosmosLayout";
+import { clamp, GOLDEN_ANGLE, lerp } from "../math";
 import { buildCardHierarchy, hashStr, isDebrisNode, type CardHierarchyMoon, type CardHierarchyStar } from "../spatial/cardHierarchy";
 import type { GlobalPulseResponse, ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { SpatialScope } from "../spatial/SpatialSceneAdapter";
@@ -17,7 +18,7 @@ export interface TopoRidge extends XZ {
   scaleFactor: number;
   macroVisible: boolean;
 }
-export interface TopoKnoll extends XZ {
+interface TopoKnoll extends XZ {
   id: string;
   radius: number;
   height: number;
@@ -27,7 +28,7 @@ export interface TopoKnoll extends XZ {
   tier1Id: string;
   node: ProgressNode;
 }
-export interface TopoCardSite extends XZ {
+interface TopoCardSite extends XZ {
   id: string;
   node: ProgressNode;
   tier: 0 | 1 | 2 | 3;
@@ -40,27 +41,24 @@ export interface TopoCardSite extends XZ {
   knollRadius: number;
   statusCode: number;
 }
-export interface TopoFocusBox { cx: number; cz: number; size: number }
-export interface TopoLandmark extends XZ {
+interface TopoFocusBox { cx: number; cz: number; size: number }
+interface TopoLandmark extends XZ {
   node: ProgressNode;
-  subtreeSize: number;
 }
-export interface TopoPin extends TopoLandmark { type: "active" | "blocked" }
-export interface TopoSpecMark extends TopoLandmark { type: "spec" }
-export interface TopoMilestoneSite extends XZ {
+interface TopoPin extends TopoLandmark { type: "active" | "blocked" }
+interface TopoSpecMark extends TopoLandmark { type: "spec" }
+interface TopoMilestoneSite extends XZ {
   id: string;
   node: ProgressNode;
   completed: boolean;
   active: boolean;
   blocked: boolean;
   completion: number;
-  hoverHeight: number;
 }
 export interface TopoStreamRoute {
-  trunk: boolean;
   points: [XZ, XZ, XZ, XZ];
 }
-export interface TopoBrook { source: XZ; target: XZ; seed: number }
+interface TopoBrook { source: XZ; target: XZ; seed: number }
 export interface TopoProjectLayout {
   project: ProjectSummary;
   slot: number;
@@ -77,12 +75,10 @@ export interface TopoProjectLayout {
   terminalHoverHeight: number;
   milestones: TopoMilestoneSite[];
   terminalState: "missing" | "pending" | "completed";
-  activeWeight: number;
   ridges: TopoRidge[];
   knolls: TopoKnoll[];
   cards: TopoCardSite[];
   focusBox: TopoFocusBox;
-  activePoints: (XZ & { weight: number })[];
   landmarks: TopoLandmark[];
   pins: TopoPin[];
   specs: TopoSpecMark[];
@@ -96,8 +92,6 @@ export interface TopoLayoutResult { projects: TopoProjectLayout[]; terrainSize: 
 const length = (p: XZ) => Math.hypot(p.x, p.z);
 const distance = (a: XZ, b: XZ) => Math.hypot(a.x - b.x, a.z - b.z);
 const offset = (p: XZ, x: number, z: number) => ({ x: p.x + x, z: p.z + z });
-const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 function place(slot: number, count: number, basinRadius: number, previous: { centre: XZ; basinRadius: number }[], portrait: boolean): XZ {
   if (portrait && count <= 4) {
@@ -198,17 +192,11 @@ export function focusView(centre: XZ, ridges: TopoRidge[], sites: XZ[], aspect =
   const span = Math.max((right - left) / (aspect * 0.72), (high - low) / 0.60);
   const u = (left + right) / 2;
   const v = clamp((low + high) * 0.5 - span * 0.065, high - span * 0.34, low + span * 0.27);
-  // Separate the isolated range from the world spring without shifting its screen bounds.
-  const clearance = Math.max(0, 0.55 * span - Math.max(Math.abs(u) / aspect, Math.abs(v)));
-  const shiftU = Math.abs(u) / aspect > Math.abs(v) ? Math.sign(u) * clearance * aspect : 0;
-  const shiftV = shiftU ? 0 : (Math.sign(v) || 1) * clearance;
-  const shiftX = shiftU * c - shiftV * s / sin, shiftZ = -shiftU * s - shiftV * c / sin;
   const aimY = ridges[0].fullHeight * 0.78;
   const depth = (aimY * cos - v) / sin;
-  return { aimX: u * c + depth * s + shiftX, aimY, aimZ: depth * c - u * s + shiftZ, span, azimuth, shiftX, shiftZ };
+  return { aimX: u * c + depth * s, aimY, aimZ: depth * c - u * s, span, azimuth };
 }
 
-const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 const polar = (p: XZ, angle: number, r: number) => offset(p, r * Math.cos(angle), r * Math.sin(angle));
 
 // Index discs in each cell their bounds touch. Wide relief can blend between branches,
@@ -285,7 +273,6 @@ export function buildTopographyLayout(
   for (const [slot, { project, graph }] of inputs.entries()) {
     const focused = scope === "project" && activeProjectId === project.id;
     const activity = pulses.get(project.id);
-    const activeWeight = clamp(activity?.activeWeight ?? (project.activeSessions > 0 ? 0.45 : 0.14), 0.14, 1);
     const { mass, basinRadius, centre } = basins[slot];
     const { activeTerminal: terminal, genesis, liveStars, genesisHubs, liveParentOf, byId, liveCount, completedCount } =
       buildCardHierarchy(graph?.nodes ?? [], graph?.edges ?? []);
@@ -312,9 +299,6 @@ export function buildTopographyLayout(
     const cards: TopoCardSite[] = [], knolls: TopoKnoll[] = [], landmarks: TopoLandmark[] = [];
     const cardSites = new Map<string, XZ>();
     const occupied = discGrid();
-    const sizes = new Map<string, number>();
-    const rootSize = (stars: CardHierarchyStar[]) =>
-      stars.reduce((total, s) => total + (s.hop === 0 ? s.subtreeSize : 0), 1);
     function record(node: ProgressNode, point: XZ, tier: TopoCardSite["tier"], weight: number, facetRadius: number,
       tier1Id: string | null = null, tier2Id: string | null = null, knollHeight = 0, knollRadius = 0) {
       const { x, z } = point;
@@ -325,10 +309,9 @@ export function buildTopographyLayout(
       cardSites.set(node.id, { x, z });
     }
     function mark(node: ProgressNode): TopoLandmark {
-      return { node, ...cardSites.get(node.id)!, subtreeSize: sizes.get(node.id) ?? 1 };
+      return { node, ...cardSites.get(node.id)! };
     }
     if (terminal) {
-      sizes.set(terminal.id, rootSize(liveStars));
       record(terminal, summit, 0, 1, 0.18);
       landmarks.push(mark(terminal));
     } else occupied.add(summit, 0.18);
@@ -338,7 +321,7 @@ export function buildTopographyLayout(
       let point = target;
       for (let i = 1; i <= 512 && (!inside(point) || occupied.overlaps(point, radius)); i++) {
         const reach = radius * 0.88 * Math.sqrt(i);
-        point = polar(target, i * goldenAngle, reach % (basinRadius * 2));
+        point = polar(target, i * GOLDEN_ANGLE, reach % (basinRadius * 2));
       }
       return point;
     }
@@ -350,7 +333,7 @@ export function buildTopographyLayout(
       const { node, baseR, subtreeSize, isSupergiant } = star;
       const weight = 0.55 * baseR / 7.6 + 0.45 * Math.min(1, Math.log1p(subtreeSize) / Math.log(180));
       // Start at the two outer crests, then interleave chapters along both arms.
-      const t = (0.97 + Math.floor(i / 2) * (1 - goldenAngle / (2 * Math.PI))) % 1;
+      const t = (0.97 + Math.floor(i / 2) * (1 - GOLDEN_ANGLE / (2 * Math.PI))) % 1;
       const theta = i % 2 * Math.PI + sweep * t - 2.22 + slot * 0.39 + (hashStr(node.id) % 19 - 9) * 0.014;
       const target = polar(summit, theta, basinRadius * (inner + (outer - inner) * t));
       const facet = peakRadius * (0.68 + 0.32 * weight);
@@ -372,7 +355,6 @@ export function buildTopographyLayout(
       ridges.push({ ...point, angle, length: 1.18 * (0.62 + 0.86 * weight) * horizontal, width, height,
         fullHeight, maturity, isMilestone, isSubPeak: true, scaleFactor: weight, macroVisible: false });
       record(node, point, 1, weight, facet, node.id);
-      sizes.set(node.id, subtreeSize);
       shoulders.push({ star, point, width, height, root: summit });
     }
     const ranked = ridges.slice(2).sort((a, b) => b.fullHeight - a.fullHeight);
@@ -389,7 +371,6 @@ export function buildTopographyLayout(
 
     const entry = valleyMouth(centre, basinRadius, ridges, basins, p => occupied.overlaps(p, 0.10));
     if (genesis && !isDebrisNode(genesis)) {
-      sizes.set(genesis.id, rootSize(genesisHubs));
       record(genesis, entry, 0, 1, 0.10);
       landmarks.unshift(mark(genesis));
     }
@@ -397,10 +378,9 @@ export function buildTopographyLayout(
     for (const [i, star] of genesisHubs.entries()) {
       const weight = star.baseR / 1.61;
       const facet = Math.min(0.12, basinRadius * 0.18 / Math.sqrt(genesisHubs.length));
-      const target = polar(entry, inward + 1.2 * Math.sin(i * goldenAngle), basinRadius * (0.32 + 0.36 * i / genesisHubs.length));
+      const target = polar(entry, inward + 1.2 * Math.sin(i * GOLDEN_ANGLE), basinRadius * (0.32 + 0.36 * i / genesisHubs.length));
       const point = settle(target, facet, p => Math.max(distance(p, centre), distance(p, entry)) + facet <= basinRadius);
       record(star.node, point, 1, weight, facet, star.node.id);
-      sizes.set(star.node.id, star.subtreeSize);
       shoulders.push({ star, point, width: 0.48 * horizontal, height: 0.36 * summitHeight, root: entry });
     }
 
@@ -420,7 +400,7 @@ export function buildTopographyLayout(
         let shoulder: XZ;
         // Advance a single golden-angle sequence per fan, never rescanning occupied inner rings.
         for (;;) {
-          const angle = downhill + ((cursor * goldenAngle + Math.PI) % (2 * Math.PI) - Math.PI) * 0.42;
+          const angle = downhill + ((cursor * GOLDEN_ANGLE + Math.PI) % (2 * Math.PI) - Math.PI) * 0.42;
           const reach = width * 0.54 + facet * Math.sqrt(cursor++) * 1.02;
           shoulder = polar(point, angle, reach);
           if (!siblings.overlaps(shoulder, radius) && !occupied.overlaps(shoulder, facet)) break;
@@ -430,7 +410,6 @@ export function buildTopographyLayout(
           radius, height: rise, completion };
         knolls.push(knoll);
         record(node, shoulder, 2, weight, facet, star.node.id, node.id, rise, radius);
-        sizes.set(node.id, 1 + moons.length);
         if (moons.length) aprons.push({ knoll, angle: Math.atan2(shoulder.z - point.z, shoulder.x - point.x), moons });
       }
     }
@@ -438,7 +417,7 @@ export function buildTopographyLayout(
       const dx = Math.cos(angle), dz = Math.sin(angle);
       for (const [j, moon] of moons.entries()) {
         const strength = Math.min(1, moon.baseR / 0.21);
-        const target = polar(knoll, angle + 1.4 * Math.sin(j * goldenAngle), knoll.radius * 0.72 + 0.048 * Math.sqrt(j));
+        const target = polar(knoll, angle + 1.4 * Math.sin(j * GOLDEN_ANGLE), knoll.radius * 0.72 + 0.048 * Math.sqrt(j));
         const leaf = settle(target, 0.036, p => (p.x - knoll.x) * dx + (p.z - knoll.z) * dz > 0);
         const rise = Math.min(0.036, 0.012 + 0.024 * strength) * (moon.node.status === "completed" ? 1 : 0.35);
         record(moon.node, leaf, 3, strength, 0.036, knoll.tier1Id, knoll.id, rise, 0.06 + 0.04 * strength);
@@ -459,9 +438,6 @@ export function buildTopographyLayout(
       .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
     const ready = nodes.filter(n => n.status === "ready" && frontier.has(n.id))
       .sort((a, b) => frontier.get(a.id)! - frontier.get(b.id)!);
-    const activePoints = [...active, ...ready].slice(0, 12).map(n => ({
-      ...cardSites.get(n.id)!, weight: n.status === "active" ? 1 : 0.6,
-    }));
     const review = nodes.filter(n => n.status === "needs_human_review");
     const blocked = [...nodes.filter(n => n.status === "error"), ...review,
       ...nodes.filter(n => n.status === "blocked" && adjacent.has(n.id))];
@@ -474,8 +450,7 @@ export function buildTopographyLayout(
       if (!ridge.isMilestone) continue;
       const isBlocked = blocked.includes(node);
       milestones.push({ id: node.id, node, x: ridge.x, z: ridge.z, completed: node.status === "completed",
-        active: !isBlocked && amber.includes(node), blocked: isBlocked, completion: ridge.maturity,
-        hoverHeight: 0.085 + 0.025 * ridge.scaleFactor });
+        active: !isBlocked && amber.includes(node), blocked: isBlocked, completion: ridge.maturity });
       marked.add(node.id);
     }
     function addPins(candidates: ProgressNode[], type: TopoPin["type"], limit: number) {
@@ -533,13 +508,12 @@ export function buildTopographyLayout(
     const handle = Math.min(0.66, r / 3);
     const control = offset(entry, -x * handle + z * bend * 0.35, -z * handle - x * bend * 0.35);
     const routes: TopoStreamRoute[] = [{
-      trunk: true,
       points: [{ x: 0, z: 0 }, { x: entry.x * 0.32 - z * bend, z: entry.z * 0.32 + x * bend }, control, entry],
     }];
-    result.push({ project, slot, centre, entry, summit, summitCrownRadius, mass, basinRadius, activeWeight, terminalState,
+    result.push({ project, slot, centre, entry, summit, summitCrownRadius, mass, basinRadius, terminalState,
       completion, summitFullHeight, summitMaturity, terminalNode: terminal, terminalHoverHeight, milestones,
       ridges, knolls, cards, focusBox: focusBox(ridges, knolls, cards, entry, summit), landmarks, pins, specs,
-      activePoints, routes, brooks, crossDeps, cardSites });
+      routes, brooks, crossDeps, cardSites });
     extent = Math.max(extent, Math.max(Math.abs(centre.x), Math.abs(centre.z)) + ridges[0].length * 1.6);
   }
   return { projects: result, terrainSize: projects.length ? clamp(extent * 2 + 12, 38, 68) : 36 };

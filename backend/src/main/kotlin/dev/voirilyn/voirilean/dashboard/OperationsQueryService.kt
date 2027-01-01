@@ -36,7 +36,6 @@ data class PulseActiveSessionRow(
 )
 
 data class PulseAgentRunRow(
-    val id: String,
     val projectId: ProjectId?,
     val currentSessionId: SessionId?,
     val status: AgentRunStatus,
@@ -145,7 +144,6 @@ class OperationsQueryService(
 
             val runRows = AgentRuns.AgentRunTable
                 .select(
-                    AgentRuns.AgentRunTable.id,
                     AgentRuns.AgentRunTable.projectId,
                     AgentRuns.AgentRunTable.currentSessionId,
                     AgentRuns.AgentRunTable.status,
@@ -172,7 +170,6 @@ class OperationsQueryService(
                             row[AgentRuns.AgentRunTable.cacheWriteTokens]
                         ).coerceAtLeast(0L)
                     PulseAgentRunRow(
-                        id = row[AgentRuns.AgentRunTable.id],
                         projectId = row[AgentRuns.AgentRunTable.projectId],
                         currentSessionId = row[AgentRuns.AgentRunTable.currentSessionId],
                         status = row[AgentRuns.AgentRunTable.status],

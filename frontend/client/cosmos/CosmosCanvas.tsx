@@ -5,6 +5,7 @@ import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { durationMs, middleTruncate, setBoundedCache } from "../format";
 import { escapeHtml } from "../highlight";
 import { useMediaQuery } from "../hooks";
+import { smoothstep } from "../math";
 import { bindOrbitPointerGestures, clampPinchRatio, createDoubleTapDetector } from "../pointerGestures";
 import type { PanelCardDetailResponse, ProgressNode } from "../schema";
 import type { SpatialSceneProps } from "../spatial/SpatialSceneAdapter";
@@ -55,11 +56,6 @@ interface GalaxySystem {
   tier1StarCount: number;
   edges: { source: string; target: string }[];
   maxStarR: number;
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
 }
 
 function galaxyOverviewDistance(maxStarR: number): number {
@@ -253,15 +249,6 @@ interface CameraFrame {
   apex: ReturnType<typeof projectRelToScreen>;
   galaxyAnchors: GalaxyAnchor[];
   universeUnlockDist: number;
-  origin: Vec3;
-  relCamPos: Vec3;
-  camRight: Vec3;
-  camUp: Vec3;
-  camFwd: Vec3;
-  shiftX: number;
-  shiftY: number;
-  tanHalfFov: number;
-  aspect: number;
   cssW: number;
   cssH: number;
 }
@@ -930,7 +917,7 @@ export function CosmosCanvas({
     const billboard = { ...layer, right: "uCamRight", up: "uCamUp" } as const;
     const uStrata = bindUniforms(progs.strata, {
       wells: "uGalaxyWells[0]", wellCount: "uGalaxyWellCount", meshRadius: "uMeshRadius",
-      ...layer, basis: "uBasis", distance: "uDistance", time: "uTime", primordial: "uPrimordial", dpr: "uDpr",
+      ...layer, distance: "uDistance", time: "uTime", dpr: "uDpr",
     });
     const uVolume = bindUniforms(progs.volume, {
       ...billboard, basis: "uBasis", eye: "uCamPos", pattern: "uPattern", winding: "uWinding", armStart: "uArmStart",
@@ -1233,10 +1220,7 @@ export function CosmosCanvas({
         const hitR = Math.min(260, Math.max(42, (sys.galaxy.radius / Math.max(1, projPt.w)) * (cssH / (2 * tanHalfFov))));
         return { projectId: sys.galaxy.project.id, world, x: projPt.x, y: projPt.y, visible: projPt.visible, hitR };
       });
-      frameRef.current = {
-        origin, relCamPos, camRight, camUp, camFwd, shiftX, shiftY, tanHalfFov, aspect, cssW, cssH,
-        apex, galaxyAnchors, universeUnlockDist,
-      };
+      frameRef.current = { cssW, cssH, apex, galaxyAnchors, universeUnlockDist };
       const timeSec = st.simTime;
 
       gl.disable(gl.DEPTH_TEST);
@@ -1281,20 +1265,18 @@ export function CosmosCanvas({
       const relative = (p: Vec3): Vec3 => [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
       const basinSize = UNIVERSE_REF_BASIN_SCALE;
       const primordialCenter = relative(UNIVERSE_ORIGIN_POS);
-      const drawStrata = (center: Vec3, size: number, basis: GalaxyBasis, fade: number, primordial: boolean) => {
+      if (manifoldFade > 0.005) {
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.useProgram(progs.strata);
         gl.bindVertexArray(skyVao);
         gl.uniformMatrix4fv(uStrata.vp, false, vp);
-        gl.uniformMatrix3fv(uStrata.basis, false, basis.flat());
-        gl.uniform3fv(uStrata.center, center);
-        gl.uniform1f(uStrata.scale, size);
-        gl.uniform1f(uStrata.fade, fade);
+        gl.uniform3fv(uStrata.center, primordialCenter);
+        gl.uniform1f(uStrata.scale, basinSize);
+        gl.uniform1f(uStrata.fade, manifoldFade);
         gl.uniform1f(uStrata.distance, cam.distance);
         gl.uniform1f(uStrata.dpr, dpr);
         gl.uniform1f(uStrata.time, timeSec);
-        gl.uniform1i(uStrata.primordial, primordial ? 1 : 0);
-        const count = primordial ? Math.min(8, st.galaxySystems.length) : 0;
+        const count = Math.min(8, st.galaxySystems.length);
         for (let i = 0; i < count; ++i) {
           const { galaxy } = st.galaxySystems[i]!;
           const { center } = poses.get(galaxy.project.id)!;
@@ -1307,9 +1289,6 @@ export function CosmosCanvas({
         if (count) gl.uniform4fv(uStrata.wells, wells);
         gl.uniform1f(uStrata.meshRadius, Math.max(3, st.universeOverviewDist * 1.5 / basinSize));
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 514, 128);
-      };
-      if (manifoldFade > 0.005) {
-        drawStrata(primordialCenter, basinSize, [[1, 0, 0], [0, 1, 0], [0, 0, 1]], manifoldFade, true);
       }
       const volBoost = smoothstep(2200, 5400, cam.distance);
       for (const sys of st.galaxySystems) {
@@ -1413,17 +1392,10 @@ export function CosmosCanvas({
           const isHighlighted = b.id === activeHover || b.id === st.selectedId;
           const tier1Fade = b.tier === 1 ? smoothstep(480, 900, cam.distance) * 0.5 : 1;
           const alpha = (isHighlighted ? 0.22 : 0.068) * orbitFade * tier1Fade;
-          const hasCylY = b.orbitY !== undefined;
           const cylY = b.orbitY ?? 0;
           const basis = poses.get(st.activeProjectId)!.basis;
           const evalOrbitPoint = (a: number): Vec3 => transformLocalToGalaxyWorld(
-            hasCylY
-              ? [Math.cos(a) * effOrbitR, cylY, Math.sin(a) * effOrbitR]
-              : [
-                  Math.cos(a) * effOrbitR,
-                  Math.sin(a) * Math.sin(b.inc) * effOrbitR,
-                  Math.sin(a) * Math.cos(b.inc) * effOrbitR,
-                ],
+            [Math.cos(a) * effOrbitR, cylY, Math.sin(a) * effOrbitR],
             relP, basis,
           );
           let prev = evalOrbitPoint(0);
@@ -2337,6 +2309,43 @@ export function CosmosCanvas({
       }
     };
 
+    const applyZoom = (factor: number, clientX?: number, clientY?: number, bhGainScale = 2.6) => {
+      const cam = takeControl();
+      const distance = Math.max(0.015, Math.min(48000, cam.distance * factor));
+      const frame = frameRef.current;
+      if (distance < cam.distance && frame) {
+        if (cam.focusBodyId) {
+          clearZoomLatch();
+          if (pivotRef.current.centering) {
+            const damp = Math.max(0.4, distance / cam.distance);
+            cam.panOffset[0] *= damp;
+            cam.panOffset[1] *= damp;
+            cam.panOffset[2] *= damp;
+          }
+        } else {
+          const now = performance.now();
+          const rect = canvas.getBoundingClientRect();
+          const anchor = resolveGravitationalZoomAnchor(
+            cam,
+            frame,
+            clientX ?? rect.left + frame.cssW * 0.5,
+            clientY ?? rect.top + frame.cssH * 0.5,
+            rect,
+          );
+          zoomAnchor = anchor.kind === "singularity" ? { kind: "singularity" } : { kind: "blackhole", projectId: anchor.projectId };
+          zoomAnchorAt = now;
+          if (anchor.kind === "blackhole" && releasedProjectId === anchor.projectId) releasedProjectId = null;
+          const gain = anchor.kind === "blackhole"
+            ? Math.min(0.58, (1 - distance / cam.distance) * bhGainScale)
+            : Math.min(0.50, (1 - distance / cam.distance) * 1.8);
+          moveTarget(cam, difference(anchor.world, cam.target), gain);
+        }
+      } else if (distance >= cam.distance) {
+        clearZoomLatch();
+      }
+      cam.distance = distance;
+    };
+
     const clearHover = () => {
       stateRef.current.hoveredHit = null;
     };
@@ -2353,70 +2362,13 @@ export function CosmosCanvas({
       onPan: applyCameraPan,
       onPinchZoom: (prevDist, curDist) => {
         if (stateRef.current.landingActive) return;
-        const cam = takeControl();
-        const ratio = clampPinchRatio(prevDist / curDist);
-        const distance = Math.max(0.015, Math.min(48000, cam.distance * ratio));
-        const frame = frameRef.current;
-        if (distance < cam.distance && frame) {
-          if (cam.focusBodyId) {
-            clearZoomLatch();
-            if (pivotRef.current.centering) {
-              const damp = Math.max(0.4, distance / cam.distance);
-              cam.panOffset[0] *= damp;
-              cam.panOffset[1] *= damp;
-              cam.panOffset[2] *= damp;
-            }
-          } else {
-            const now = performance.now();
-            const rect = canvas.getBoundingClientRect();
-            const anchor = resolveGravitationalZoomAnchor(
-              cam, frame, rect.left + frame.cssW * 0.5, rect.top + frame.cssH * 0.5, rect,
-            );
-            zoomAnchor = anchor.kind === "singularity" ? { kind: "singularity" } : { kind: "blackhole", projectId: anchor.projectId };
-            zoomAnchorAt = now;
-            if (anchor.kind === "blackhole" && releasedProjectId === anchor.projectId) releasedProjectId = null;
-            const gain = anchor.kind === "blackhole"
-              ? Math.min(0.58, (1 - distance / cam.distance) * 2.4)
-              : Math.min(0.50, (1 - distance / cam.distance) * 1.8);
-            moveTarget(cam, difference(anchor.world, cam.target), gain);
-          }
-        } else if (distance >= cam.distance) {
-          clearZoomLatch();
-        }
-        cam.distance = distance;
+        applyZoom(clampPinchRatio(prevDist / curDist), undefined, undefined, 2.4);
       },
       onWheel: (e: WheelEvent) => {
         if (stateRef.current.landingActive) return;
         e.preventDefault();
-        const cam = takeControl();
         const factor = Math.exp(Math.max(-240, Math.min(240, e.deltaY)) * (e.ctrlKey ? 0.0052 : 0.00115));
-        const distance = Math.max(0.015, Math.min(48000, cam.distance * factor));
-        const frame = frameRef.current;
-        if (distance < cam.distance && frame) {
-          if (cam.focusBodyId) {
-            clearZoomLatch();
-            if (pivotRef.current.centering) {
-              const damp = Math.max(0.4, distance / cam.distance);
-              cam.panOffset[0] *= damp;
-              cam.panOffset[1] *= damp;
-              cam.panOffset[2] *= damp;
-            }
-          } else {
-            const now = performance.now();
-            const rect = canvas.getBoundingClientRect();
-            const anchor = resolveGravitationalZoomAnchor(cam, frame, e.clientX, e.clientY, rect);
-            zoomAnchor = anchor.kind === "singularity" ? { kind: "singularity" } : { kind: "blackhole", projectId: anchor.projectId };
-            zoomAnchorAt = now;
-            if (anchor.kind === "blackhole" && releasedProjectId === anchor.projectId) releasedProjectId = null;
-            const gain = anchor.kind === "blackhole"
-              ? Math.min(0.58, (1 - distance / cam.distance) * 2.6)
-              : Math.min(0.50, (1 - distance / cam.distance) * 1.8);
-            moveTarget(cam, difference(anchor.world, cam.target), gain);
-          }
-        } else if (distance >= cam.distance) {
-          clearZoomLatch();
-        }
-        cam.distance = distance;
+        applyZoom(factor, e.clientX, e.clientY, 2.6);
       },
       onHover: (e: PointerEvent) => {
         if (stateRef.current.landingActive) return;

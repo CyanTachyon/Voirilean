@@ -46,7 +46,7 @@ export function parseInitialLocation(search = location.search): ParsedLocation {
   const qs = new URLSearchParams(search);
   const view = currentView(search);
   const accountTab = parseAccountTab(qs.get("tab"));
-  const projectId = (qs.get("projectId") || qs.get("project"))?.trim() || "";
+  const projectId = qs.get("projectId")?.trim() || "";
   const rawSub = qs.get("sub")?.trim();
   const doc = qs.get("doc")?.trim() || undefined;
   const sub: ProjectSubview =
@@ -55,9 +55,9 @@ export function parseInitialLocation(search = location.search): ParsedLocation {
       : doc
         ? "docs"
         : "cards";
-  const rawCardMode = (qs.get("cardMode") || qs.get("mode"))?.trim();
+  const rawCardMode = qs.get("cardMode")?.trim();
   const cardMode: CardViewMode =
-    rawCardMode === "dag" || rawCardMode === "2d" || rawCardMode === "topology" ? "dag" : rawCardMode === "table" ? "table" : "cosmos";
+    rawCardMode === "dag" ? "dag" : rawCardMode === "table" ? "table" : "cosmos";
   const rawLeanMode = qs.get("leanMode")?.trim();
   const leanMode: LeanViewMode =
     rawLeanMode === "spectral" || rawLeanMode === "treemap"

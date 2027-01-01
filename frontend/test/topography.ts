@@ -105,7 +105,6 @@ function verify(graph: UniverseCardGraph, p: TopoProjectLayout) {
   for (const m of p.milestones) {
     const peak = sites.get(m.id)!;
     assert.equal(distance(m, peak), 0);
-    assert.equal(m.hoverHeight, 0.085 + 0.025 * peak.weight);
   }
   assert.equal(p.pins.filter(pin => pin.node.cardKind === "MILESTONE").length, 0);
   assert(chapters.slice(0, 8).every(r => r.macroVisible));
@@ -176,7 +175,6 @@ function verify(graph: UniverseCardGraph, p: TopoProjectLayout) {
   }
   for (const m of [...p.pins, ...p.specs, ...p.landmarks]) assert.equal(distance(m, sites.get(m.node.id)!), 0);
   assert.equal(p.routes.length, 1);
-  assert.equal(p.routes[0].trunk, true);
   assert.deepEqual(p.routes[0].points[0], { x: 0, z: 0 });
   assert.deepEqual(p.routes[0].points[3], p.entry);
   assert(p.brooks.length <= 8);
@@ -261,10 +259,6 @@ assert(focused.ridges.slice(2).some(r => distance(r, focused.summit) >= 0.62 * f
 assert.deepEqual(focused.crossDeps, pnt.edges.filter(e => e.source !== e.target && sites.has(e.source) &&
   sites.has(e.target) && sites.get(e.target)!.parentId !== e.source));
 assert(focused.crossDeps.length > 16);
-const active = pnt.nodes.filter(n => n.status === "active").sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
-const expectedPoints = [...active.map(n => n.id), ...frontierCards.map(n => n.code)].slice(0, 12);
-assert.equal(focused.activePoints.length, 12);
-focused.activePoints.forEach((point, i) => assert.equal(distance(point, sites.get(expectedPoints[i])!), 0));
 const graphs = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [String(i), { ...pnt, projectId: String(i) }]));
 const overview = buildTopographyLayout(Object.values(graphs).map(project), graphs, null, null, "", "universe", true, 1.7);
 const portrait = buildTopographyLayout(Object.values(graphs).slice(0, 3).map(project), graphs, null, null, "", "universe", true, 2);

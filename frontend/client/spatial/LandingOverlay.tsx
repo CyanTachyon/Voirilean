@@ -1,9 +1,9 @@
 import { useMemo, useRef } from "react";
 import { ArrowDown, ArrowUpRight, ChevronUp } from "lucide-react";
+import { formatTokens } from "../format";
 import type { GlobalPulseResponse, ProjectSummary } from "../schema";
 import type { ThemeMode } from "./SpatialSceneAdapter";
 import { useLandingLift } from "./useLandingLift";
-import { formatCompactTokens } from "./usePulse";
 
 interface LandingOverlayProps {
   active: boolean;
@@ -89,7 +89,7 @@ export function LandingOverlay({
             </span>
             <strong className="vl-landing-metric-val mono">
               {metrics.tokensPerHour > 0
-                ? `${formatCompactTokens(metrics.tokensPerHour)}/h`
+                ? `${formatTokens(metrics.tokensPerHour)}/h`
                 : metrics.activeAgents.toLocaleString()}
             </strong>
           </div>

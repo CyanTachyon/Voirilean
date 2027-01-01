@@ -33,8 +33,7 @@ function readGovLocation() {
   const qs = new URLSearchParams(location.search);
   const sec = ADMIN_SECTIONS.find(s => s === qs.get("sec")) || "projects";
   const gProject = qs.get("gProject")?.trim() || null;
-  const rawPtab = qs.get("ptab") === "deps" ? "dependencies" : qs.get("ptab");
-  const ptab = PROJECT_TABS.find(t => t === rawPtab) || "docs";
+  const ptab = PROJECT_TABS.find(t => t === qs.get("ptab")) || "docs";
   const sg = SETTINGS_GROUPS.find(g => g === qs.get("sg")) || "auth";
   return { sec, gProject, ptab, sg };
 }

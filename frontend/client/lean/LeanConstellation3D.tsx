@@ -78,7 +78,6 @@ export function LeanConstellation3D({
     height: 700,
     landmarks: [],
     sectors: [],
-    hover: null,
   });
 
   const layout = useMemo(() => buildLeanBloomLayout(modules), [modules]);

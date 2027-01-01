@@ -32,9 +32,7 @@ export function TimingGanttBar({
   auditMs,
   totalMs,
   scaleMaxMs,
-  totalLabel = "总计",
   hideTotal = false,
-  conditionalStages = false,
 }: {
   waitMs?: number | null;
   prepareMs?: number | null;
@@ -42,9 +40,7 @@ export function TimingGanttBar({
   auditMs?: number | null;
   totalMs?: number | null;
   scaleMaxMs?: number | null;
-  totalLabel?: string;
   hideTotal?: boolean;
-  conditionalStages?: boolean;
 }) {
   const w = Math.max(0, waitMs || 0);
   const p = Math.max(0, prepareMs || 0);
@@ -59,7 +55,7 @@ export function TimingGanttBar({
   const sumExceedsWall = totalMs != null && sum > totalMs + 500;
   const overheadMs = totalMs != null && totalMs > sum + 200 ? totalMs - sum : 0;
 
-  const canAlign = !conditionalStages && totalMs != null && totalMs >= 1000 && !sumExceedsWall;
+  const canAlign = totalMs != null && totalMs >= 1000 && !sumExceedsWall;
   const targetSec = canAlign ? Math.round(totalMs / 1000) : 0;
   const aligned = canAlign ? allocateAlignedSeconds([w, p, b, a, overheadMs], targetSec) : null;
   const stageText = (raw: number | null | undefined, idx: number): string => {
@@ -94,17 +90,15 @@ export function TimingGanttBar({
           <strong
             style={{
               color: "var(--text-1)",
-              ...(conditionalStages || sumExceedsWall ? { borderBottom: "1px dotted var(--text-3)", cursor: "help" } : {}),
+              ...(sumExceedsWall ? { borderBottom: "1px dotted var(--text-3)", cursor: "help" } : {}),
             }}
             title={
-              conditionalStages
-                ? "端到端均值统计时间窗内全部已完成作业；各分阶段仅统计抵达该阶段的样本均值，故分项之和可能高于含早退/快速失败作业的端到端均值"
-                : sumExceedsWall
-                  ? "端到端墙上总耗时；各阶段存在并行重叠时分项之和可能略高于总计"
-                  : exactTitle("端到端墙上总耗时", totalMs ?? (sum || null))
+              sumExceedsWall
+                ? "端到端墙上总耗时；各阶段存在并行重叠时分项之和可能略高于总计"
+                : exactTitle("端到端墙上总耗时", totalMs ?? (sum || null))
             }
           >
-            {totalLabel} {aligned ? duration(targetSec) : durationMs(totalMs ?? (sum || null))}
+            总计 {aligned ? duration(targetSec) : durationMs(totalMs ?? (sum || null))}
           </strong>
         )}
       </div>

@@ -1,8 +1,9 @@
 import { compareProjects } from "../domain";
+import { GOLDEN_ANGLE } from "../math";
 import type { ProgressNode, ProjectSummary } from "../schema";
 import { buildCardHierarchy, hashStr, type CardHierarchyPlanet, type CardHierarchyStar } from "../spatial/cardHierarchy";
 
-export { hashStr, SYNTHETIC_TERMINAL_ID } from "../spatial/cardHierarchy";
+export { SYNTHETIC_TERMINAL_ID } from "../spatial/cardHierarchy";
 
 export type Vec3 = [number, number, number];
 
@@ -22,7 +23,7 @@ export interface UniverseGalaxy {
   radius: number;
 }
 
-export type BodyVisualKind = "blackhole" | "whitehole" | "star" | "planet" | "crystal";
+type BodyVisualKind = "blackhole" | "whitehole" | "star" | "planet" | "crystal";
 
 export interface CosmosBody {
   id: string;
@@ -35,9 +36,7 @@ export interface CosmosBody {
   tier: number; // 0 = BH/WH, 1 = star or genesis crystal, 2 = planet, 3 = moon
   orbitR: number;
   orbitY?: number; // cylindrical Y height for coherent-rotation 3D Galactic Bulge & Spiral Disc stars
-  hillR: number; // safe outer radius allocated to this body's children (non-overlapping Hill sphere)
   orbitSpeed: number;
-  inc: number;
   phase: number;
   baseR: number;
   archetype: number; // 0=gas, 1=ringed, 2=terran, 3=glacial, 4=volcanic
@@ -241,9 +240,7 @@ export function buildGalaxyBodies(
     starId: null,
     tier: 0,
     orbitR: 0,
-    hillR: 0,
     orbitSpeed: 0,
-    inc: 0,
     phase: 0,
     baseR: 4.2,
     archetype: 0,
@@ -291,7 +288,7 @@ export function buildGalaxyBodies(
         const minXZ = opts.coreXZ(p);
         const rxz = Math.hypot(p.x, p.z);
         if (rxz < minXZ) {
-          if (rxz < 0.001) { p.x = Math.cos(i * goldenAngle) * minXZ; p.z = Math.sin(i * goldenAngle) * minXZ; }
+          if (rxz < 0.001) { p.x = Math.cos(i * GOLDEN_ANGLE) * minXZ; p.z = Math.sin(i * GOLDEN_ANGLE) * minXZ; }
           else { const sc = minXZ / rxz; p.x *= sc; p.z *= sc; }
           if (opts.coreSetsOverlap) anyOverlap = true;
         }
@@ -306,7 +303,6 @@ export function buildGalaxyBodies(
   };
 
   // Place all Tier-1 Stars via Power-Law Stellar Classes + Compact 3D Core Bulge + 2-Arm Grand-Design Whirlpool Spiral
-  const goldenAngle = 2.399963229728653;
 
   // Bottom-up exact geometric footprint synthesizer for any Tier-1 parent's Tier-2 planets & Tier-3 moons
   const buildSubtreeBodies = (
@@ -318,7 +314,6 @@ export function buildGalaxyBodies(
       ? bodyVisualExtent(parent.baseR, "crystal", 2, true)
       : parent.baseR * 2.55;
     if (!directPlanetKids.length) {
-      parent.hillR = Math.max(parent.hillR, parentExtent * 1.15);
       return { planets: [], moons: [], systemR: parentExtent };
     }
 
@@ -374,10 +369,8 @@ export function buildGalaxyBodies(
           starId: parent.starId,
           tier: 3,
           orbitR: mOrbitR,
-          hillR: mBaseR * 2.5,
           orbitSpeed: 0.055 / Math.pow(1 + mIdx * 0.35, 0.72),
-          inc: 0,
-          phase: mIdx * goldenAngle + ((hm >> 11) % 100) * 0.05,
+          phase: mIdx * GOLDEN_ANGLE + ((hm >> 11) % 100) * 0.05,
           baseR: mBaseR,
           archetype: mArch,
           hasRing: false,
@@ -392,7 +385,6 @@ export function buildGalaxyBodies(
         moonBodies.length > 0
           ? Math.max(ownExtent, prevMoonOrbit + prevMoonVis + gapM * 0.5)
           : ownExtent;
-      const hillR = Math.max(baseR * 5.2, footprint * 1.08);
 
       const planetBody: CosmosBody = {
         id: k.id,
@@ -404,10 +396,8 @@ export function buildGalaxyBodies(
         starId: parent.starId,
         tier: 2,
         orbitR: 0,
-        hillR,
         orbitSpeed: 0.030 / Math.pow(1 + idx * 0.35, 0.72),
-        inc: 0,
-        phase: idx * goldenAngle + ((h >> 11) % 100) * 0.03,
+        phase: idx * GOLDEN_ANGLE + ((h >> 11) % 100) * 0.03,
         baseR,
         archetype,
         hasRing,
@@ -465,7 +455,6 @@ export function buildGalaxyBodies(
 
     const lastIdx = prepared.length - 1;
     const systemR = Math.max(parentExtent, finalOrbits[lastIdx]! + prepared[lastIdx]!.footprint + gapP);
-    parent.hillR = Math.max(parent.hillR, systemR * 1.06);
     return { planets, moons, systemR };
   };
 
@@ -495,9 +484,7 @@ export function buildGalaxyBodies(
       tier: 1,
       orbitR: 0,
       orbitY: 0,
-      hillR: isSupergiant ? 38 : 26,
       orbitSpeed: GALAXY_PATTERN_SPEED,
-      inc: 0,
       phase: 0,
       baseR,
       archetype: s.node.status === "error" ? 4 : 0,
@@ -534,7 +521,7 @@ export function buildGalaxyBodies(
       const pre = prebuiltStars.get(entry.node.id)!;
       const h = hashStr(entry.node.id);
       const r = 128 + idx * 38;
-      const theta = idx * goldenAngle;
+      const theta = idx * GOLDEN_ANGLE;
       const y = (((h >>> 5) % 200) / 100 - 1.0) * 18;
       placedLive.push({
         pre,
@@ -569,7 +556,7 @@ export function buildGalaxyBodies(
       const h = hashStr(entry.node.id);
       const u = (idx + 0.5) / Math.max(1, bulgeStars.length);
       const r = 110 + (bulgeMaxR - 110) * Math.pow(u, 0.68);
-      const theta = idx * goldenAngle + (((h % 100) / 100) - 0.5) * 0.24;
+      const theta = idx * GOLDEN_ANGLE + (((h % 100) / 100) - 0.5) * 0.24;
       const y = ((((h >>> 5) % 200) / 100) - 1.0) * (56 * (1 - 0.55 * u));
       placedLive.push({
         pre,
@@ -716,9 +703,7 @@ export function buildGalaxyBodies(
         tier: 1,
         orbitR: 0,
         orbitY: 0,
-        hillR: 8.5,
         orbitSpeed: 0.012,
-        inc: 0,
         phase: 0,
         baseR,
         archetype: k.status === "error" ? 4 : 0,
@@ -730,7 +715,7 @@ export function buildGalaxyBodies(
       };
       const sub = buildSubtreeBodies(body, entry.planetKids, true);
       const initR = Math.max(20, 4.6 * 3.2 + sub.systemR + 4.0) + Math.sqrt(idx) * 14.0;
-      const theta = idx * goldenAngle + ((h >>> 11) % 100) * 0.02;
+      const theta = idx * GOLDEN_ANGLE + ((h >>> 11) % 100) * 0.02;
       const initY = ((((h >>> 5) % 200) / 100) - 1.0) * (10.0 + Math.sqrt(idx) * 4.5);
       return {
         body,
@@ -795,9 +780,7 @@ export function buildGalaxyBodies(
       tier: 0,
       orbitR: armTipR,
       orbitY: 16,
-      hillR: Math.max(96, maxGenConstellationR * 1.08),
       orbitSpeed: GALAXY_PATTERN_SPEED,
-      inc: 0,
       phase: armTipAng,
       baseR: 4.6,
       archetype: 0,
@@ -860,13 +843,7 @@ export function evaluateWorldPositions(
     const ang = b.phase + simTime * b.orbitSpeed;
     const ox = Math.cos(ang) * effR;
     const oz = Math.sin(ang) * effR;
-    if (b.orbitY !== undefined) {
-      pos.set(b.id, [pPos[0] + ox, pPos[1] + b.orbitY, pPos[2] + oz]);
-    } else {
-      const oy = Math.sin(ang) * Math.sin(b.inc) * effR;
-      const ozTilted = oz * Math.cos(b.inc);
-      pos.set(b.id, [pPos[0] + ox, pPos[1] + oy, pPos[2] + ozTilted]);
-    }
+    pos.set(b.id, [pPos[0] + ox, pPos[1] + (b.orbitY ?? 0), pPos[2] + oz]);
   }
   return pos;
 }

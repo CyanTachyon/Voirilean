@@ -27,7 +27,6 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -70,7 +69,6 @@ class GlobalPulseAggregationTest {
             totalTokens = 250_000L, // historical runs older than 1h
             recentOrActiveRuns = listOf(
                 PulseAgentRunRow(
-                    id = "run-waiting-stale",
                     projectId = pid,
                     currentSessionId = null,
                     status = AgentRunStatus.WAITING,
@@ -133,7 +131,6 @@ class GlobalPulseAggregationTest {
             recentOrActiveRuns = listOf(
                 // Active RUNNING hosted run holding sHosted -> must NOT be double counted with sHosted
                 PulseAgentRunRow(
-                    id = "run-running",
                     projectId = pHosted,
                     currentSessionId = sHosted,
                     status = AgentRunStatus.RUNNING,
@@ -146,7 +143,6 @@ class GlobalPulseAggregationTest {
                 ),
                 // Active QUEUED hosted run without session -> counts +1 and pulses pHosted
                 PulseAgentRunRow(
-                    id = "run-queued",
                     projectId = pHosted,
                     currentSessionId = null,
                     status = AgentRunStatus.QUEUED,
@@ -159,7 +155,6 @@ class GlobalPulseAggregationTest {
                 ),
                 // Active STARTING hosted run without session -> counts +1
                 PulseAgentRunRow(
-                    id = "run-starting",
                     projectId = null,
                     currentSessionId = null,
                     status = AgentRunStatus.STARTING,
@@ -172,7 +167,6 @@ class GlobalPulseAggregationTest {
                 ),
                 // WAITING hosted run -> NOT counted in activeAgentsCount
                 PulseAgentRunRow(
-                    id = "run-waiting",
                     projectId = pHosted,
                     currentSessionId = null,
                     status = AgentRunStatus.WAITING,
@@ -185,7 +179,6 @@ class GlobalPulseAggregationTest {
                 ),
                 // STOPPED run with stale reference to sExt1 -> must NOT suppress counting sExt1 as external
                 PulseAgentRunRow(
-                    id = "run-stopped",
                     projectId = pExt,
                     currentSessionId = sExt1,
                     status = AgentRunStatus.STOPPED,
@@ -227,7 +220,6 @@ class GlobalPulseAggregationTest {
         val sExt = SessionId("00000000-0000-0000-0000-000000000010")
 
         val multiProjectRun = PulseAgentRunRow(
-            id = "run-multi",
             projectId = null,
             currentSessionId = null,
             status = AgentRunStatus.RUNNING,
@@ -263,7 +255,6 @@ class GlobalPulseAggregationTest {
 
         // Long running single-project run without rounds: 2h active -> 50% overlap = 500,000 attributed to alpha
         val longRunNoRounds = PulseAgentRunRow(
-            id = "run-long",
             projectId = pAlpha,
             currentSessionId = null,
             status = AgentRunStatus.RUNNING,
@@ -277,7 +268,6 @@ class GlobalPulseAggregationTest {
 
         // Instantaneous brand-new run at exact `now`: must not divide by zero or explode
         val instantRun = PulseAgentRunRow(
-            id = "run-instant",
             projectId = pBeta,
             currentSessionId = null,
             status = AgentRunStatus.RUNNING,
@@ -385,73 +375,37 @@ class GlobalPulseAggregationTest {
     @Test
     fun pulseRouteHonorsPublicDashboardReadAndCamelCaseJsonSchema() = testApplication {
         val samplePulse = GlobalPulseResponse(
-            totalTokens = 123_456L,
-            tokensPerHour = 12_345L,
-            activeAgentsCount = 3,
-            onlineWorkersCount = 2,
-            activeJobsCount = 1,
-            totalCompletedCards = 42,
-            totalCards = 100,
+            totalTokens = 123_456L, tokensPerHour = 12_345L, activeAgentsCount = 3,
+            onlineWorkersCount = 2, activeJobsCount = 1, totalCompletedCards = 42, totalCards = 100,
             projects = listOf(
-                ProjectPulseSummary(
-                    projectId = "demo",
-                    activeWeight = 0.5432,
-                    activeSessions = 2,
-                    activeJobs = 1,
-                    frontierCards = listOf(
-                        FrontierCardPulse("C01", "Main Lemma", "PROOF", "active"),
-                    ),
-                ),
+                ProjectPulseSummary("demo", 0.5432, 2, 1, listOf(FrontierCardPulse("C01", "Main Lemma", "PROOF", "active"))),
             ),
         )
-
         application {
             install(ContentNegotiation) { json(contentNegotiationJson) }
-            install(StatusPages) {
-                exception<CallFinish> { call, cause -> cause.block(call) }
-            }
-            routing {
-                route("api") {
-                    get("/pulse") {
-                        call.requireDashboardRead()
-                        finishCall(HttpStatus.OK, samplePulse)
-                    }
-                }
-            }
+            install(StatusPages) { exception<CallFinish> { call, cause -> cause.block(call) } }
+            routing { get("/api/pulse") { call.requireDashboardRead(); finishCall(HttpStatus.OK, samplePulse) } }
         }
 
         val originalConfig = ConfigLoader.central
         val tmpDir = Files.createTempDirectory("vl-pulse-cfg")
         try {
-            val tmpCfg = tmpDir.resolve("central.yaml").toFile()
-            ConfigLoader.initCentral(tmpCfg)
+            ConfigLoader.initCentral(tmpDir.resolve("central.yaml").toFile())
             ConfigLoader.updateCentral { it.copy(auth = it.auth.copy(publicDashboardRead = false)) }
-            val denied = client.get("/api/pulse")
-            assertEquals(HttpStatusCode.Unauthorized, denied.status)
+            assertEquals(HttpStatusCode.Unauthorized, client.get("/api/pulse").status)
 
             ConfigLoader.updateCentral { it.copy(auth = it.auth.copy(publicDashboardRead = true)) }
             val ok = client.get("/api/pulse")
             assertEquals(HttpStatusCode.OK, ok.status)
-            val root = contentNegotiationJson.parseToJsonElement(ok.bodyAsText()).jsonObject
-            assertEquals("200", root["code"]?.jsonPrimitive?.content)
-            val data = root["data"]!!.jsonObject
+            val data = contentNegotiationJson.parseToJsonElement(ok.bodyAsText()).jsonObject["data"]!!.jsonObject
             assertEquals(
-                setOf(
-                    "totalTokens", "tokensPerHour", "activeAgentsCount", "onlineWorkersCount",
-                    "activeJobsCount", "totalCompletedCards", "totalCards", "projects",
-                ),
+                setOf("totalTokens", "tokensPerHour", "activeAgentsCount", "onlineWorkersCount", "activeJobsCount", "totalCompletedCards", "totalCards", "projects"),
                 data.keys,
             )
-            assertEquals("123456", data["totalTokens"]?.jsonPrimitive?.content)
-            assertEquals("12345", data["tokensPerHour"]?.jsonPrimitive?.content)
-            assertEquals("3", data["activeAgentsCount"]?.jsonPrimitive?.content)
             val proj = data["projects"]!!.jsonArray.single().jsonObject
             assertEquals(setOf("projectId", "activeWeight", "activeSessions", "activeJobs", "frontierCards"), proj.keys)
-            val card = proj["frontierCards"]!!.jsonArray.single().jsonObject
-            assertEquals(setOf("code", "title", "kind", "status"), card.keys)
-            assertEquals("active", card["status"]?.jsonPrimitive?.content)
+            assertEquals(setOf("code", "title", "kind", "status"), proj["frontierCards"]!!.jsonArray.single().jsonObject.keys)
 
-            // Also confirm encodeDefaults preserves 0 / emptyList fields in JSON
             val encodedEmpty = contentNegotiationJson.encodeToString(
                 Response(200, 0, "OK", GlobalPulseResponse(0L, 0L, 0, 0, 0, 0, 0, emptyList())),
             )

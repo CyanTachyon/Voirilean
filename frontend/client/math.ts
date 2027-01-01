@@ -863,3 +863,28 @@ export function resolveDocumentLink(href: string, currentPath: string): { path: 
   const line = fragment && /^(?:L|line-)?\d+$/.test(fragment) ? Number(fragment.replace(/^(L|line-)/, "")) : undefined;
   return { path, ...(line && line > 0 ? { line } : {}) };
 }
+
+export const TAU = Math.PI * 2;
+export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+export function clamp(x: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, x));
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+export function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}

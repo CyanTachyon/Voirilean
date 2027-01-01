@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { prefersReducedMotion } from "../math";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
 import {
   computeDirectionalCone,
@@ -10,19 +11,16 @@ import {
   type LeanColorMode,
 } from "./leanLayout";
 
-export interface LeanProjectedLandmark {
+interface LeanProjectedLandmark {
   node: LeanBloomNode;
   x: number;
   y: number;
-  depth: number;
 }
 
-export interface LeanProjectedSector {
+interface LeanProjectedSector {
   key: string;
-  label: string;
   x: number;
   y: number;
-  count: number;
 }
 
 export interface LeanHoverState {
@@ -36,7 +34,6 @@ export interface LeanOverlayFrame {
   height: number;
   landmarks: LeanProjectedLandmark[];
   sectors: LeanProjectedSector[];
-  hover: LeanHoverState | null;
 }
 
 interface LeanBloomSceneCallbacks {
@@ -524,10 +521,7 @@ export class LeanBloomSceneController {
     this.theme = initialTheme;
     this.colorMode = initialColorMode;
     this.callbacks = callbacks;
-    this.reducedMotion =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    this.reducedMotion = prefersReducedMotion();
     this.reveal = this.reducedMotion ? 1 : 0;
 
     try {
@@ -1304,7 +1298,6 @@ export class LeanBloomSceneController {
         node: nd,
         x: (this.tmpProj.x * 0.5 + 0.5) * w,
         y: (0.5 - this.tmpProj.y * 0.5) * h,
-        depth: this.tmpProj.z,
       });
     }
     landmarks.sort((a, b) => {
@@ -1324,28 +1317,13 @@ export class LeanBloomSceneController {
         if (this.tmpProj.z < -1 || this.tmpProj.z > 1) continue;
         sectors.push({
           key: s.key,
-          label: s.label,
-          count: s.count,
           x: (this.tmpProj.x * 0.5 + 0.5) * w,
           y: (0.5 - this.tmpProj.y * 0.5) * h,
         });
       }
     }
 
-    let hover: LeanHoverState | null = null;
-    if (this.hoveredIndex !== null && nodes[this.hoveredIndex]) {
-      const nd = nodes[this.hoveredIndex]!;
-      this.tmpProj.set(nd.x, nd.y, nd.z).project(this.camera);
-      if (this.tmpProj.z >= -1 && this.tmpProj.z <= 1) {
-        hover = {
-          node: nd,
-          x: (this.tmpProj.x * 0.5 + 0.5) * w,
-          y: (0.5 - this.tmpProj.y * 0.5) * h,
-        };
-      }
-    }
-
-    this.callbacks.onOverlayFrame({ width: w, height: h, landmarks, sectors, hover });
+    this.callbacks.onOverlayFrame({ width: w, height: h, landmarks, sectors });
   }
 
   public dispose() {

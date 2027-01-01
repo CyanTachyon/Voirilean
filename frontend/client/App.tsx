@@ -519,10 +519,8 @@ export default function App() {
       view: domain === "cosmos" ? null : domain,
       tab: domain === "account" && accountTab !== "security" ? accountTab : null,
       projectId: inProjectView ? selectedProjectId || null : null,
-      project: null,
       sub: inProjectView && subview !== "cards" ? subview : null,
       cardMode: inProjectView && subview === "cards" && cardMode !== "cosmos" ? cardMode : null,
-      mode: null,
       leanMode: inProjectView && subview === "lean" && leanMode !== "constellation" ? leanMode : null,
       doc: inDocsView ? leanDocTarget?.path || null : null,
       line: inDocsView && leanDocTarget?.line ? String(leanDocTarget.line) : null,
@@ -531,7 +529,7 @@ export default function App() {
       ...(domain !== "governance" ? { sec: null, gProject: null, ptab: null, sg: null } : {}),
       ...(domain !== "mission" ? { mtab: null, mfilter: null, mwin: null, q: null } : {}),
       ...(domain !== "grid" ? { mine: null } : {}),
-      ...(domain !== "stats" ? { gran: null, range: null, endAt: null, userId: null, model: null, sproj: null, tscope: null } : {}),
+      ...(domain !== "stats" ? { gran: null, range: null, userId: null, model: null, sproj: null, tscope: null } : {}),
       ...(!(inProjectView && subview === "overview") ? { omode: null } : {}),
     });
   }, [domain, accountTab, inProjectView, selectedProjectId, subview, cardMode, leanMode, leanDocTarget?.path, leanDocTarget?.line, dossierCard?.cardCode, jobDrawer?.jobId]);
@@ -1373,7 +1371,6 @@ export default function App() {
               <Leaderboard
                 projects={projects}
                 user={user}
-                theme={theme}
                 refreshKey={leaderboardRefresh}
                 authVersion={authVersion}
                 onSelect={(code, pid) => openCardDossier(code, pid)}
@@ -1610,7 +1607,6 @@ export default function App() {
       <CommandPalette
         open={cmdkOpen}
         theme={theme}
-        inProjectView={inProjectView}
         canAccessGovernance={canAccessGovernance}
         loadingModules={snapshotLoading && (snapshot?.modules.length ?? 0) === 0}
         projects={projects}

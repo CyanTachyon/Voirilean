@@ -373,24 +373,10 @@
 
 /* === Lean Atlas 2D & Distribution Workspace (2D 模块图谱 & 模块分布): Guofeng Mineral Hairline Layout === */
 .la-workspace {
-  --la-celadon: #7ea6c2;
-  --la-celadon-bg: rgba(126, 166, 194, 0.14);
-  --la-jade: #4fa893;
-  --la-jade-bg: rgba(79, 168, 147, 0.13);
-  --la-ochre: #dfa55b;
-  --la-ochre-bg: rgba(223, 165, 91, 0.15);
+  --la-ink: var(--vl-m-ink);
+  --la-ink-2: var(--vl-m-ink-2);
+  --la-muted: var(--vl-m-muted);
   --la-slate: #8d98a8;
-  --la-slate-bg: rgba(141, 152, 168, 0.12);
-  --la-ink: #eef1f5;
-  --la-ink-2: #c4ccd8;
-  --la-muted: #98a2b2;
-  --la-line: rgba(238, 241, 245, 0.09);
-  --la-line-strong: rgba(238, 241, 245, 0.18);
-  --la-wash: rgba(238, 241, 245, 0.042);
-  --la-card-bg: #121418;
-  --la-input-bg: rgba(238, 241, 245, 0.035);
-  --la-pop-bg: rgba(18, 20, 24, 0.9);
-  --la-sheet-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px rgba(0, 0, 0, 0.24);
   --la-dot-grid: rgba(238, 241, 245, 0.045);
   --la-tm-specs-bg: rgba(223, 165, 91, 0.11);
   --la-tm-specs-hover: rgba(223, 165, 91, 0.18);
@@ -404,32 +390,15 @@
   --la-tm-docs-bg: rgba(141, 152, 168, 0.095);
   --la-tm-docs-hover: rgba(141, 152, 168, 0.16);
   --la-tm-docs-bd: rgba(141, 152, 168, 0.26);
-  color: var(--la-ink);
   display: flex;
   flex-direction: column;
   gap: 0;
   min-width: 0;
+  color: var(--vl-m-ink);
 }
 
 [data-theme="light"] .la-workspace {
-  --la-celadon: #4a6b82;
-  --la-celadon-bg: rgba(74, 107, 130, 0.085);
-  --la-jade: #2f7d6d;
-  --la-jade-bg: rgba(47, 125, 109, 0.09);
-  --la-ochre: #b87333;
-  --la-ochre-bg: rgba(184, 115, 51, 0.1);
   --la-slate: #647080;
-  --la-slate-bg: rgba(100, 112, 128, 0.075);
-  --la-ink: #1d232b;
-  --la-ink-2: #434d5a;
-  --la-muted: #586270;
-  --la-line: rgba(29, 35, 43, 0.095);
-  --la-line-strong: rgba(29, 35, 43, 0.18);
-  --la-wash: rgba(29, 35, 43, 0.036);
-  --la-card-bg: #ffffff;
-  --la-input-bg: #ffffff;
-  --la-pop-bg: rgba(255, 255, 255, 0.92);
-  --la-sheet-shadow: 0 1px 2px rgba(29, 35, 43, 0.04), 0 8px 24px rgba(29, 35, 43, 0.05);
   --la-dot-grid: rgba(29, 35, 43, 0.06);
   --la-tm-specs-bg: rgba(184, 115, 51, 0.085);
   --la-tm-specs-hover: rgba(184, 115, 51, 0.145);
@@ -445,119 +414,7 @@
   --la-tm-docs-bd: rgba(100, 112, 128, 0.22);
 }
 
-/* Single-Row Balanced Editorial Masthead */
-.la-masthead {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 12px;
-  min-width: 0;
-}
-
-.la-workspace.is-dag-view .la-masthead {
-  padding-bottom: 9px;
-}
-
-.la-masthead-left {
-  display: flex;
-  align-items: baseline;
-  gap: 10px 12px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.la-masthead-left h1 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.25;
-  color: var(--la-ink);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.la-workspace.is-dag-view .la-masthead-left h1 {
-  font-size: 18.5px;
-}
-
-.la-masthead-sep {
-  display: inline-block;
-  width: 1px;
-  height: 13px;
-  background: var(--la-line-strong);
-  align-self: center;
-  flex-shrink: 0;
-}
-
-.la-masthead-meta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--la-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.la-masthead-meta b {
-  color: var(--la-ink);
-  font-weight: 600;
-}
-
-.la-masthead-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-/* Refined Rounded Search Control */
-.la-search-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: clamp(190px, 22vw, 260px);
-}
-
-.la-search-wrap .vl-search-icon {
-  left: 9px;
-  color: var(--la-muted);
-}
-
-.la-search-wrap .vl-input {
-  height: 32px;
-  padding: 0 28px 0 29px;
-  background: var(--la-input-bg);
-  border: 1px solid var(--la-line-strong);
-  border-radius: 7px;
-  font-size: 12.5px;
-  color: var(--la-ink);
-  transition-property: border-color, background-color, box-shadow;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-}
-
-.la-search-wrap .vl-input::placeholder {
-  color: var(--la-muted);
-}
-
-.la-search-wrap .vl-input:hover {
-  border-color: var(--la-ink-2);
-}
-
-.la-search-wrap .vl-input:focus {
-  border-color: var(--la-celadon);
-  background: var(--la-card-bg);
-  box-shadow: 0 0 0 2.5px var(--la-celadon-bg);
-  outline: none;
-}
+/* Masthead & search base rules consolidated in styles.css */
 
 /* Unified Single-Row Hairline Filter Strip + Borderless Underline Tabs */
 .la-filter-strip {
@@ -568,8 +425,8 @@
   justify-content: space-between;
   gap: 6px 16px;
   min-height: 38px;
-  border-top: 1px solid var(--la-line);
-  border-bottom: 1px solid var(--la-line);
+  border-top: 1px solid var(--vl-m-line);
+  border-bottom: 1px solid var(--vl-m-line);
 }
 
 .la-filter-left,
@@ -581,105 +438,25 @@
   min-width: 0;
 }
 
-.la-utabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 16px;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-.la-utabs::-webkit-scrollbar {
-  display: none;
-}
-
 .la-utab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
   height: 36px;
-  padding: 0 1px;
-  border: none;
-  border-bottom: 2px solid transparent;
   margin-bottom: -1px;
-  background: transparent;
-  color: var(--la-muted);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition-property: color, border-color;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-}
-
-.la-utab:hover {
-  color: var(--la-ink);
-}
-
-.la-utab.is-active {
-  color: var(--la-celadon);
-  font-weight: 600;
-  border-bottom-color: var(--la-celadon);
-}
-
-.la-utab:focus-visible {
-  outline: 1.5px solid var(--la-celadon);
-  outline-offset: -2px;
 }
 
 .la-utab-count {
   font-size: 11px;
   font-weight: 400;
-  color: var(--la-muted);
+  color: var(--vl-m-muted);
   font-variant-numeric: tabular-nums;
   opacity: 0.78;
 }
 
 .la-utab.is-active .la-utab-count {
-  color: var(--la-celadon);
+  color: var(--vl-m-celadon);
   opacity: 0.85;
 }
 
-.la-seg {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: 6px;
-  background: var(--la-wash);
-  border: 1px solid var(--la-line);
-  gap: 1px;
-  flex-shrink: 0;
-}
-
-.la-seg-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 9px;
-  border-radius: 4px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--la-muted);
-  white-space: nowrap;
-  transition-property: background-color, color;
-  transition-duration: 130ms;
-}
-
-.la-seg-btn:hover {
-  color: var(--la-ink);
-}
-
-.la-seg-btn.is-active {
-  background: var(--la-card-bg);
-  color: var(--la-ink);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
-}
+/* .la-seg & .la-seg-btn consolidated in styles.css */
 
 .la-inline-link {
   display: inline-flex;
@@ -689,7 +466,7 @@
   border-radius: 5px;
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--la-celadon);
+  color: var(--vl-m-celadon);
   background: transparent;
   white-space: nowrap;
   transition-property: background-color;
@@ -697,7 +474,7 @@
 }
 
 .la-inline-link:hover {
-  background: var(--la-celadon-bg);
+  background: var(--vl-m-celadon-bg);
 }
 
 .la-match-chip {
@@ -707,8 +484,8 @@
   height: 22px;
   padding: 0 7px;
   border-radius: 4px;
-  background: var(--la-celadon-bg);
-  color: var(--la-celadon);
+  background: var(--vl-m-celadon-bg);
+  color: var(--vl-m-celadon);
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
@@ -767,36 +544,15 @@
   background: transparent;
 }
 
-.la-graph-whisper {
-  position: absolute;
-  bottom: 14px;
-  left: 14px;
-  z-index: 8;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid var(--la-line);
-  background: var(--la-pop-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  font-size: 11px;
-  color: var(--la-muted);
-  pointer-events: none;
-  white-space: nowrap;
-}
-
 .la-graph-mobile-hint {
   display: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 7px 0;
-  border-bottom: 1px solid var(--la-line);
+  border-bottom: 1px solid var(--vl-m-line);
   font-size: 12px;
-  color: var(--la-muted);
+  color: var(--vl-m-muted);
 }
 
 .la-inspector-aside {
@@ -807,7 +563,7 @@
   height: 100%;
   overflow: hidden;
   background: var(--bg);
-  border-left: 1px solid var(--la-line);
+  border-left: 1px solid var(--vl-m-line);
 }
 
 /* === Treemap & Density List (模块分布与密度索引) === */
@@ -825,13 +581,13 @@
   justify-content: space-between;
   gap: 6px 12px;
   padding: 8px 0;
-  border-bottom: 1px solid var(--la-line);
+  border-bottom: 1px solid var(--vl-m-line);
 }
 
 .la-tm-crumb-btn {
   border: none;
   background: transparent;
-  color: var(--la-muted);
+  color: var(--vl-m-muted);
   font-size: 12px;
   padding: 2px 5px;
   border-radius: 4px;
@@ -841,12 +597,12 @@
 }
 
 .la-tm-crumb-btn:hover {
-  background: var(--la-wash);
-  color: var(--la-ink);
+  background: var(--vl-m-wash);
+  color: var(--vl-m-ink);
 }
 
 .la-tm-crumb-btn.active {
-  color: var(--la-ink);
+  color: var(--vl-m-ink);
   font-weight: 600;
 }
 
@@ -860,9 +616,9 @@
   width: 100%;
   height: clamp(430px, 62dvh, 620px);
   border-radius: 10px;
-  border: 1px solid var(--la-line);
-  background: var(--la-card-bg);
-  box-shadow: var(--la-sheet-shadow);
+  border: 1px solid var(--vl-m-line);
+  background: var(--vl-m-card-bg);
+  box-shadow: var(--vl-m-sheet-shadow);
   overflow: hidden;
   animation: la-tm-enter 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -883,7 +639,7 @@
   display: flex;
   flex-direction: column;
   border-radius: 6px;
-  border: 1px solid var(--la-line);
+  border: 1px solid var(--vl-m-line);
   background: var(--bg);
   overflow: hidden;
   min-width: 0;
@@ -897,9 +653,9 @@
   width: 100%;
   padding: 6px 9px;
   border: none;
-  border-bottom: 1px solid var(--la-line);
+  border-bottom: 1px solid var(--vl-m-line);
   background: transparent;
-  color: var(--la-ink);
+  color: var(--vl-m-ink);
   text-align: left;
   cursor: pointer;
   flex-shrink: 0;
@@ -909,7 +665,7 @@
 }
 
 .la-sq-group-head:hover {
-  background: var(--la-wash);
+  background: var(--vl-m-wash);
 }
 
 .la-sq-substage {
@@ -935,9 +691,9 @@
   justify-content: space-between;
   gap: 2px;
   border-radius: 4px;
-  border: 1px solid var(--la-line);
-  background: var(--la-card-bg);
-  color: var(--la-ink);
+  border: 1px solid var(--vl-m-line);
+  background: var(--vl-m-card-bg);
+  color: var(--vl-m-ink);
   text-align: left;
   cursor: pointer;
   overflow: hidden;
@@ -966,7 +722,7 @@
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1.25;
-  color: var(--la-ink);
+  color: var(--vl-m-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -977,7 +733,7 @@
 .la-sq-meta {
   font-size: 10.5px;
   line-height: 1.2;
-  color: var(--la-muted);
+  color: var(--vl-m-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -993,7 +749,7 @@
 .la-sq-tile.is-specs:hover,
 .la-sq-subtile.is-specs:hover {
   background: var(--la-tm-specs-hover);
-  border-color: var(--la-ochre);
+  border-color: var(--vl-m-ochre);
 }
 
 .la-sq-tile.is-impl,
@@ -1004,7 +760,7 @@
 .la-sq-tile.is-impl:hover,
 .la-sq-subtile.is-impl:hover {
   background: var(--la-tm-impl-hover);
-  border-color: var(--la-celadon);
+  border-color: var(--vl-m-celadon);
 }
 
 .la-sq-tile.is-targets,
@@ -1015,7 +771,7 @@
 .la-sq-tile.is-targets:hover,
 .la-sq-subtile.is-targets:hover {
   background: var(--la-tm-targets-hover);
-  border-color: var(--la-jade);
+  border-color: var(--vl-m-jade);
 }
 
 .la-sq-tile.is-docs,
@@ -1033,11 +789,11 @@
 .la-sq-subtile.is-more {
   background: transparent;
   border-style: dashed;
-  border-color: var(--la-line-strong);
+  border-color: var(--vl-m-line-strong);
 }
 .la-sq-tile.is-more:hover,
 .la-sq-subtile.is-more:hover {
-  background: var(--la-wash);
+  background: var(--vl-m-wash);
 }
 
 /* Mobile proportion list */
@@ -1045,7 +801,7 @@
   display: flex;
   flex-direction: column;
   gap: 0;
-  border-top: 1px solid var(--la-line);
+  border-top: 1px solid var(--vl-m-line);
 }
 
 .la-sq-mobile-row {
@@ -1056,15 +812,15 @@
   min-height: 58px;
   padding: 11px 2px;
   border: none;
-  border-bottom: 1px solid var(--la-line);
+  border-bottom: 1px solid var(--vl-m-line);
   background: transparent;
-  color: var(--la-ink);
+  color: var(--vl-m-ink);
   text-align: left;
   cursor: pointer;
 }
 
 .la-sq-mobile-row:hover {
-  background: var(--la-wash);
+  background: var(--vl-m-wash);
 }
 
 .la-sq-mobile-top,
@@ -1078,14 +834,14 @@
 
 .la-sq-mobile-meta {
   font-size: 11px;
-  color: var(--la-muted);
+  color: var(--vl-m-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .la-sq-mobile-bar {
   width: 100%;
   height: 3px;
-  background: var(--la-line);
+  background: var(--vl-m-line);
   overflow: hidden;
 }
 
@@ -1108,8 +864,8 @@
   gap: 7px;
   padding: 13px 14px;
   border-radius: 8px;
-  background: var(--la-card-bg);
-  border: 1px solid var(--la-line);
+  background: var(--vl-m-card-bg);
+  border: 1px solid var(--vl-m-line);
   text-align: left;
   min-width: 0;
   overflow: hidden;
@@ -1118,8 +874,8 @@
 }
 
 .la-density-card:hover {
-  border-color: var(--la-line-strong);
-  background: var(--la-wash);
+  border-color: var(--vl-m-line-strong);
+  background: var(--vl-m-wash);
 }
 
 .la-density-card span,
@@ -1131,7 +887,7 @@
 .la-heat-bar {
   width: 100%;
   height: 2px;
-  background: var(--la-line);
+  background: var(--vl-m-line);
   overflow: hidden;
 }
 
@@ -1146,7 +902,7 @@
   flex-wrap: wrap;
   gap: 4px 8px;
   font-size: 11px;
-  color: var(--la-muted);
+  color: var(--vl-m-muted);
   min-width: 0;
 }
 
@@ -1156,7 +912,7 @@
   }
   .la-inspector-aside {
     border-left: none;
-    border-top: 1px solid var(--la-line);
+    border-top: 1px solid var(--vl-m-line);
     max-height: 420px;
     height: auto;
   }
@@ -1315,7 +1071,7 @@
 
 .lean-orbit-outer {
   transform-origin: 22px 22px;
-  animation: lean-orbit-spin 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation: vl-spin 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
 }
 
 .lean-orbit-inner {
@@ -1329,10 +1085,6 @@
   letter-spacing: 0.05em;
   color: var(--text-2);
   white-space: nowrap;
-}
-
-@keyframes lean-orbit-spin {
-  to { transform: rotate(360deg); }
 }
 
 @keyframes lean-orbit-spin-rev {

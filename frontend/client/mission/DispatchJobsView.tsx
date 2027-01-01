@@ -1,32 +1,34 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Clock, FileText, XCircle } from "lucide-react";
 import { fetchOperationsHistory } from "../api";
 import {
+  ACCEPTANCE_JOB_KINDS,
   isActiveJobState,
-  JOB_PHASE_PROGRESS,
+  isQueuedJobState,
   jobDisplayStateLabel,
   jobKindShortLabel,
-  jobStateLabel,
-  jobStateTone,
-  LAKE_COMPILE_STEP_LABELS,
+  jobStateMineralTone,
+  SPLIT_JOB_KINDS,
 } from "../domain";
 import {
   clockTime,
-  computeProgressPercent,
   durationMs,
-  errorMessage,
   finishedJobDurationMs,
   formatProgressPercent,
   matchesQuery,
 } from "../format";
 import { SearchInput, VlSelect } from "../FormControls";
+import { useInfiniteSseSlice } from "../hooks";
 import type { OpsJobRow, ProjectSummary } from "../schema";
-import { useSseEvents } from "../useSseEvents";
-import { formatCompactElapsed, resolveExecutionBandTone } from "./DispatchCardIcons";
+import {
+  computeJobStageProgress,
+  computeJobTimingSegments,
+  formatCompactElapsed,
+  JobStageBar,
+  resolveExecutionBandTone,
+} from "./DispatchCardIcons";
 import "./dispatchJobs.css";
 
-const ACCEPTANCE_KINDS = new Set(["ACCEPTANCE", "TERMINAL_TYPECHECK"]);
-const SPLIT_KINDS = new Set(["SPLIT_TYPECHECK", "REFUTATION_CHECK"]);
 const HISTORY_EVENTS = ["jobs_changed"] as const;
 const COLUMN_HISTORY_PAGE_SIZE = 20;
 
@@ -52,63 +54,18 @@ export interface DispatchJobsViewProps {
   onOpenCardDossier: (cardCode: string, projectId?: string) => void;
 }
 
-function isQueuedState(state: string): boolean {
-  const s = state.toLowerCase();
-  return s === "queued" || s === "dispatching";
-}
-
 function jobTypeStampTone(kind: string): "ochre" | "plum" | "sage" | "celadon" {
   const k = kind.toUpperCase();
-  if (ACCEPTANCE_KINDS.has(k)) return "ochre";
-  if (SPLIT_KINDS.has(k)) return "plum";
+  if (ACCEPTANCE_JOB_KINDS.has(k)) return "ochre";
+  if (SPLIT_JOB_KINDS.has(k)) return "plum";
   if (k === "REBUILD") return "sage";
   return "celadon";
 }
 
-function resultToneClass(state: string): "tone-jade" | "tone-cinnabar" | "tone-celadon" | "tone-ochre" | "tone-muted" {
-  const raw = jobStateTone(state);
-  if (raw === "ok") return "tone-jade";
-  if (raw === "danger") return "tone-cinnabar";
-  if (raw === "info") return "tone-celadon";
-  if (raw === "warn") return "tone-ochre";
-  return "tone-muted";
-}
-
-function computeJobStage(j: OpsJobRow): { label: string; pct: number | null; countText?: string } {
-  if (isQueuedState(j.state)) {
-    return { label: "排队中", pct: null };
-  }
-  const hasCounts =
-    j.activeStepProgressTotal != null &&
-    j.activeStepProgressTotal > 0 &&
-    j.activeStepProgressCurrent != null;
-  if (j.activeStepLabel) {
-    if (hasCounts) {
-      const pct = computeProgressPercent(j.activeStepProgressCurrent!, j.activeStepProgressTotal!);
-      return {
-        label: j.activeStepLabel,
-        pct,
-        countText: `${j.activeStepProgressCurrent!.toLocaleString()} / ${j.activeStepProgressTotal!.toLocaleString()}`,
-      };
-    }
-    if (LAKE_COMPILE_STEP_LABELS.has(j.activeStepLabel)) {
-      return { label: j.activeStepLabel, pct: 0 };
-    }
-    return { label: j.activeStepLabel, pct: null };
-  }
-  const ph = (j.phase || "").toLowerCase();
-  const fallback = JOB_PHASE_PROGRESS[ph];
-  if (fallback) {
-    return { label: fallback[1], pct: fallback[0] };
-  }
-  const display = jobDisplayStateLabel(j.state, j.kind, j.phase);
-  return { label: display || jobStateLabel(j.state, j.kind), pct: null };
-}
-
 function sortColumnJobs(rows: OpsJobRow[]): OpsJobRow[] {
   return [...rows].sort((a, b) => {
-    const qa = isQueuedState(a.state) ? 1 : 0;
-    const qb = isQueuedState(b.state) ? 1 : 0;
+    const qa = isQueuedJobState(a.state) ? 1 : 0;
+    const qb = isQueuedJobState(b.state) ? 1 : 0;
     if (qa !== qb) return qa - qb;
     return a.createdAt - b.createdAt || a.id.localeCompare(b.id);
   });
@@ -131,152 +88,31 @@ function useColumnJobHistory({
   q: string;
   authVersion: number;
 }) {
-  const scopeKey = `${lane}:${projectId}:${stateFilter}:${domino}:${q}:${authVersion}`;
-  const [items, setItems] = useState<OpsJobRow[]>([]);
-  const [totalSize, setTotalSize] = useState<number | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [initialLoading, setInitialLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState("");
-
-  const scopeKeyRef = useRef(scopeKey);
-  scopeKeyRef.current = scopeKey;
-  const loadedScopeRef = useRef<string | null>(null);
-  const nextBeginRef = useRef(0);
-  const loadingMoreRef = useRef(false);
-  const loadMoreAbortRef = useRef<AbortController | null>(null);
-
-  const refreshFirstPage = useCallback(
-    async (signal: AbortSignal) => {
-      const scopeAtStart = scopeKeyRef.current;
-      if (loadedScopeRef.current !== scopeAtStart) setInitialLoading(true);
-      try {
-        const slice = await fetchOperationsHistory(
-          {
-            begin: 0,
-            count: COLUMN_HISTORY_PAGE_SIZE,
-            projectId: projectId || undefined,
-            lane,
-            state: stateFilter,
-            domino,
-            q: q || undefined,
-          },
-          signal,
-        );
-        if (signal.aborted || scopeKeyRef.current !== scopeAtStart) return;
-        const rows = slice.list;
-        setItems(prev => {
-          if (nextBeginRef.current <= COLUMN_HISTORY_PAGE_SIZE || prev.length === 0) return rows;
-          const firstIds = new Set(rows.map(r => r.id));
-          return [...rows, ...prev.filter(r => !firstIds.has(r.id))];
-        });
-        if (nextBeginRef.current < rows.length) nextBeginRef.current = rows.length;
-        setTotalSize(slice.totalSize);
-        setHasMore(rows.length > 0 && nextBeginRef.current < slice.totalSize);
-        setError("");
-        loadedScopeRef.current = scopeAtStart;
-      } catch (err) {
-        if (!signal.aborted && scopeKeyRef.current === scopeAtStart) {
-          setError(errorMessage(err) || "加载历史作业失败");
-        }
-      } finally {
-        if (scopeKeyRef.current === scopeAtStart) setInitialLoading(false);
-      }
-    },
-    [lane, projectId, stateFilter, domino, q],
-  );
-
-  const sse = useSseEvents({
-    enabled,
-    events: HISTORY_EVENTS,
-    authVersion,
-    onRefresh: refreshFirstPage,
-  });
-
-  const prevScopeRef = useRef(scopeKey);
-  useEffect(() => {
-    if (prevScopeRef.current === scopeKey) return;
-    prevScopeRef.current = scopeKey;
-    loadMoreAbortRef.current?.abort();
-    loadMoreAbortRef.current = null;
-    loadingMoreRef.current = false;
-    nextBeginRef.current = 0;
-    setItems([]);
-    setTotalSize(null);
-    setHasMore(false);
-    setLoadingMore(false);
-    setError("");
-    if (enabled) void sse.refresh(true);
-  }, [scopeKey, enabled, sse.refresh]);
-
-  useEffect(() => () => { loadMoreAbortRef.current?.abort(); }, []);
-
-  const loadMore = useCallback(async () => {
-    if (!enabled || loadingMoreRef.current || !hasMore) return;
-    const scopeAtStart = scopeKeyRef.current;
-    const reqBegin = nextBeginRef.current;
-    loadMoreAbortRef.current?.abort();
-    const ac = new AbortController();
-    loadMoreAbortRef.current = ac;
-    loadingMoreRef.current = true;
-    setLoadingMore(true);
-    setError("");
-    try {
-      const slice = await fetchOperationsHistory(
+  const fetchPage = useCallback(
+    (begin: number, count: number, signal: AbortSignal) =>
+      fetchOperationsHistory(
         {
-          begin: reqBegin,
-          count: COLUMN_HISTORY_PAGE_SIZE,
+          begin,
+          count,
           projectId: projectId || undefined,
           lane,
           state: stateFilter,
           domino,
           q: q || undefined,
         },
-        ac.signal,
-      );
-      if (ac.signal.aborted || scopeKeyRef.current !== scopeAtStart) return;
-      const rows = slice.list;
-      setItems(prev => {
-        if (rows.length === 0) return prev;
-        const seen = new Set(prev.map(r => r.id));
-        const merged = [...prev];
-        for (const r of rows) {
-          if (!seen.has(r.id)) {
-            seen.add(r.id);
-            merged.push(r);
-          }
-        }
-        return merged;
-      });
-      const nextBegin = slice.begin + rows.length;
-      nextBeginRef.current = nextBegin;
-      setTotalSize(slice.totalSize);
-      setHasMore(rows.length > 0 && nextBegin < slice.totalSize);
-    } catch (err) {
-      if (!ac.signal.aborted && scopeKeyRef.current === scopeAtStart) {
-        setError(errorMessage(err) || "加载更多历史作业失败");
-      }
-    } finally {
-      if (scopeKeyRef.current === scopeAtStart) {
-        loadingMoreRef.current = false;
-        setLoadingMore(false);
-      }
-    }
-  }, [enabled, hasMore, projectId, lane, stateFilter, domino, q]);
-
-  return {
-    items,
-    totalSize,
-    hasMore,
-    initialLoading,
-    loadingMore,
-    error,
-    loadMore,
-    retry: () => {
-      if (items.length === 0) void sse.refresh(true);
-      else void loadMore();
-    },
-  };
+        signal,
+      ),
+    [lane, projectId, stateFilter, domino, q],
+  );
+  return useInfiniteSseSlice<OpsJobRow>({
+    enabled,
+    scopeKey: `${lane}:${projectId}:${stateFilter}:${domino}:${q}:${authVersion}`,
+    pageSize: COLUMN_HISTORY_PAGE_SIZE,
+    events: HISTORY_EVENTS,
+    authVersion,
+    fetchPage,
+    errorFallback: "加载历史作业失败",
+  });
 }
 
 function JobsColumnSkeleton() {
@@ -360,7 +196,7 @@ export function DispatchJobsView({
     if (!showActive) return { acceptanceJobs: [] as OpsJobRow[], otherJobs: [] as OpsJobRow[] };
     const filtered = activeJobs.filter(j => {
       if (projectFilter && j.projectId !== projectFilter) return false;
-      const queued = isQueuedState(j.state);
+      const queued = isQueuedJobState(j.state);
       if (quickFilter === "running" && queued) return false;
       if (quickFilter === "queued" && !queued) return false;
       if (quickFilter === "domino" && !j.autoDomino) return false;
@@ -381,7 +217,7 @@ export function DispatchJobsView({
     const acc: OpsJobRow[] = [];
     const oth: OpsJobRow[] = [];
     for (const j of filtered) {
-      if (ACCEPTANCE_KINDS.has(j.kind.toUpperCase())) acc.push(j);
+      if (ACCEPTANCE_JOB_KINDS.has(j.kind.toUpperCase())) acc.push(j);
       else oth.push(j);
     }
     return {
@@ -391,9 +227,9 @@ export function DispatchJobsView({
   }, [activeJobs, projectFilter, quickFilter, normalizedQuery, showActive]);
 
   const renderActiveJobCard = (j: OpsJobRow) => {
-    const queued = isQueuedState(j.state);
+    const queued = isQueuedJobState(j.state);
     const active = isActiveJobState(j.state);
-    const stage = computeJobStage(j);
+    const stage = computeJobStageProgress(j, { handleQueued: true });
     const tone = resolveExecutionBandTone(j);
     const typeTone = jobTypeStampTone(j.kind);
     const totalSec = Math.max(0, liveNowSec - j.createdAt);
@@ -511,24 +347,12 @@ export function DispatchJobsView({
     const st = j.state.toLowerCase();
     const ph = (j.phase || "").toLowerCase();
     const typeTone = jobTypeStampTone(j.kind);
-    const resTone = resultToneClass(st);
+    const resTone = jobStateMineralTone(st);
     const stateText = jobDisplayStateLabel(st, j.kind, ph);
     const totalDurMs = finishedJobDurationMs(j);
-    const w = Math.max(0, j.waitMs || 0);
-    const p = Math.max(0, j.prepareMs || 0);
-    const b = Math.max(0, j.buildMs || 0);
-    const a = Math.max(0, j.auditMs || 0);
-    const sum = w + p + b + a;
-    const overheadMs = totalDurMs != null && totalDurMs > sum + 200 ? totalDurMs - sum : 0;
-    const denom = Math.max(1, sum, totalDurMs || 0);
-    const pct = (v: number) => `${((v / denom) * 100).toFixed(2)}%`;
-    const metaParts: string[] = [];
-    if (w > 0) metaParts.push(`等待 ${durationMs(w)}`);
-    if (p > 0) metaParts.push(`准备 ${durationMs(p)}`);
-    if (b > 0) metaParts.push(`构建 ${durationMs(b)}`);
-    if (a > 0) metaParts.push(`审计 ${durationMs(a)}`);
+    const timing = computeJobTimingSegments(j, totalDurMs);
     const metaTitle = [
-      metaParts.length > 0 ? metaParts.join(" · ") : null,
+      timing.metaParts.length > 0 ? timing.metaParts.join(" · ") : null,
       j.workerNodeName ? `节点：${j.workerNodeName}` : null,
     ]
       .filter(Boolean)
@@ -536,7 +360,6 @@ export function DispatchJobsView({
     const canOpenCard = Boolean(j.cardCode && j.kind.toUpperCase() !== "REBUILD");
     const selected = activeJobId === j.id;
     const isFail = st === "failed" || st === "resource_failed";
-    const hasTiming = sum > 0 || overheadMs > 0;
 
     return (
       <article
@@ -598,26 +421,19 @@ export function DispatchJobsView({
             <span className="dj-err-inline mono" title={j.failureReason}>
               {j.failureReason}
             </span>
-          ) : metaParts.length > 0 ? (
+          ) : timing.metaParts.length > 0 ? (
             <span className="dj-fin-meta mono" title={metaTitle || undefined}>
-              {metaParts.join(" · ")}
+              {timing.metaParts.join(" · ")}
             </span>
           ) : null}
         </div>
 
-        <div className="dj-bar is-segmented" aria-label="四阶段耗时构成">
-          {hasTiming ? (
-            <>
-              {w > 0 && <i className="g-w" style={{ width: pct(w) }} title={`等待 ${durationMs(w)}`} />}
-              {p > 0 && <i className="g-p" style={{ width: pct(p) }} title={`准备 ${durationMs(p)}`} />}
-              {b > 0 && <i className="g-b" style={{ width: pct(b) }} title={`构建 ${durationMs(b)}`} />}
-              {a > 0 && <i className="g-a" style={{ width: pct(a) }} title={`审计 ${durationMs(a)}`} />}
-              {overheadMs > 0 && <i className="g-o" style={{ width: pct(overheadMs) }} title={`间隙 ${durationMs(overheadMs)}`} />}
-            </>
-          ) : isFail ? (
-            <i className="g-fail" style={{ width: "100%" }} />
-          ) : null}
-        </div>
+        <JobStageBar
+          timing={timing}
+          className="dj-bar is-segmented"
+          isFail={isFail}
+          showSegmentTitles
+        />
       </article>
     );
   };

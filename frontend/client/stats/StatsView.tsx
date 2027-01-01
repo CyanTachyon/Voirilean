@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Columns2, LayoutGrid, RefreshCw, SlidersHorizontal, User as UserIcon, X } from "lucide-react";
 import { CARD_KIND_LABELS, PROJECT_STATUS_LABELS } from "../domain";
-import { durationMs, formatTokens } from "../format";
+import { durationMs, fmtShare, formatTokens } from "../format";
 import { VlSelect } from "../FormControls";
+import { sortAriaValue, sortGlyph, toggleSortState, usePopoverDismiss, type SortDir } from "../hooks";
 import { replaceQueryParams } from "../navigation";
 import type { ProjectSummary, TokenUsage, UsageGranularity, UsageStatsResponse, UserProfile } from "../schema";
 import { useSseResource } from "../useSseEvents";
@@ -53,11 +54,6 @@ const tokTotal = (t: TokenUsage) => t.prompt + t.cached + t.cacheWrite + t.compl
 const cacheHitRate = (t: TokenUsage) => {
   const denom = t.prompt + t.cached + t.cacheWrite;
   return denom > 0 ? (t.cached / denom) * 100 : null;
-};
-const fmtShare = (part: number, total: number) => {
-  if (total <= 0 || part <= 0) return "0.0%";
-  const pct = (part / total) * 100;
-  return pct >= 100 ? "100%" : `${pct < 0.1 ? "<0.1" : pct.toFixed(1)}%`;
 };
 const niceMax = (raw: number, minStep = 0) => {
   if (raw <= 0) return Math.max(4, minStep * 4);
@@ -477,6 +473,34 @@ function StackedBarChart({
   );
 }
 
+function StatsSortTh({
+  sort,
+  col,
+  label,
+  defaultDir = "desc",
+  onToggle,
+}: {
+  sort: { key: string; dir: SortDir };
+  col: string;
+  label: string;
+  defaultDir?: SortDir;
+  onToggle: (col: string, defaultDir: SortDir) => void;
+}) {
+  const active = sort.key === col;
+  return (
+    <th aria-sort={sortAriaValue(active, sort.dir)}>
+      <button
+        type="button"
+        className={`st-sort-btn${active ? " is-active" : ""}`}
+        onClick={() => onToggle(col, defaultDir)}
+      >
+        <span>{label}</span>
+        <span>{sortGlyph(active, sort.dir)}</span>
+      </button>
+    </th>
+  );
+}
+
 export function StatsView({ projects, user, authVersion }: StatsViewProps) {
   const initQs = useMemo(() => new URLSearchParams(location.search), []);
   const tzOffset = useMemo(() => -new Date().getTimezoneOffset(), []);
@@ -507,7 +531,6 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
     replaceQueryParams({
       gran: granularity === "day" ? null : granularity,
       range: range === RANGE_OPTIONS[granularity][0]!.value ? null : range,
-      endAt: null,
       userId: userId || null,
       model: model || null,
       sproj: projectId || null,
@@ -515,25 +538,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
     });
   }, [granularity, range, userId, model, projectId, tableScope]);
 
-  useEffect(() => {
-    if (!filterOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (filterWrapRef.current?.contains(target)) return;
-      // Ignore clicks inside portaled VlSelect menus
-      if (target instanceof Element && target.closest(".vl-select-menu")) return;
-      setFilterOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFilterOpen(false);
-    };
-    document.addEventListener("mousedown", onDocDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [filterOpen]);
+  usePopoverDismiss(filterOpen, filterWrapRef, () => setFilterOpen(false));
 
   const statsUrl = useMemo(() => {
     const qs = new URLSearchParams({ granularity, range, tzOffset: String(tzOffset) });
@@ -693,21 +698,8 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
     lines: p => p.leanCodeLines,
   }, "cards"), [data?.byProject, sort]);
 
-  const SortTh = ({ col, label, defaultDir = "desc" }: { col: string; label: string; defaultDir?: "asc" | "desc" }) => {
-    const active = sort.key === col;
-    return (
-      <th aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
-        <button
-          type="button"
-          className={`st-sort-btn${active ? " is-active" : ""}`}
-          onClick={() => setSort(s => (s.key === col ? { key: col, dir: s.dir === "desc" ? "asc" : "desc" } : { key: col, dir: defaultDir }))}
-        >
-          <span>{label}</span>
-          <span>{active ? (sort.dir === "asc" ? "↑" : "↓") : "↕"}</span>
-        </button>
-      </th>
-    );
-  };
+  const handleToggleSort = (col: string, defaultDir: SortDir) =>
+    setSort(s => toggleSortState(s, col, defaultDir));
 
   const renderChartBlock = (kind: "token" | "output", compact: boolean, showSwitcher: boolean) => {
     const isToken = kind === "token";
@@ -1291,30 +1283,30 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                 <thead>
                   {tab === "model" ? (
                     <tr>
-                      <SortTh col="name" label="模型" defaultDir="asc" />
-                      <SortTh col="cards" label="通过卡数" />
-                      <SortTh col="total" label="总 Token" />
+                      <StatsSortTh sort={sort} col="name" label="模型" defaultDir="asc" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="cards" label="通过卡数" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="total" label="总 Token" onToggle={handleToggleSort} />
                       <th>Token 构成</th>
-                      <SortTh col="cache" label="缓存率" />
-                      <SortTh col="steps" label="步数" />
-                      <SortTh col="avg" label="单卡均耗" />
+                      <StatsSortTh sort={sort} col="cache" label="缓存率" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="steps" label="步数" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="avg" label="单卡均耗" onToggle={handleToggleSort} />
                       <th>占比</th>
                     </tr>
                   ) : tab === "user" ? (
                     <tr>
-                      <SortTh col="name" label="协作者" defaultDir="asc" />
-                      <SortTh col="cards" label="通过卡数" />
-                      <SortTh col="tokens" label={tableScope === "all" ? "累计 Token" : "窗口 Token"} />
-                      <SortTh col="steps" label="LLM 步数" />
-                      <SortTh col="jobs" label="作业通过" />
+                      <StatsSortTh sort={sort} col="name" label="协作者" defaultDir="asc" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="cards" label="通过卡数" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="tokens" label={tableScope === "all" ? "累计 Token" : "窗口 Token"} onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="steps" label="LLM 步数" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="jobs" label="作业通过" onToggle={handleToggleSort} />
                     </tr>
                   ) : (
                     <tr>
-                      <SortTh col="name" label="项目" defaultDir="asc" />
-                      <SortTh col="status" label="状态" defaultDir="asc" />
-                      <SortTh col="cards" label="通过卡数" />
-                      <SortTh col="tokens" label={tableScope === "all" ? "累计 Token" : "窗口 Token"} />
-                      <SortTh col="lines" label="Lean 净代码行" />
+                      <StatsSortTh sort={sort} col="name" label="项目" defaultDir="asc" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="status" label="状态" defaultDir="asc" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="cards" label="通过卡数" onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="tokens" label={tableScope === "all" ? "累计 Token" : "窗口 Token"} onToggle={handleToggleSort} />
+                      <StatsSortTh sort={sort} col="lines" label="Lean 净代码行" onToggle={handleToggleSort} />
                     </tr>
                   )}
                 </thead>

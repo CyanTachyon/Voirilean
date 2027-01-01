@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { jobStateLabel } from "../domain";
-import { clockTime, middleTruncate } from "../format";
+import { clockTime, clockTimeMs, compactDuration, middleTruncate } from "../format";
 import { replaceQueryParams } from "../navigation";
 import type {
   NodeThroughputStats,
@@ -50,26 +50,6 @@ interface QueueDerived {
   e2eMeanSec: number | null;
   stageSumSec: number;
   waitSharePct: number | null;
-}
-
-function compactDuration(seconds: number | null | undefined): string {
-  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
-  const n = Math.round(seconds);
-  if (n < 60) return `${n}秒`;
-  const minutes = Math.floor(n / 60);
-  const secs = n % 60;
-  if (minutes < 60) return `${minutes}分${String(secs).padStart(2, "0")}秒`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}时${String(minutes % 60).padStart(2, "0")}分`;
-}
-
-function shortClock(epochSec: number): string {
-  return new Date(epochSec * 1000).toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
 }
 
 function formatPct(value: number | null | undefined, digits = 1): string {
@@ -341,7 +321,7 @@ export function MissionAnalyticsTab({
           <h2 className="ma-title">耗时与吞吐分析</h2>
           <span className="ma-live-meta ma-live-meta-desktop mono">
             <span className={liveDotClass} aria-hidden="true" />
-            {metrics ? <span>更新于 {shortClock(metrics.at)}</span> : metricsError ? <span>加载失败</span> : <span>加载中…</span>}
+            {metrics ? <span>更新于 {clockTimeMs(metrics.at * 1000)}</span> : metricsError ? <span>加载失败</span> : <span>加载中…</span>}
           </span>
         </div>
 
@@ -364,7 +344,7 @@ export function MissionAnalyticsTab({
           <div className="ma-actions-group">
             <span className="ma-live-meta ma-live-meta-mobile mono">
               <span className={liveDotClass} aria-hidden="true" />
-              {metrics ? shortClock(metrics.at) : metricsError ? "失败" : "…"}
+              {metrics ? clockTimeMs(metrics.at * 1000) : metricsError ? "失败" : "…"}
             </span>
             <div className="ma-info-anchor">
               <button type="button" className="ma-icon-btn" aria-label="统计口径说明">

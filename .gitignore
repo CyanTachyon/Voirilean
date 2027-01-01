@@ -14,5 +14,6 @@ agent-sidecar/node_modules/
 .DS_Store
 .idea/
 .plan/
+.visual_revs/
 *.log
 *.tmp

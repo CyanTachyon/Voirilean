@@ -1,5 +1,17 @@
-import { jobDisplayStateLabel, sessionStatusLabel } from "../domain";
+import {
+  ACCEPTANCE_JOB_KINDS,
+  isQueuedJobState,
+  JOB_PHASE_PROGRESS,
+  jobDisplayStateLabel,
+  jobStateLabel,
+  LAKE_COMPILE_STEP_LABELS,
+  sessionStatusLabel,
+  SPLIT_JOB_KINDS,
+} from "../domain";
+import { computeProgressPercent, durationMs, formatCompactElapsed, formatProgressPercent } from "../format";
 import type { CardKind, OpsJobRow } from "../schema";
+
+export { formatCompactElapsed };
 
 export type ModelFamily =
   | "claude"
@@ -24,8 +36,8 @@ export const MODEL_FAMILY_LABELS: Record<ModelFamily, string> = {
   external: "外部 CLI",
 };
 
-export type DispatchTone = "ochre" | "celadon" | "jade" | "plum" | "sage" | "cinnabar" | "muted";
-export type StatusRingMode = "progress" | "queued" | "active";
+type DispatchTone = "ochre" | "celadon" | "jade" | "plum" | "sage" | "cinnabar" | "muted";
+type StatusRingMode = "progress" | "queued" | "active";
 
 export interface DispatchCardStatusMeta {
   label: string;
@@ -35,26 +47,127 @@ export interface DispatchCardStatusMeta {
   stageSummary: string | null;
 }
 
-const FORMAL_ACCEPT_KINDS = new Set(["ACCEPTANCE", "TERMINAL_TYPECHECK"]);
-const SPLIT_LIKE_KINDS = new Set(["SPLIT_TYPECHECK", "REFUTATION_CHECK"]);
+export interface JobStageProgress {
+  label: string;
+  pct: number | null;
+  countText?: string;
+  countWithPctText?: string;
+  fractionText?: string;
+}
 
-export function formatCompactElapsed(sec?: number | null): string {
-  if (sec == null || !Number.isFinite(sec)) return "—";
-  const total = Math.max(0, Math.floor(sec));
-  if (total < 60) return `${total}s`;
-  if (total < 3600) {
-    const m = Math.floor(total / 60);
-    const s = total % 60;
-    return `${m}m ${s}s`;
+export function computeJobStageProgress(
+  j: OpsJobRow,
+  opts?: { handleQueued?: boolean },
+): JobStageProgress {
+  if (opts?.handleQueued && isQueuedJobState(j.state)) {
+    return { label: "排队中", pct: null };
   }
-  if (total < 86400) {
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    return `${h}h ${m}m`;
+  const hasCounts =
+    j.activeStepProgressTotal != null &&
+    j.activeStepProgressTotal > 0 &&
+    j.activeStepProgressCurrent != null;
+  if (j.activeStepLabel) {
+    if (hasCounts) {
+      const pct = computeProgressPercent(j.activeStepProgressCurrent!, j.activeStepProgressTotal!);
+      const frac = `${j.activeStepProgressCurrent!.toLocaleString()} / ${j.activeStepProgressTotal!.toLocaleString()}`;
+      const pctStr = formatProgressPercent(pct);
+      return {
+        label: j.activeStepLabel,
+        pct,
+        countText: frac,
+        countWithPctText: `${frac} (${pctStr})`,
+        fractionText: `${frac} · ${pctStr}`,
+      };
+    }
+    if (LAKE_COMPILE_STEP_LABELS.has(j.activeStepLabel)) {
+      return { label: j.activeStepLabel, pct: 0, countWithPctText: "0%", fractionText: "0%" };
+    }
+    return { label: j.activeStepLabel, pct: null };
   }
-  const d = Math.floor(total / 86400);
-  const h = Math.floor((total % 86400) / 3600);
-  return `${d}d ${h}h`;
+  const ph = (j.phase || "").toLowerCase();
+  const fallback = JOB_PHASE_PROGRESS[ph];
+  if (fallback) {
+    return { label: fallback[1], pct: fallback[0], fractionText: formatProgressPercent(fallback[0]) };
+  }
+  const display = opts?.handleQueued ? jobDisplayStateLabel(j.state, j.kind, j.phase) : "";
+  return { label: display || jobStateLabel(j.state, j.kind), pct: null };
+}
+
+export interface JobTimingSegments {
+  w: number;
+  p: number;
+  b: number;
+  a: number;
+  sum: number;
+  overheadMs: number;
+  denom: number;
+  metaParts: string[];
+  breakdownTitle: string | undefined;
+}
+
+export function computeJobTimingSegments(
+  j: Pick<OpsJobRow, "waitMs" | "prepareMs" | "buildMs" | "auditMs">,
+  totalDurMs: number | null,
+): JobTimingSegments {
+  const w = Math.max(0, j.waitMs || 0);
+  const p = Math.max(0, j.prepareMs || 0);
+  const b = Math.max(0, j.buildMs || 0);
+  const a = Math.max(0, j.auditMs || 0);
+  const sum = w + p + b + a;
+  const overheadMs = totalDurMs != null && totalDurMs > sum + 200 ? totalDurMs - sum : 0;
+  const denom = Math.max(1, sum, totalDurMs || 0);
+  const metaParts: string[] = [];
+  if (w > 0) metaParts.push(`等待 ${durationMs(w)}`);
+  if (p > 0) metaParts.push(`准备 ${durationMs(p)}`);
+  if (b > 0) metaParts.push(`构建 ${durationMs(b)}`);
+  if (a > 0) metaParts.push(`审计 ${durationMs(a)}`);
+  const nonNullParts = (
+    [["等待", j.waitMs], ["准备", j.prepareMs], ["构建", j.buildMs], ["审计", j.auditMs]] as const
+  )
+    .filter(([, v]) => v != null)
+    .map(([label, v]) => `${label} ${durationMs(v)}`);
+  return {
+    w,
+    p,
+    b,
+    a,
+    sum,
+    overheadMs,
+    denom,
+    metaParts,
+    breakdownTitle: nonNullParts.length > 0 ? nonNullParts.join(" · ") : undefined,
+  };
+}
+
+export function JobStageBar({
+  timing,
+  className,
+  isFail = false,
+  showSegmentTitles = false,
+}: {
+  timing: JobTimingSegments;
+  className: string;
+  isFail?: boolean;
+  showSegmentTitles?: boolean;
+}) {
+  const { w, p, b, a, sum, overheadMs, denom } = timing;
+  const pct = (v: number) => `${((v / denom) * 100).toFixed(2)}%`;
+  const hasTiming = sum > 0 || overheadMs > 0;
+  return (
+    <div className={className} aria-label="四阶段耗时构成">
+      {hasTiming ? (
+        <>
+          {w > 0 && <i className="g-w" style={{ width: pct(w) }} title={showSegmentTitles ? `等待 ${durationMs(w)}` : undefined} />}
+          {p > 0 && <i className="g-p" style={{ width: pct(p) }} title={showSegmentTitles ? `准备 ${durationMs(p)}` : undefined} />}
+          {b > 0 && <i className="g-b" style={{ width: pct(b) }} title={showSegmentTitles ? `构建 ${durationMs(b)}` : undefined} />}
+          {a > 0 && <i className="g-a" style={{ width: pct(a) }} title={showSegmentTitles ? `审计 ${durationMs(a)}` : undefined} />}
+          {overheadMs > 0 && <i className="g-o" style={{ width: pct(overheadMs) }} title={showSegmentTitles ? `间隙 ${durationMs(overheadMs)}` : undefined} />}
+        </>
+      ) : isFail ? (
+        <i className="g-fail" style={{ width: "100%" }} />
+      ) : null}
+    </div>
+  );
 }
 
 export function inferModelFamily(model?: string | null): ModelFamily {
@@ -122,8 +235,8 @@ export function resolveExecutionBandTone(
   if (ph === "compiling" || label.includes("编译") || label.includes("验证")) return "celadon";
 
   const kind = job.kind.toUpperCase();
-  if (FORMAL_ACCEPT_KINDS.has(kind)) return "ochre";
-  if (SPLIT_LIKE_KINDS.has(kind)) return "plum";
+  if (ACCEPTANCE_JOB_KINDS.has(kind)) return "ochre";
+  if (SPLIT_JOB_KINDS.has(kind)) return "plum";
   return "celadon";
 }
 
@@ -136,8 +249,8 @@ export function resolveDispatchCardStatus(
   if (activeJob) {
     const js = activeJob.state.toLowerCase();
     const kind = activeJob.kind.toUpperCase();
-    const isFormal = FORMAL_ACCEPT_KINDS.has(kind);
-    const isSplitLike = SPLIT_LIKE_KINDS.has(kind);
+    const isFormal = ACCEPTANCE_JOB_KINDS.has(kind);
+    const isSplitLike = SPLIT_JOB_KINDS.has(kind);
     const isQueued = js === "queued" || js === "dispatching";
     const pct = isQueued ? null : (progress?.pct ?? null);
     const stageLabel = progress?.label || jobDisplayStateLabel(js, kind, activeJob.phase);

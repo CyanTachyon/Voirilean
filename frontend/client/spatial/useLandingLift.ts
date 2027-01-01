@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { RefObject } from "react";
+import { prefersReducedMotion } from "../math";
 import {
   dragProgress,
   LANDING_TOUCH_COMMIT_DISTANCE,
@@ -18,14 +19,6 @@ interface UseLandingLiftOptions {
   enabled: boolean;
   /** Synchronously invoked when commit starts so the 3D camera moves in lockstep. */
   onCommitStart: () => void;
-}
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
 }
 
 function hasModalOpen(): boolean {

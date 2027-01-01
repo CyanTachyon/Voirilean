@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, ChevronDown, ChevronUp, FolderOpen, Network } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
+import { computeProgressIntPercent, formatTokens } from "../format";
 import type { FrontierCardPulse, GlobalPulseResponse, ProjectSummary, Snapshot } from "../schema";
 import type { SpatialScope, ThemeMode } from "./SpatialSceneAdapter";
-import { formatCompactTokens } from "./usePulse";
+import { extractSnapshotFrontierCards } from "./usePulse";
 
 interface SpatialTelemetryBarProps {
   theme: ThemeMode;
@@ -90,20 +91,13 @@ export function SpatialTelemetryBar({
     }
 
     // Supplement from active project snapshot if in L2 and pulse has none yet
-    if (scope === "project" && out.length === 0 && snapshot && activeProject && snapshot.project.id === activeProject.id) {
-      const actives = snapshot.nodes.filter(n => n.status === "active");
-      const readies = snapshot.nodes
-        .filter(n => n.status === "ready")
-        .sort((a, b) => b.priority - a.priority);
-      for (const n of [...actives, ...readies].slice(0, 12)) {
+    if (scope === "project" && out.length === 0 && activeProject) {
+      for (const c of extractSnapshotFrontierCards(snapshot, activeProject.id)) {
         out.push({
-          code: n.id,
-          title: n.title,
-          kind: n.cardKind,
-          status: n.status,
+          ...c,
           projectId: activeProject.id,
           projectTitle: activeProject.title,
-          normalizedStatus: n.status,
+          normalizedStatus: c.status.toLowerCase(),
         });
       }
     }
@@ -130,12 +124,7 @@ export function SpatialTelemetryBar({
     snapshotMatches && snapshot
       ? snapshot.nodes.filter(n => n.status !== "canceled" && n.status !== "error").length
       : activeProject?.totalCards ?? 0;
-  const projectPct =
-    projectTotal > 0
-      ? projectCompleted >= projectTotal
-        ? 100
-        : Math.min(99, Math.round((projectCompleted / projectTotal) * 100))
-      : 0;
+  const projectPct = computeProgressIntPercent(projectCompleted, projectTotal);
 
   const totalCompleted = pulse?.totalCompletedCards ?? projects.reduce((s, p) => s + p.completedCards, 0);
   const totalCards = pulse?.totalCards ?? projects.reduce((s, p) => s + p.totalCards, 0);
@@ -205,14 +194,14 @@ export function SpatialTelemetryBar({
           <>
             <span
               className="vl-telemetry-seg"
-              title={`累计消耗 ${formatCompactTokens(totalTokens)} Token · 近 1 小时 ${formatCompactTokens(tokensPerHour)} Token`}
+              title={`累计消耗 ${formatTokens(totalTokens)} Token · 近 1 小时 ${formatTokens(tokensPerHour)} Token`}
             >
               <span className={`vl-dot ${tokensPerHour > 0 || activeAgents > 0 ? "dot-active" : "dot-queued"}`} />
               <span className="vl-telemetry-val mono">
                 {tokensPerHour > 0
-                  ? `${formatCompactTokens(tokensPerHour)} tok/h`
+                  ? `${formatTokens(tokensPerHour)} tok/h`
                   : totalTokens > 0
-                    ? `${formatCompactTokens(totalTokens)} tok`
+                    ? `${formatTokens(totalTokens)} tok`
                     : "0 tok/h"}
               </span>
             </span>

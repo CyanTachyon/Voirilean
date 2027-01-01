@@ -9,7 +9,6 @@ import type { ProjectSummary, Snapshot } from "./schema";
 interface CommandPaletteProps {
   open: boolean;
   theme: "dark" | "light";
-  inProjectView?: boolean;
   canAccessGovernance?: boolean;
   loadingModules?: boolean;
   projects: ProjectSummary[];
@@ -46,7 +45,6 @@ const DOMAIN_NAV_ACTIONS: readonly { id: DomainId; label: string; icon: ReactNod
 export function CommandPalette({
   open,
   theme,
-  inProjectView = true,
   canAccessGovernance = false,
   loadingModules = false,
   projects,
@@ -177,7 +175,7 @@ export function CommandPalette({
     ];
     for (const a of actions) if (matchesQuery(q, a.label)) out.push(a);
     return out;
-  }, [query, projects, snapshot, serverModuleIds, searchingModules, theme, canAccessGovernance, onClose, onToggleTheme, onNavigateDomain, onSelectProject, onOpenCard, onOpenLeanModule, onOpenCollaborate]);
+  }, [query, projects, snapshot, serverModuleIds, theme, canAccessGovernance, onClose, onToggleTheme, onNavigateDomain, onSelectProject, onOpenCard, onOpenLeanModule, onOpenCollaborate]);
 
   useEffect(() => { setActiveIdx(0); }, [query]);
   if (!open) return null;

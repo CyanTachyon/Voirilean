@@ -1,12 +1,12 @@
 import { useEffect, useRef } from "react";
+import { clamp as clampRange, TAU } from "../math";
 import type { DayNightTransitionProps, ThemeMode } from "./SpatialSceneAdapter";
 import "./dayNightTransition.css";
 
 const CREST_COUNT = 90;
 const INTERIOR_COUNT = 90;
-const TAU = 2 * Math.PI;
 
-const clamp = (x: number, max = 1) => Math.max(0, Math.min(max, x));
+const clamp = (x: number, max = 1) => clampRange(x, 0, max);
 
 function smooth(x: number) {
   const t = clamp(x);

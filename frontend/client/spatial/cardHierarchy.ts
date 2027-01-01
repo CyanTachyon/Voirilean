@@ -35,7 +35,7 @@ export interface CardHierarchyStar extends CardHierarchyMoon {
   planetKids: CardHierarchyPlanet[];
 }
 
-export interface CardHierarchyResult {
+interface CardHierarchyResult {
   liveCount: number;
   completedCount: number;
   centerId: string;
