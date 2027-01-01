@@ -1311,10 +1311,13 @@ export function CosmosCanvas({
         gl.uniformMatrix3fv(uVolume.basis, false, basis.flat());
         gl.uniform1f(uVolume.scale, size);
         const bulgeCount = Math.min(72, Math.max(8, Math.round(sys.tier1StarCount * 0.26)));
+        const distToVol = Math.hypot(rel[0] - relCamPos[0], rel[1] - relCamPos[1], rel[2] - relCamPos[2]);
+        const isDistantVol = pid !== st.activeProjectId && orbitFade > 0.05;
+        const distantVolDim = isDistantVol ? 1 - 0.42 * orbitFade * smoothstep(2800, 7200, distToVol) : 1;
         gl.uniform1f(uVolume.armStart, Math.min(190, (145 + Math.sqrt(bulgeCount) * 23) * 0.62) / size);
         gl.uniform1f(uVolume.pattern, st.simTime * GALAXY_PATTERN_SPEED);
         gl.uniform1f(uVolume.winding, SPIRAL_WINDING);
-        gl.uniform1f(uVolume.fade, fade * (0.86 + 0.36 * volBoost));
+        gl.uniform1f(uVolume.fade, fade * (0.86 + 0.36 * volBoost) * distantVolDim);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
 
@@ -1453,6 +1456,7 @@ export function CosmosCanvas({
 
       // PASS 3 & 4: Unified Continuous 3-Tier Distance LOD Over ALL Galaxies' REAL Card Bodies!
       const farPointData: number[] = [];
+      const distantPointData: number[] = [];
       const drawList: {
         body: CosmosBody;
         galaxyCenter: Vec3;
@@ -1546,31 +1550,56 @@ export function CosmosCanvas({
                     : pxR < 2.4);
 
           if (renderAsPoint) {
+            const isDistantGalaxyStar = !isActiveGalaxy && dist >= 2600;
             let rgb: Vec3;
             let ptSz: number;
-            if (isBh) {
-              rgb = [0.14, 0.126, 0.106];
-              ptSz = 6.5;
-            } else if (isWh) {
-              rgb = [1.0, 0.96, 0.88];
-              ptSz = -(24.0 + 16.0 * farGlowT);
-            } else if (b.visualKind === "crystal") {
-              rgb = statusPointRgb(b.node?.status || "blocked", b.archetype, b.visualKind, b.seed);
-              ptSz = 5.6 + 2.8 * farGlowT;
-            } else {
-              rgb = statusPointRgb(b.node?.status || "blocked", b.archetype, b.visualKind, b.seed);
-              if (b.tier === 1 && b.isSupergiant) {
-                ptSz = -(18.0 + Math.min(8.0, pxR * 2.5) + 30.0 * farGlowT);
-              } else if (b.tier === 1) {
-                const starScale = Math.max(0, Math.min(1, (b.baseR - 1.8) / 2.2));
-                ptSz = 8.0 + starScale * 5.5 + (14.0 + starScale * 14.0) * farGlowT;
-              } else if (b.tier === 2) {
-                ptSz = 5.4 + 3.8 * farGlowT;
+            if (isDistantGalaxyStar) {
+              const distShrink = 1 - 0.35 * smoothstep(2600, 9000, dist);
+              if (isBh) {
+                rgb = [0.14, 0.126, 0.106];
+                ptSz = 3.2;
+              } else if (isWh) {
+                rgb = [1.0, 0.94, 0.84];
+                ptSz = 5.4 * distShrink;
               } else {
-                ptSz = 4.4 + 2.8 * farGlowT;
+                rgb = statusPointRgb(b.node?.status || "blocked", b.archetype, b.visualKind, b.seed);
+                if (b.tier === 1 && b.isSupergiant) {
+                  ptSz = 5.8 * distShrink;
+                } else if (b.tier === 1) {
+                  const starScale = Math.max(0, Math.min(1, (b.baseR - 1.8) / 2.2));
+                  ptSz = (3.2 + starScale * 1.4) * distShrink;
+                } else if (b.visualKind === "crystal" || b.tier === 2) {
+                  ptSz = 2.6 * distShrink;
+                } else {
+                  ptSz = 2.2;
+                }
               }
+              distantPointData.push(relPos[0], relPos[1], relPos[2], rgb[0], rgb[1], rgb[2], Math.max(2.2, ptSz));
+            } else {
+              if (isBh) {
+                rgb = [0.14, 0.126, 0.106];
+                ptSz = 6.5;
+              } else if (isWh) {
+                rgb = [1.0, 0.96, 0.88];
+                ptSz = -(24.0 + 16.0 * farGlowT);
+              } else if (b.visualKind === "crystal") {
+                rgb = statusPointRgb(b.node?.status || "blocked", b.archetype, b.visualKind, b.seed);
+                ptSz = 5.6 + 2.8 * farGlowT;
+              } else {
+                rgb = statusPointRgb(b.node?.status || "blocked", b.archetype, b.visualKind, b.seed);
+                if (b.tier === 1 && b.isSupergiant) {
+                  ptSz = -(18.0 + Math.min(8.0, pxR * 2.5) + 30.0 * farGlowT);
+                } else if (b.tier === 1) {
+                  const starScale = Math.max(0, Math.min(1, (b.baseR - 1.8) / 2.2));
+                  ptSz = 8.0 + starScale * 5.5 + (14.0 + starScale * 14.0) * farGlowT;
+                } else if (b.tier === 2) {
+                  ptSz = 5.4 + 3.8 * farGlowT;
+                } else {
+                  ptSz = 4.4 + 2.8 * farGlowT;
+                }
+              }
+              farPointData.push(relPos[0], relPos[1], relPos[2], rgb[0], rgb[1], rgb[2], ptSz);
             }
-            farPointData.push(relPos[0], relPos[1], relPos[2], rgb[0], rgb[1], rgb[2], ptSz);
           } else {
             const quality: 1 | 2 = isBh || isWh || pxR >= 5.2 ? 2 : 1;
             drawList.push({
@@ -1704,7 +1733,22 @@ export function CosmosCanvas({
         }
       }
 
-      // PASS 3: Additive HDR starlight from real card point sprites
+      // PASS 3: Additive HDR starlight from real card point sprites (distant background galaxies first at attenuated energy)
+      if (distantPointData.length > 0) {
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.useProgram(progs.lodPoint);
+        gl.bindVertexArray(lodVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, lodBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(distantPointData), gl.DYNAMIC_DRAW);
+        gl.uniformMatrix4fv(uLod.vp, false, vp);
+        gl.uniform1f(uLod.dpr, dpr);
+        gl.uniform1f(uLod.closeUp, closeUpT);
+        gl.uniform1f(uLod.scale, 0.85);
+        gl.uniform1f(uLod.energy, (0.36 - 0.08 * farExtraT) * (1 - 0.25 * orbitFade));
+        gl.uniform1f(uLod.veil, 0.16);
+        gl.uniform1f(uLod.whiteHot, 0.20);
+        gl.drawArrays(gl.POINTS, 0, distantPointData.length / 7);
+      }
       if (farPointData.length > 0) {
         gl.blendFunc(gl.ONE, gl.ONE);
         gl.useProgram(progs.lodPoint);

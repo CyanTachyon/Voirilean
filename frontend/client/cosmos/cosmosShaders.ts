@@ -982,9 +982,12 @@ void main() {
   float stepSize = (hi - lo) / 36.0;
   float dy = stepSize * ray.y;
   float height = sqrt(0.036 * 0.036 + dy * dy / 6.0);
-  float light = 0.0;
+  float bulgeLight = 0.0;
+  float diskLight = 0.0;
   float trans = 1.0;
-  float edge = 1.0 - smoothstep(0.04, 0.31, abs(ray.y));
+  float absRayY = abs(ray.y);
+  float edge = 1.0 - smoothstep(0.04, 0.31, absRayY);
+  float edgeSoft = mix(0.62, 1.0, smoothstep(0.03, 0.24, absRayY));
   for (int i = 0; i < 36; ++i) {
     vec3 p = vEye + ray * (lo + (float(i) + 0.5) * stepSize);
     float r = length(p.xz);
@@ -996,9 +999,12 @@ void main() {
     float bulge = exp(-9.5 * r * r - 51.0 * p.y * p.y);
     float dust = exp(-6200.0 * p.y * p.y - 1.6 * r * r) * taper;
     trans *= exp(-edge * dust * 10.0 * stepSize);
-    light += trans * stepSize * (0.24 * bulge * taper + 0.53 * disk);
+    bulgeLight += trans * stepSize * (0.24 * bulge * taper);
+    diskLight += trans * stepSize * (0.53 * disk);
   }
-  fragColor = vec4(vec3(1.0, 0.985, 0.96) * light, (1.0 - trans) * 0.72) * uFade;
+  vec3 col = (vec3(1.0, 0.92, 0.78) * bulgeLight + vec3(0.78, 0.86, 0.96) * diskLight) * edgeSoft;
+  col = col / (1.0 + 1.15 * col);
+  fragColor = vec4(col, (1.0 - trans) * 0.64) * uFade;
 }`;
 
 export const BLOOM_FS = `#version 300 es
