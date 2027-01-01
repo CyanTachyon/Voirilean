@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { ArrowUpRight, X } from "lucide-react";
 import { fetchPanelCardDetail } from "../api";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { durationMs, middleTruncate, setBoundedCache } from "../format";
@@ -2627,11 +2627,14 @@ export function CosmosCanvas({
       {/* Compact Top-Right Galaxy Preview (Single-click Galaxy in Universe Panorama) */}
       {!landingActive && cosmosScope === "universe" && highlightedProject && (
         <aside ref={previewRef} className="cosmos-preview vl-glass cosmos-hud-dark" style={previewStyle} aria-label="星系预览">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <strong style={{ fontSize: 15, letterSpacing: "-0.02em" }}>{highlightedProject.title}</strong>
-            <button type="button" className="icon-button" onClick={() => setHighlightedGalaxyId(null)} aria-label="关闭预览">
-              <X size={15} />
-            </button>
+          <div className="cosmos-preview-head">
+            <div className="cosmos-preview-bar">
+              <span className="cosmos-preview-eyebrow">星系</span>
+              <button type="button" className="cosmos-preview-close" onClick={() => setHighlightedGalaxyId(null)} aria-label="关闭预览">
+                <X size={14} />
+              </button>
+            </div>
+            <h3 className="cosmos-preview-title">{highlightedProject.title}</h3>
           </div>
           <div className="cosmos-preview-stats">
             <div className="cosmos-preview-stat">
@@ -2651,39 +2654,39 @@ export function CosmosCanvas({
           </div>
           <button
             type="button"
-            className="vlm-btn vlm-btn-cta"
-            style={{ width: "100%" }}
+            className="cosmos-preview-action"
             onClick={() => {
               onSelectProject(highlightedProject.id);
               flyToGalaxyOverview(highlightedProject.id);
             }}
           >
-            进入星系 ↗
+            <span>进入星系</span>
+            <ArrowUpRight size={14} className="cosmos-preview-action-icon" aria-hidden="true" />
           </button>
         </aside>
       )}
 
-      {/* Lightweight 344px Preview Card (Single-click Celestial Body inside a Galaxy) */}
+      {/* Lightweight Preview Card (Single-click Celestial Body inside a Galaxy) */}
       {!landingActive && cosmosScope === "galaxy" && previewNode && previewBody && activeSystem && (
         <aside ref={previewRef} className="cosmos-preview vl-glass cosmos-hud-dark" style={previewStyle} aria-label="卡片星球预览">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-              <span className={`vl-dot lg dot-${previewNode.status}`} />
-              <code style={{ fontSize: 12.5, fontWeight: 600 }}>{previewNode.id}</code>
-              <span className="vl-badge">{CARD_KIND_LABELS[previewNode.cardKind] || previewNode.cardKind}</span>
-              <span style={{ fontSize: 11.5, color: "var(--text-2)" }}>
-                {CARD_STATUS_META[previewNode.status]?.label || previewNode.status}
-              </span>
+          <div className="cosmos-preview-head">
+            <div className="cosmos-preview-bar">
+              <div className="cosmos-preview-meta">
+                <span className={`vl-dot dot-${previewNode.status}`} />
+                <code className="cosmos-preview-code">{previewNode.id}</code>
+                <span className="cosmos-preview-kind">{CARD_KIND_LABELS[previewNode.cardKind] || previewNode.cardKind}</span>
+                <span className="cosmos-preview-status">
+                  {CARD_STATUS_META[previewNode.status]?.label || previewNode.status}
+                </span>
+              </div>
+              <button type="button" className="cosmos-preview-close" onClick={() => setPreviewBodyId(null)} aria-label="关闭预览">
+                <X size={14} />
+              </button>
             </div>
-            <button type="button" className="icon-button" onClick={() => setPreviewBodyId(null)} aria-label="关闭预览">
-              <X size={15} />
-            </button>
-          </div>
-          <div>
-            <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 600, lineHeight: 1.4 }}>{previewNode.title}</h3>
+            <h3 className="cosmos-preview-title">{previewNode.title}</h3>
             {previewNode.parentCardCode && (
-              <div style={{ marginTop: 4, fontSize: 11.5, color: "var(--text-3)" }}>
-                拆自 <code style={{ color: "var(--text-2)" }}>{previewNode.parentCardCode}</code> · 深度 D{previewNode.splitDepth}
+              <div className="cosmos-preview-lineage">
+                拆自 <code>{previewNode.parentCardCode}</code> · D{previewNode.splitDepth}
               </div>
             )}
           </div>
@@ -2709,11 +2712,11 @@ export function CosmosCanvas({
           </div>
           <button
             type="button"
-            className="vlm-btn vlm-btn-cta"
-            style={{ width: "100%" }}
+            className="cosmos-preview-action"
             onClick={() => onOpenDossier(previewNode.id, previewDetail)}
           >
-            档案
+            <span>档案</span>
+            <ArrowUpRight size={14} className="cosmos-preview-action-icon" aria-hidden="true" />
           </button>
         </aside>
       )}

@@ -51,7 +51,7 @@
 .lean-bloom-stage .lean-3d-hud {
   top: max(72px, calc(env(safe-area-inset-top) + 64px));
   right: calc(16px + var(--vl-scroll-lock-pad, 0px));
-  max-height: calc(100dvh - 156px); border-radius: var(--vl-radius-modal); z-index: 56;
+  max-height: calc(100dvh - 156px); border-radius: var(--vl-radius-card); z-index: 56;
 }
 .lean-bloom-stage .lean-panel-body {
   padding-bottom: 24px;
