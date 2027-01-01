@@ -282,9 +282,15 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         fun isQueuedBefore(otherCreatedAt: Instant, otherId: JobId, selfCreatedAt: Instant, selfId: JobId): Boolean =
             otherCreatedAt < selfCreatedAt || (otherCreatedAt == selfCreatedAt && otherId.value < selfId.value)
 
-        fun isLockDeferred(mode: ProjectLockMode, hasInFlightWrite: Boolean, hasInFlightRead: Boolean, hasEarlierQueuedWrite: Boolean): Boolean = when (mode) {
+        fun isLockDeferred(
+            mode: ProjectLockMode,
+            hasInFlightWrite: Boolean,
+            hasInFlightRead: Boolean,
+            hasEarlierQueuedWrite: Boolean,
+            hasEarlierQueuedRead: Boolean = false,
+        ): Boolean = when (mode) {
             ProjectLockMode.NONE -> false
-            ProjectLockMode.WRITE -> hasInFlightWrite || hasInFlightRead
+            ProjectLockMode.WRITE -> hasInFlightWrite || hasInFlightRead || hasEarlierQueuedWrite || hasEarlierQueuedRead
             ProjectLockMode.READ -> hasInFlightWrite || hasEarlierQueuedWrite
         }
     }
@@ -297,19 +303,26 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         mode: ProjectLockMode,
     ): Boolean =
         if (mode == ProjectLockMode.NONE) false else query {
-            var inFlightWrite = false; var inFlightRead = false; var earlierQueuedWrite = false
+            var inFlightWrite = false; var inFlightRead = false
+            var earlierQueuedWrite = false; var earlierQueuedRead = false
             select(JobTable.id, JobTable.kind, JobTable.state, JobTable.payloadJson, JobTable.createdAt)
                 .where { (JobTable.projectId eq projectId) and (JobTable.id neq selfId) and (JobTable.state inList activeStates) and (JobTable.kind inList lockTrackedKinds) }
                 .forEach { row ->
-                    val m = projectLockMode(row[JobTable.kind], row[JobTable.payloadJson])
                     if (row[JobTable.state] == JobState.QUEUED) {
-                        if (m == ProjectLockMode.WRITE && isQueuedBefore(row[JobTable.createdAt], row[JobTable.id].value, selfCreatedAt, selfId)) {
-                            earlierQueuedWrite = true
+                        if (isQueuedBefore(row[JobTable.createdAt], row[JobTable.id].value, selfCreatedAt, selfId)) {
+                            when (projectLockMode(row[JobTable.kind], row[JobTable.payloadJson])) {
+                                ProjectLockMode.WRITE -> earlierQueuedWrite = true
+                                ProjectLockMode.READ -> earlierQueuedRead = true
+                                ProjectLockMode.NONE -> Unit
+                            }
                         }
-                    } else if (m == ProjectLockMode.WRITE) inFlightWrite = true
-                    else if (m == ProjectLockMode.READ) inFlightRead = true
+                    } else when (projectLockMode(row[JobTable.kind], row[JobTable.payloadJson])) {
+                        ProjectLockMode.WRITE -> inFlightWrite = true
+                        ProjectLockMode.READ -> inFlightRead = true
+                        ProjectLockMode.NONE -> Unit
+                    }
                 }
-            isLockDeferred(mode, inFlightWrite, inFlightRead, earlierQueuedWrite)
+            isLockDeferred(mode, inFlightWrite, inFlightRead, earlierQueuedWrite, earlierQueuedRead)
         }
 
     /**

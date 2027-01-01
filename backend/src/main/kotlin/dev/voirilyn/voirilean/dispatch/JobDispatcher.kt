@@ -573,9 +573,11 @@ class JobDispatcher(
 
         val projectById = projects.listAll().associateBy { it.id }
         val provisionedNodesThisCycle = hashSetOf<WorkerNodeId>()
+        val deferredFormalProjects = hashSetOf<ProjectId>()
         val specCache = hashMapOf<ProjectId, RuntimeSourceSpec?>()
 
         for (summary in queuedSummaries) {
+            if (summary.kind.requiresTrustedWorker() && summary.projectId in deferredFormalProjects) continue
             val project = projectById[summary.projectId] ?: continue
             val worker = selectWorker(project.runtimeEnvHash, summary.kind, excludeJobId = summary.id.value)
             if (worker == null) {
@@ -601,7 +603,10 @@ class JobDispatcher(
 
             val prepared = when (val claim = jobService.prepareAndClaimJobForDispatch(summary.id, worker.record.id, worker.record.nodeName)) {
                 is JobService.DispatchClaim.Claimed -> claim.prepared
-                is JobService.DispatchClaim.Deferred,
+                is JobService.DispatchClaim.Deferred -> {
+                    if (summary.kind.requiresTrustedWorker()) deferredFormalProjects.add(summary.projectId)
+                    continue
+                }
                 is JobService.DispatchClaim.Skipped,
                 is JobService.DispatchClaim.Aborted -> continue
             }
