@@ -308,9 +308,46 @@ export function buildLeanBloomLayout(modules: readonly LeanModule[]): LeanBloomL
   const layers = sortedMods.map(classifyModuleLayer);
   const rawBranchKeys = sortedMods.map((m, i) => extractBranchKey(m, layers[i]!));
 
-  // Group branches into up to MAX_SECTORS petals (top 9 + "其他")
+  // Fallback rank depth when graph has zero edges so flat projects still bloom gracefully
+  const depthRankByIndex = new Float32Array(n);
+  if (maxDepth === 0) {
+    const ranked = sortedMods.map((m, i) => ({ i, d: m.declarationCount }))
+      .sort((a, b) => a.d - b.d || a.i - b.i);
+    ranked.forEach((item, pos) => {
+      depthRankByIndex[item.i] = ranked.length > 1 ? pos / (ranked.length - 1) : 0.65;
+    });
+  }
+
+  let maxLogDown = 1;
+  let maxLogDecl = 1;
+  for (let i = 0; i < n; i++) {
+    maxLogDown = Math.max(maxLogDown, Math.log1p(downstreamCount[i]!));
+    maxLogDecl = Math.max(maxLogDecl, Math.log1p(Math.max(0, sortedMods[i]!.declarationCount)));
+  }
+
+  // Classify dome vs outer-halo isolated modules BEFORE allocating sector angular spans,
+  // so branches made mostly of isolated files never carve empty vertical wedges into the dome.
+  const isolatedIndices: number[] = [];
+  const domeIndices: number[] = [];
+  const crownIndices: number[] = [];
+  const depthNorms = new Float32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const isIso = upstreamCount[i] === 0 && downstreamCount[i] === 0;
+    const dn = maxDepth > 0 ? topoDepth[i]! / maxDepth : depthRankByIndex[i]!;
+    depthNorms[i] = dn;
+    if (isIso && n > 4) {
+      isolatedIndices.push(i);
+    } else {
+      if (maxDepth > 0 && dn >= 0.999) crownIndices.push(i);
+      domeIndices.push(i);
+    }
+  }
+
+  // Group active dome branches into up to MAX_SECTORS petals (top 9 + "其他")
   const branchFreq = new Map<string, number>();
-  for (const bk of rawBranchKeys) {
+  for (const i of domeIndices) {
+    const bk = rawBranchKeys[i]!;
     branchFreq.set(bk, (branchFreq.get(bk) || 0) + 1);
   }
   const sortedBranches = [...branchFreq.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -321,7 +358,8 @@ export function buildLeanBloomLayout(modules: readonly LeanModule[]): LeanBloomL
   const finalBranchKeys = rawBranchKeys.map(bk => (keptBranches.has(bk) ? bk : "其他"));
 
   const finalBranchCounts = new Map<string, number>();
-  for (const bk of finalBranchKeys) {
+  for (const i of domeIndices) {
+    const bk = finalBranchKeys[i]!;
     finalBranchCounts.set(bk, (finalBranchCounts.get(bk) || 0) + 1);
   }
   const sectorEntries = [...finalBranchCounts.entries()].sort((a, b) => {
@@ -358,39 +396,10 @@ export function buildLeanBloomLayout(modules: readonly LeanModule[]): LeanBloomL
     cursor += span + gap;
   }
 
-  // Fallback rank depth when graph has zero edges so flat projects still bloom gracefully
-  const depthRankByIndex = new Float32Array(n);
-  if (maxDepth === 0) {
-    const ranked = sortedMods.map((m, i) => ({ i, d: m.declarationCount }))
-      .sort((a, b) => a.d - b.d || a.i - b.i);
-    ranked.forEach((item, pos) => {
-      depthRankByIndex[item.i] = ranked.length > 1 ? pos / (ranked.length - 1) : 0.65;
-    });
-  }
-
-  let maxLogDown = 1;
-  let maxLogDecl = 1;
-  for (let i = 0; i < n; i++) {
-    maxLogDown = Math.max(maxLogDown, Math.log1p(downstreamCount[i]!));
-    maxLogDecl = Math.max(maxLogDecl, Math.log1p(Math.max(0, sortedMods[i]!.declarationCount)));
-  }
-
   const branchMembers: number[][] = Array.from({ length: sectorCount }, () => []);
-  const isolatedIndices: number[] = [];
-  const crownIndices: number[] = [];
-  const depthNorms = new Float32Array(n);
-
-  for (let i = 0; i < n; i++) {
-    const isIso = upstreamCount[i] === 0 && downstreamCount[i] === 0;
-    const dn = maxDepth > 0 ? topoDepth[i]! / maxDepth : depthRankByIndex[i]!;
-    depthNorms[i] = dn;
-    if (isIso && n > 4) {
-      isolatedIndices.push(i);
-    } else {
-      if (maxDepth > 0 && dn >= 0.999) crownIndices.push(i);
-      const bi = branchIndexMap.get(finalBranchKeys[i]!) ?? 0;
-      branchMembers[bi]!.push(i);
-    }
+  for (const i of domeIndices) {
+    const bi = branchIndexMap.get(finalBranchKeys[i]!) ?? 0;
+    branchMembers[bi]!.push(i);
   }
 
   // Sort within each petal by depth so golden-angle offsets remain balanced across radius

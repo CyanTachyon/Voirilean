@@ -1566,6 +1566,29 @@ assert(
   twoSectorLayout.sectors.length === 2 && maxUpperGap < 0.45,
   `two-sector bloom layout must close smoothly near the apex without a wide slit (maxUpperGap=${maxUpperGap.toFixed(3)})`,
 );
+// Isolated-branch exclusion check: a Docs branch composed of isolated modules must not reserve an empty wedge
+const isoDocsMods: import("../client/schema").LeanModule[] = Array.from({ length: 180 }, (_, i) => {
+  const isDocs = i >= 100;
+  const depth = i % 10;
+  const id = isDocs ? `docs.Doc${i}` : `src.Proj.Full.M${i}`;
+  const path = isDocs ? `docs/Doc${i}.lean` : `src/Proj/Full/M${i}.lean`;
+  const imports = !isDocs && depth > 0 ? [`Proj.Full.M${i - 1}`] : [];
+  return { id, path, imports, declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 5, declarationIndex: [] };
+});
+const isoDocsLayout = buildLeanBloomLayout(isoDocsMods);
+const isoDomeAngles = isoDocsLayout.nodes
+  .filter(nd => !nd.isolated)
+  .map(nd => Math.atan2(nd.z, nd.x))
+  .sort((a, b) => a - b);
+let maxIsoDomeGap = 0;
+for (let i = 0; i < isoDomeAngles.length; i++) {
+  const next = i + 1 < isoDomeAngles.length ? isoDomeAngles[i + 1]! : isoDomeAngles[0]! + Math.PI * 2;
+  maxIsoDomeGap = Math.max(maxIsoDomeGap, next - isoDomeAngles[i]!);
+}
+assert(
+  isoDocsLayout.sectors.length === 1 && maxIsoDomeGap < 0.45,
+  `isolated Docs branch must not carve an empty wedge into the dome (sectors=${isoDocsLayout.sectors.length}, maxGap=${maxIsoDomeGap.toFixed(3)})`,
+);
 // Dual-realm palette check
 const lightDepthRoot = resolveLeanNodeRgb({ depthNorm: 0, hubScore: 0, layer: "specs" }, "depth", "light");
 const darkDepthRoot = resolveLeanNodeRgb({ depthNorm: 0, hubScore: 0, layer: "specs" }, "depth", "dark");
