@@ -279,7 +279,7 @@ function StackedBarChart({
   }), [data, visibleSeries]);
 
   const W = Math.max(320, wrapW);
-  const H = compact ? 224 : (wrapW < 540 ? 228 : 352);
+  const H = compact ? 224 : (wrapW < 540 ? 228 : 268);
   const padL = 44;
   const padR = 6;
   const padT = 12;
@@ -652,12 +652,6 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
     () => (data?.byModel || []).reduce((a, m) => a + tokTotal(m.tokens), 0),
     [data?.byModel],
   );
-  const topRailModels = useMemo(
-    () => [...(data?.byModel || [])]
-      .sort((a, b) => tokTotal(b.tokens) - tokTotal(a.tokens))
-      .slice(0, 4),
-    [data?.byModel],
-  );
   const windowKindRows = useMemo(() => {
     if (!sum) return [];
     return CARD_KIND_SERIES
@@ -853,7 +847,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
       {error && !data && (
         <div className="vlm-row-between st-error-bar" role="alert">
           <span>{error}</span>
-          <button type="button" className="vl-btn sm" onClick={() => void refresh(true)}>重试加载</button>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void refresh(true)}>重试加载</button>
         </div>
       )}
 
@@ -1127,14 +1121,14 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
               </div>
 
               {!dualView && (
-                <aside className="vlm-stack vlm-gap-lg st-rail" aria-label="本窗构成快照">
+                <aside className="vlm-stack st-rail" aria-label="本窗构成快照">
                   <div className="vlm-stack st-rail-block">
                     <div className="vlm-row-between st-rail-head">
                       <span>本窗 Token 构成</span>
                       <span className="vlm-num">{formatTokens(sumTok)}</span>
                     </div>
                     <SharpBar segments={tokenBarSegments(sum.tokens)} total={sumTok} />
-                    <div className="vlm-stack vlm-gap-xs">
+                    <div className="vlm-stack st-rail-rows">
                       {TOKEN_TYPE_SERIES.map(s => {
                         const v = sum.tokens[s.key as keyof TokenUsage];
                         return (
@@ -1161,7 +1155,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                     {railKindRows.length > 0 ? (
                       <>
                         <SharpBar segments={railKindRows} total={sum.cardsCompleted} />
-                        <div className="vlm-stack vlm-gap-xs">
+                        <div className="vlm-stack st-rail-rows">
                           {railKindRows.map(r => (
                             <div key={r.key} className="vlm-row-between st-rail-row">
                               <span className="vlm-row vlm-gap-sm vlm-trunc">
@@ -1178,41 +1172,6 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                       </>
                     ) : (
                       <p className="st-rail-empty">当前窗口暂无通过卡片。</p>
-                    )}
-                  </div>
-
-                  <div className="vlm-stack st-rail-block">
-                    <div className="vlm-row-between st-rail-head">
-                      <span>活跃模型占比</span>
-                    </div>
-                    {topRailModels.length > 0 ? (
-                      <div className="vlm-stack vlm-gap-xs">
-                        {topRailModels.map((m, idx) => {
-                          const tot = tokTotal(m.tokens);
-                          const share = modelTokSum > 0 ? (tot / modelTokSum) * 100 : 0;
-                          const sel = model === m.model;
-                          return (
-                            <button
-                              key={m.model}
-                              type="button"
-                              className={`vlm-stack st-rail-model-btn${sel ? " is-selected" : ""}`}
-                              onClick={() => setModel(sel ? "" : m.model)}
-                            >
-                              <span className="vlm-row-between vlm-mono st-rail-model-top">
-                                <code className="vlm-trunc" title={m.model}>{m.model}</code>
-                                <span>{share.toFixed(1)}%</span>
-                              </span>
-                              <SharpBar
-                                size="mini"
-                                segments={[{ key: m.model, value: tot, color: MODEL_PALETTE[idx % (MODEL_PALETTE.length - 1)]! }]}
-                                total={modelTokSum}
-                              />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <p className="st-rail-empty">暂无内置模型记录。</p>
                     )}
                   </div>
                 </aside>

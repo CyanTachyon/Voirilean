@@ -90,7 +90,7 @@
 
 .st-window-pager {
   display: inline-flex; align-items: center; height: 26px;
-  border: 1px solid var(--vl-m-line); border-radius: 6px; background: var(--vl-m-surface, transparent);
+  border: 1px solid var(--vl-m-line); border-radius: 6px; background: transparent;
   overflow: hidden; flex-shrink: 0;
 }
 .st-pager-btn {
@@ -154,21 +154,15 @@
 .st-sharp-bar > span { display: block; height: 100%; border-radius: 0; transition: width 240ms ease-out; }
 
 /* Right Side Composition Rail */
-.st-rail { border-left: 1px solid var(--vl-m-line); padding-left: 22px; }
-.st-rail-block + .st-rail-block { padding-top: 13px; border-top: 1px solid var(--vl-m-line); }
+.st-rail { border-left: 1px solid var(--vl-m-line); padding-left: 22px; padding-top: 2px; justify-content: flex-start; gap: 22px; }
+.st-rail-block { gap: 10px; }
+.st-rail-block + .st-rail-block { padding-top: 22px; border-top: 1px solid var(--vl-m-line); }
 .st-rail-head { align-items: baseline; font-size: 12px; font-weight: 600; color: var(--vl-m-ink); }
 .st-rail-head span { font-size: 11.5px; font-weight: 400; color: var(--vl-m-muted); }
+.st-rail-rows { gap: 7px; }
 .st-rail-row { font-size: 11.5px; color: var(--vl-m-muted); }
 .st-rail-val { color: var(--vl-m-ink); font-weight: 500; white-space: nowrap; }
 .st-rail-val em { font-style: normal; font-weight: 400; color: var(--vl-m-muted); min-width: 36px; text-align: right; }
-.st-rail-model-btn {
-  gap: 5px; padding: 4px 6px; margin: 0 -6px; width: calc(100% + 12px);
-  border-radius: 4px; text-align: left; transition: background-color 120ms;
-}
-.st-rail-model-btn:hover { background: var(--vl-m-wash); }
-.st-rail-model-btn.is-selected { background: var(--vl-m-celadon-bg); }
-.st-rail-model-top { font-size: 11.5px; color: var(--vl-m-ink-2); }
-.st-rail-model-btn.is-selected .st-rail-model-top code { color: var(--vl-m-celadon); font-weight: 600; }
 .st-rail-empty { font-size: 11.5px; color: var(--vl-m-muted); margin: 0; }
 
 /* Open Hairline Breakdown Ledger */
@@ -200,7 +194,7 @@
   .st-stage { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .st-rail {
     border-left: none; border-top: 1px solid var(--vl-m-line); padding-left: 0; padding-top: 18px;
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px;
   }
   .st-rail-block + .st-rail-block { padding-top: 0; border-top: none; padding-left: 18px; border-left: 1px solid var(--vl-m-line); }
 }
