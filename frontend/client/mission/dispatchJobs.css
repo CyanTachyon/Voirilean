@@ -1,12 +1,5 @@
 /* === Dispatch Center: Independent Jobs View — Page-Specific Deltas over .vlm-* === */
 
-/* Masthead inline switcher override (used in MissionControlView) */
-.dc-view-tabs { gap: 14px; margin-left: 2px; }
-.dc-view-tab { height: auto; padding: 2px 1px 4px; font-size: 13.5px; }
-.dc-view-tab.is-active { color: var(--vl-m-ink); }
-.dc-view-count { font-size: 11px; font-weight: 500; color: var(--vl-m-muted); }
-.dc-view-tab.is-active .dc-view-count { color: var(--vl-m-celadon); }
-
 /* Filter Strip */
 .dj-filters { gap: 10px 16px; }
 .dj-filter-left { flex: 1 1 280px; }

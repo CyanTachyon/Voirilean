@@ -334,7 +334,8 @@ export function ModuleInspectorAside({
         )}
         <button
           type="button"
-          className="vlm-btn vlm-btn-cta vlm-btn-sm"
+          className="vlm-btn vlm-btn-cta"
+          style={{ marginTop: 2 }}
           onClick={() => onOpenReader(module.id)}
         >
           <Code2 size={13} /> 打开源码文件

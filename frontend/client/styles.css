@@ -1316,8 +1316,8 @@ a { color: inherit; text-decoration: none; }
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 7px;
-  padding: 13px 15px 11px;
+  gap: 10px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--border);
 }
 .lean-panel-body {
@@ -1325,14 +1325,14 @@ a { color: inherit; text-decoration: none; }
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 11px 15px 15px;
+  padding: 14px 16px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   scrollbar-gutter: stable;
 }
-.vlm-btn.vl-decl-item, .vl-decl-item { justify-content: space-between; align-items: flex-start; width: 100%; height: auto; min-height: 30px; padding: 6px 8px; border-radius: var(--vl-radius-chip); gap: 6px; white-space: normal; flex-shrink: 0; }
-.vl-decl-kind { min-width: 28px; text-align: center; font-size: 10px; line-height: 1.4; padding: 1px 4px; border-radius: var(--vl-radius-badge); background: var(--surface-2); color: var(--text-3); flex-shrink: 0; margin-top: 1px; }
+.vlm-btn.vl-decl-item, .vl-decl-item { justify-content: space-between; align-items: center; width: calc(100% + 16px); margin-inline: -8px; height: auto; min-height: 30px; padding: 6px 8px; border-radius: var(--vl-radius-chip); gap: 8px; white-space: normal; flex-shrink: 0; }
+.vl-decl-kind { min-width: 28px; text-align: center; font-size: 10px; line-height: 1.4; padding: 1px 4px; border-radius: var(--vl-radius-badge); background: var(--surface-2); color: var(--text-3); flex-shrink: 0; margin-top: 0; }
 .vl-decl-name { flex: 1; min-width: 0; text-align: left; white-space: normal; overflow-wrap: break-word; line-height: 1.35; font-size: 12px; }
 .vl-decl-line { color: var(--text-3); font-size: 11px; flex-shrink: 0; line-height: 1.5; }
 
