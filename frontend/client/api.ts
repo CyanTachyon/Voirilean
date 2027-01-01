@@ -1,6 +1,5 @@
 import { triggerBlobDownload } from "./browser";
 import type {
-  AdminInboxResponse,
   AdminMarkCardStatusResponse,
   AgentRunsPageResponse,
   ApiResponse,
@@ -341,7 +340,7 @@ export const removeProjectAdmin = (projectId: string, userId: number): Promise<P
   apiFetch<ProjectAdminListResponse>(`/api/admin/projects/${encodeURIComponent(projectId)}/admins/${encodeURIComponent(String(userId))}`, { method: "DELETE" });
 
 export function fetchOperationsHistory(
-  opts: { begin?: number; count?: number; projectId?: string; lane?: string; state?: string; domino?: string; q?: string } = {},
+  opts: { begin?: number; count?: number; projectId?: string; lane?: "all" | "acceptance" | "typecheck" | "diagnostic"; state?: string; domino?: string; q?: string } = {},
   signal?: AbortSignal,
 ): Promise<Slice<OpsJobRow>> {
   const qs = new URLSearchParams();
@@ -383,6 +382,3 @@ export const forceCloseSession = (sessionId: string, reason?: string): Promise<v
 
 export const fetchGlobalPulse = (signal?: AbortSignal): Promise<GlobalPulseResponse> =>
   apiFetch<GlobalPulseResponse>("/api/pulse", { cache: "no-store", signal });
-
-export const fetchAdminInbox = (signal?: AbortSignal): Promise<AdminInboxResponse> =>
-  apiFetch<AdminInboxResponse>("/api/admin/inbox", { cache: "no-store", signal });

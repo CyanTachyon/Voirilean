@@ -18,7 +18,7 @@ import {
   Table2,
 } from "lucide-react";
 import { CreateCardModal } from "./admin/CreateCardModal";
-import { ApiError, apiFetch, fetchAdminInbox, getToken, readStorage, setToken, writeStorage } from "./api";
+import { ApiError, apiFetch, getToken, readStorage, setToken, writeStorage } from "./api";
 import { AuthModal } from "./AuthModal";
 import { CommandPalette } from "./CommandPalette";
 import { confirmDialog, DialogHost } from "./DialogHost";
@@ -45,7 +45,6 @@ import {
 } from "./navigation";
 import type {
   ActiveClaimRow,
-  AdminInboxResponse,
   OpsJobRow,
   PanelCardDetailResponse,
   ProjectCardItem,
@@ -62,7 +61,6 @@ import { usePulse } from "./spatial/usePulse";
 import { useSnapshot, useUniverseCardGraphs } from "./useSnapshot";
 import { useSseConnectionState, useSseEvents } from "./useSseEvents";
 
-const ADMIN_INBOX_EVENTS = ["project_changed"] as const;
 
 const AccountView = lazy(() => import("./AccountView").then(m => ({ default: m.AccountView })));
 const TopographyCanvas = lazy(() => import("./topography/TopographyCanvas").then(m => ({ default: m.TopographyCanvas })));
@@ -216,7 +214,6 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authChecking, setAuthChecking] = useState(() => Boolean(getToken()));
   const [authVersion, setAuthVersion] = useState(0);
-  const [adminInbox, setAdminInbox] = useState<AdminInboxResponse | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [govProjectId, setGovProjectId] = useState<string | null>(null);
@@ -437,7 +434,6 @@ export default function App() {
   useEffect(() => {
     const onAuthExpired = () => {
       setUser(null);
-      setAdminInbox(null);
       setAuthVersion(v => v + 1);
       setDomain(cur => {
         if (cur === "governance") {
@@ -778,7 +774,6 @@ export default function App() {
     }))) return;
     setToken(null);
     setUser(null);
-    setAdminInbox(null);
     setAuthVersion(v => v + 1);
     if (domain === "account" || domain === "governance") {
       history.pushState(null, "", viewURL("cosmos"));
@@ -848,40 +843,6 @@ export default function App() {
     return label ? label.slice(0, 1).toUpperCase() : "U";
   }, [user?.displayName, user?.username]);
 
-  const adminInboxSeqRef = useRef(0);
-  const loadAdminInbox = useCallback(async (signal?: AbortSignal) => {
-    if (!canAccessGovernance) return;
-    const seq = ++adminInboxSeqRef.current;
-    try {
-      const data = await fetchAdminInbox(signal);
-      if (seq !== adminInboxSeqRef.current || signal?.aborted) return;
-      setAdminInbox(data);
-    } catch {
-      if (seq === adminInboxSeqRef.current && !signal?.aborted) {
-        setAdminInbox(null);
-      }
-    }
-  }, [canAccessGovernance]);
-
-  useEffect(() => {
-    if (!canAccessGovernance) {
-      adminInboxSeqRef.current += 1;
-      setAdminInbox(null);
-    }
-  }, [canAccessGovernance]);
-
-  const { refresh: refreshAdminInboxSse } = useSseEvents({
-    enabled: canAccessGovernance,
-    events: ADMIN_INBOX_EVENTS,
-    authVersion,
-    onRefresh: loadAdminInbox,
-  });
-
-  const refreshAdminInbox = useCallback(() => {
-    if (!canAccessGovernance) return;
-    void refreshAdminInboxSse(true);
-  }, [canAccessGovernance, refreshAdminInboxSse]);
-
   useEffect(() => {
     if (!authChecking && domain === "governance" && !canAccessGovernance) {
       history.replaceState(null, "", viewURL("cosmos"));
@@ -891,26 +852,21 @@ export default function App() {
   }, [authChecking, domain, canAccessGovernance]);
 
   const pendingApprovalProjectIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of adminInbox?.pendingCards || []) {
-      ids.add(item.projectId);
-    }
     if (
       snapshot?.project.id &&
       snapshot.nodes.some(n => n.status === "pending_approval" || n.status === "needs_human_review")
     ) {
-      ids.add(snapshot.project.id);
+      return [snapshot.project.id];
     }
-    return [...ids];
-  }, [adminInbox?.pendingCards, snapshot?.project.id, snapshot?.nodes]);
+    return [];
+  }, [snapshot?.project.id, snapshot?.nodes]);
 
   const hasPendingGovernance = useMemo(
     () =>
-      (adminInbox?.totalPendingCount ?? 0) > 0 ||
       pendingApprovalProjectIds.length > 0 ||
       (snapshot?.project.pendingDependencyRequests ?? 0) > 0 ||
       projects.some(p => (p.pendingDependencyRequests ?? 0) > 0),
-    [adminInbox?.totalPendingCount, pendingApprovalProjectIds.length, snapshot?.project.pendingDependencyRequests, projects],
+    [pendingApprovalProjectIds.length, snapshot?.project.pendingDependencyRequests, projects],
   );
 
   const fallback = (
@@ -1393,7 +1349,6 @@ export default function App() {
               <AdminPanel
                 user={user}
                 projects={projects}
-                inbox={adminInbox}
                 hasPendingProjects={hasPendingGovernance}
                 pendingApprovalProjectIds={pendingApprovalProjectIds}
                 resetProjectSeq={govResetSeq}
@@ -1402,7 +1357,6 @@ export default function App() {
                 onRefreshSnapshot={() => {
                   void loadProjects();
                   void refreshSnapshot(true);
-                  refreshAdminInbox();
                   setLeaderboardRefresh(n => n + 1);
                 }}
                 onRefreshUser={() => void loadUser()}

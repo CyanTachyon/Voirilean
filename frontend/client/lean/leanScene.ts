@@ -490,6 +490,7 @@ export class LeanBloomSceneController {
 
   private rafId = 0;
   private disposed = false;
+  private hiddenAt = 0;
   private startTs = performance.now();
   private reveal = 1;
   private isDragging = false;
@@ -581,8 +582,30 @@ export class LeanBloomSceneController {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(host);
 
-    this.rafId = requestAnimationFrame(this.tick);
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
+    if (!document.hidden) {
+      this.rafId = requestAnimationFrame(this.tick);
+    } else {
+      this.hiddenAt = performance.now();
+    }
   }
+
+  private onVisibilityChange = () => {
+    if (this.disposed) return;
+    if (document.hidden) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+      this.hiddenAt = performance.now();
+    } else if (!this.rafId) {
+      if (this.hiddenAt > 0) {
+        const pausedMs = Math.max(0, performance.now() - this.hiddenAt);
+        this.startTs += pausedMs;
+        if (this.fly) this.fly.startTs += pausedMs;
+        this.hiddenAt = 0;
+      }
+      this.rafId = requestAnimationFrame(this.tick);
+    }
+  };
 
   private initRippleRing() {
     const segs = 48;
@@ -1189,7 +1212,10 @@ export class LeanBloomSceneController {
   }
 
   private tick = (now: number) => {
-    if (this.disposed) return;
+    if (this.disposed || document.hidden) {
+      this.rafId = 0;
+      return;
+    }
     this.rafId = requestAnimationFrame(this.tick);
 
     if (this.reveal < 1) {
@@ -1328,6 +1354,7 @@ export class LeanBloomSceneController {
 
   public dispose() {
     this.disposed = true;
+    document.removeEventListener("visibilitychange", this.onVisibilityChange);
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
     const dom = this.renderer.domElement;

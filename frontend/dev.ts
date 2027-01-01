@@ -5,7 +5,7 @@ const root = import.meta.dir;
 const distDir = resolve(root, "dist");
 const port = Number(process.env.PORT ?? "4179");
 const host = process.env.HOST ?? "127.0.0.1";
-const backendUrl = (process.env.BACKEND_URL ?? "https://lean.voirilyn.cn").replace(/\/+$/, "");
+const backendUrl = (process.env.BACKEND_URL ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
 
 const apiPrefixes = ["/api/", "/work/", "/ws/", "/health"];
 

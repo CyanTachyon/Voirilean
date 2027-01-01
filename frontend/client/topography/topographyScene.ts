@@ -1828,10 +1828,27 @@ export class TopographySceneController {
     this.canvas.addEventListener("pointercancel", this.cancel, options);
     this.canvas.addEventListener("pointerleave", this.clearHover, options);
     window.addEventListener("resize", this.resize, options);
+    document.addEventListener("visibilitychange", this.onVisibilityChange, options);
     host.appendChild(this.canvas);
     this.observer.observe(host);
     this.resize();
   }
+
+  private pageHidden = typeof document !== "undefined" && document.hidden;
+
+  private onVisibilityChange = () => {
+    if (this.events.signal.aborted) return;
+    if (document.hidden) {
+      this.pageHidden = true;
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    } else {
+      this.pageHidden = false;
+      this.lastTime = 0;
+      this.dirty = true;
+      if (!this.frame) this.frame = requestAnimationFrame(this.draw);
+    }
+  };
 
   private invalidate = () => { this.dirty = true; };
 
@@ -3070,6 +3087,10 @@ export class TopographySceneController {
   }
 
   private draw = (now: number) => {
+    if (this.pageHidden) {
+      this.frame = 0;
+      return;
+    }
     const u = this.terrain.uniforms, still = this.motion.matches;
     // Render the static rings once before skipping idle frames.
     if (still && !this.dirty && u.uTime.value === 0) {

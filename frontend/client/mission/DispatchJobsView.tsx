@@ -6,9 +6,11 @@ import {
   isActiveJobState,
   isQueuedJobState,
   jobDisplayStateLabel,
+  jobHistoryLane,
   jobKindShortLabel,
   jobStateMineralTone,
   SPLIT_JOB_KINDS,
+  type JobHistoryLane,
 } from "../domain";
 import {
   clockTime,
@@ -34,6 +36,7 @@ const COLUMN_HISTORY_PAGE_SIZE = 20;
 
 type QuickFilter = "all" | "running" | "queued" | "history" | "domino";
 type HistoryResultFilter = "all" | "succeeded" | "failed" | "cancelled";
+type RightColumnLane = "typecheck" | "diagnostic";
 
 export interface DispatchJobsViewProps {
   activeJobs: OpsJobRow[];
@@ -81,7 +84,7 @@ function useColumnJobHistory({
   authVersion,
 }: {
   enabled: boolean;
-  lane: "formal" | "other";
+  lane: JobHistoryLane;
   projectId: string;
   stateFilter: HistoryResultFilter;
   domino: "all" | "true";
@@ -156,15 +159,16 @@ export function DispatchJobsView({
 }: DispatchJobsViewProps) {
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const [resultFilter, setResultFilter] = useState<HistoryResultFilter>("all");
+  const [rightLane, setRightLane] = useState<RightColumnLane>("typecheck");
 
   const showActive = quickFilter !== "history";
   const showHistory = quickFilter === "all" || quickFilter === "history" || quickFilter === "domino";
   const historyStateParam: HistoryResultFilter = quickFilter === "history" ? resultFilter : "all";
   const historyDominoParam: "all" | "true" = quickFilter === "domino" ? "true" : "all";
 
-  const formalHistory = useColumnJobHistory({
+  const acceptanceHistory = useColumnJobHistory({
     enabled: showHistory,
-    lane: "formal",
+    lane: "acceptance",
     projectId: projectFilter,
     stateFilter: historyStateParam,
     domino: historyDominoParam,
@@ -172,9 +176,19 @@ export function DispatchJobsView({
     authVersion,
   });
 
-  const otherHistory = useColumnJobHistory({
-    enabled: showHistory,
-    lane: "other",
+  const typecheckHistory = useColumnJobHistory({
+    enabled: showHistory && rightLane === "typecheck",
+    lane: "typecheck",
+    projectId: projectFilter,
+    stateFilter: historyStateParam,
+    domino: historyDominoParam,
+    q: debouncedQuery,
+    authVersion,
+  });
+
+  const diagnosticHistory = useColumnJobHistory({
+    enabled: showHistory && rightLane === "diagnostic",
+    lane: "diagnostic",
     projectId: projectFilter,
     stateFilter: historyStateParam,
     domino: historyDominoParam,
@@ -192,8 +206,14 @@ export function DispatchJobsView({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const { acceptanceJobs, otherJobs } = useMemo(() => {
-    if (!showActive) return { acceptanceJobs: [] as OpsJobRow[], otherJobs: [] as OpsJobRow[] };
+  const { acceptanceJobs, typecheckJobs, diagnosticJobs } = useMemo(() => {
+    if (!showActive) {
+      return {
+        acceptanceJobs: [] as OpsJobRow[],
+        typecheckJobs: [] as OpsJobRow[],
+        diagnosticJobs: [] as OpsJobRow[],
+      };
+    }
     const filtered = activeJobs.filter(j => {
       if (projectFilter && j.projectId !== projectFilter) return false;
       const queued = isQueuedJobState(j.state);
@@ -215,14 +235,18 @@ export function DispatchJobsView({
     });
 
     const acc: OpsJobRow[] = [];
-    const oth: OpsJobRow[] = [];
+    const tc: OpsJobRow[] = [];
+    const diag: OpsJobRow[] = [];
     for (const j of filtered) {
-      if (ACCEPTANCE_JOB_KINDS.has(j.kind.toUpperCase())) acc.push(j);
-      else oth.push(j);
+      const lane = jobHistoryLane(j.kind);
+      if (lane === "acceptance") acc.push(j);
+      else if (lane === "typecheck") tc.push(j);
+      else diag.push(j);
     }
     return {
       acceptanceJobs: sortColumnJobs(acc),
-      otherJobs: sortColumnJobs(oth),
+      typecheckJobs: sortColumnJobs(tc),
+      diagnosticJobs: sortColumnJobs(diag),
     };
   }, [activeJobs, projectFilter, quickFilter, normalizedQuery, showActive]);
 
@@ -444,6 +468,7 @@ export function DispatchJobsView({
     activeRows: OpsJobRow[],
     history: ReturnType<typeof useColumnJobHistory>,
     emptyText: string,
+    headOverride?: React.ReactNode,
   ) => {
     const showDivider =
       showActive &&
@@ -458,8 +483,12 @@ export function DispatchJobsView({
     return (
       <section className="dj-col" aria-label={`${title}作业`}>
         <div className="dj-col-head">
-          <span className="dj-col-title">{title}</span>
-          <span className={`dj-count tone-${badgeTone} mono`}>{headCount.toLocaleString()}</span>
+          {headOverride ?? (
+            <>
+              <span className="dj-col-title">{title}</span>
+              <span className={`dj-count tone-${badgeTone} mono`}>{headCount.toLocaleString()}</span>
+            </>
+          )}
           {showHistory && quickFilter !== "history" && history.totalSize != null && (
             <span className="dj-col-hist-cnt mono">历史 {history.totalSize.toLocaleString()}</span>
           )}
@@ -587,16 +616,46 @@ export function DispatchJobsView({
           "验收",
           "ochre",
           acceptanceJobs,
-          formalHistory,
+          acceptanceHistory,
           quickFilter === "history" ? "暂无验收历史作业" : "暂无验收作业",
         )}
-        {renderColumn(
-          "诊断与检查",
-          "celadon",
-          otherJobs,
-          otherHistory,
-          quickFilter === "history" ? "暂无诊断与检查历史作业" : "暂无诊断与检查作业",
-        )}
+        {(() => {
+          const isTypecheck = rightLane === "typecheck";
+          const rightActive = isTypecheck ? typecheckJobs : diagnosticJobs;
+          const rightHistory = isTypecheck ? typecheckHistory : diagnosticHistory;
+          const rightTitle = isTypecheck ? "类型检查" : "诊断";
+          const tcCount = quickFilter === "history" ? typecheckHistory.totalSize : typecheckJobs.length;
+          const diagCount = quickFilter === "history" ? diagnosticHistory.totalSize : diagnosticJobs.length;
+          return renderColumn(
+            rightTitle,
+            "celadon",
+            rightActive,
+            rightHistory,
+            quickFilter === "history" ? `暂无${rightTitle}历史作业` : `暂无${rightTitle}作业`,
+            <div className="dj-lane-switch" role="tablist" aria-label="右侧作业轨道切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isTypecheck}
+                className={`dj-lane-tab${isTypecheck ? " is-active" : ""}`}
+                onClick={() => setRightLane("typecheck")}
+              >
+                <span>类型检查</span>
+                {tcCount != null && <span className="dj-lane-cnt mono">{tcCount.toLocaleString()}</span>}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isTypecheck}
+                className={`dj-lane-tab${!isTypecheck ? " is-active" : ""}`}
+                onClick={() => setRightLane("diagnostic")}
+              >
+                <span>诊断</span>
+                {diagCount != null && <span className="dj-lane-cnt mono">{diagCount.toLocaleString()}</span>}
+              </button>
+            </div>,
+          );
+        })()}
       </div>
     </div>
   );

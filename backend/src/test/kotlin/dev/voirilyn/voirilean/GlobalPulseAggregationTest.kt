@@ -2,11 +2,12 @@ package dev.voirilyn.voirilean
 
 import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.dashboard.OperationsQueryService
+import dev.voirilyn.voirilean.dashboard.PulseActiveAgentRunRow
 import dev.voirilyn.voirilean.dashboard.PulseActiveSessionRow
-import dev.voirilyn.voirilean.dashboard.PulseAgentRunRow
 import dev.voirilyn.voirilean.dashboard.PulseFrontierCardRow
 import dev.voirilyn.voirilean.dashboard.PulseProjectRow
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.AgentUsageHourly
 import dev.voirilyn.voirilean.plugin.contentNegotiation.contentNegotiationJson
 import dev.voirilyn.voirilean.route.utils.CallFinish
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -35,7 +36,11 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 
 class GlobalPulseAggregationTest {
-    private val now = Instant.parse("2026-06-15T12:00:00Z")
+    private val now = Instant.parse("2026-06-15T12:15:00Z")
+    private val currentHour = Instant.parse("2026-06-15T12:00:00Z")
+    private val prevHour = Instant.parse("2026-06-15T11:00:00Z")
+    private val staleHour = Instant.parse("2026-06-15T09:00:00Z")
+    private val dummyUser = UserId(1)
 
     @Test
     fun emptyAndIdlePlatformProducesZeroPulseAndKeepsReadyFrontier() {
@@ -46,7 +51,8 @@ class GlobalPulseAggregationTest {
             activeJobsByProject = emptyMap(),
             onlineWorkersCount = 0,
             totalTokens = 0L,
-            recentOrActiveRuns = emptyList(),
+            activeRuns = emptyList(),
+            recentHourlyUsage = emptyList(),
             frontierCards = emptyList(),
             now = now,
         )
@@ -66,29 +72,12 @@ class GlobalPulseAggregationTest {
             activeSessions = emptyList(),
             activeJobsByProject = emptyMap(),
             onlineWorkersCount = 2,
-            totalTokens = 250_000L, // historical runs older than 1h
-            recentOrActiveRuns = listOf(
-                PulseAgentRunRow(
-                    projectId = pid,
-                    currentSessionId = null,
-                    status = AgentRunStatus.WAITING,
-                    totalTokens = 50_000L,
-                    elapsedMs = 600_000L,
-                    rounds = listOf(
-                        AgentRunRoundMeta(
-                            round = 1,
-                            projectId = pid.value,
-                            cardCode = "C01",
-                            status = "COMPLETED",
-                            totalTokens = 50_000L,
-                            startedAt = (now - 3.hours).toString(),
-                            finishedAt = (now - 2.hours).toString(),
-                        ),
-                    ),
-                    startedAt = now - 3.hours,
-                    finishedAt = null,
-                    createdAt = now - 3.hours,
-                ),
+            totalTokens = 250_000L,
+            activeRuns = listOf(
+                PulseActiveAgentRunRow(projectId = pid, currentSessionId = null, status = AgentRunStatus.WAITING),
+            ),
+            recentHourlyUsage = listOf(
+                AgentUsageHourly.UsageHourlyRow(staleHour, dummyUser, pid.value, "m", 4, TokenUsage(prompt = 50_000L)),
             ),
             frontierCards = listOf(
                 PulseFrontierCardRow(pid, "C05", "Ready lemma", CardKind.PROOF, CardStatus.READY, priority = 20),
@@ -128,67 +117,21 @@ class GlobalPulseAggregationTest {
             activeJobsByProject = mapOf(pExt to 1),
             onlineWorkersCount = 3,
             totalTokens = 100_000L,
-            recentOrActiveRuns = listOf(
+            activeRuns = listOf(
                 // Active RUNNING hosted run holding sHosted -> must NOT be double counted with sHosted
-                PulseAgentRunRow(
-                    projectId = pHosted,
-                    currentSessionId = sHosted,
-                    status = AgentRunStatus.RUNNING,
-                    totalTokens = 40_000L,
-                    elapsedMs = 0L,
-                    rounds = emptyList(),
-                    startedAt = now - 20.minutes,
-                    finishedAt = null,
-                    createdAt = now - 20.minutes,
-                ),
+                PulseActiveAgentRunRow(pHosted, sHosted, AgentRunStatus.RUNNING),
                 // Active QUEUED hosted run without session -> counts +1 and pulses pHosted
-                PulseAgentRunRow(
-                    projectId = pHosted,
-                    currentSessionId = null,
-                    status = AgentRunStatus.QUEUED,
-                    totalTokens = 0L,
-                    elapsedMs = 0L,
-                    rounds = emptyList(),
-                    startedAt = null,
-                    finishedAt = null,
-                    createdAt = now - 1.minutes,
-                ),
+                PulseActiveAgentRunRow(pHosted, null, AgentRunStatus.QUEUED),
                 // Active STARTING hosted run without session -> counts +1
-                PulseAgentRunRow(
-                    projectId = null,
-                    currentSessionId = null,
-                    status = AgentRunStatus.STARTING,
-                    totalTokens = 0L,
-                    elapsedMs = 0L,
-                    rounds = emptyList(),
-                    startedAt = now - 1.minutes,
-                    finishedAt = null,
-                    createdAt = now - 1.minutes,
-                ),
+                PulseActiveAgentRunRow(null, null, AgentRunStatus.STARTING),
                 // WAITING hosted run -> NOT counted in activeAgentsCount
-                PulseAgentRunRow(
-                    projectId = pHosted,
-                    currentSessionId = null,
-                    status = AgentRunStatus.WAITING,
-                    totalTokens = 0L,
-                    elapsedMs = 0L,
-                    rounds = emptyList(),
-                    startedAt = now - 30.minutes,
-                    finishedAt = null,
-                    createdAt = now - 30.minutes,
-                ),
-                // STOPPED run with stale reference to sExt1 -> must NOT suppress counting sExt1 as external
-                PulseAgentRunRow(
-                    projectId = pExt,
-                    currentSessionId = sExt1,
-                    status = AgentRunStatus.STOPPED,
-                    totalTokens = 60_000L,
-                    elapsedMs = 600_000L,
-                    rounds = emptyList(),
-                    startedAt = now - 25.minutes,
-                    finishedAt = now - 15.minutes,
-                    createdAt = now - 25.minutes,
-                ),
+                PulseActiveAgentRunRow(pHosted, null, AgentRunStatus.WAITING),
+                // Non-active STOPPED run passed defensively -> must NOT suppress counting sExt1 as external
+                PulseActiveAgentRunRow(pExt, sExt1, AgentRunStatus.STOPPED),
+            ),
+            recentHourlyUsage = listOf(
+                AgentUsageHourly.UsageHourlyRow(currentHour, dummyUser, pHosted.value, "m", 2, TokenUsage(prompt = 40_000L)),
+                AgentUsageHourly.UsageHourlyRow(currentHour, dummyUser, pExt.value, "m", 3, TokenUsage(completion = 60_000L)),
             ),
             frontierCards = emptyList(),
             now = now,
@@ -199,7 +142,6 @@ class GlobalPulseAggregationTest {
         assertEquals(1, resp.activeJobsCount)
         assertEquals(18, resp.totalCompletedCards)
         assertEquals(35, resp.totalCards)
-        // Both run-running (40k within 20m) and run-stopped (60k finished 15m ago) fall completely in 1h window
         assertEquals(100_000L, resp.tokensPerHour)
 
         val hostedSummary = resp.projects.first { it.projectId == pHosted.value }
@@ -213,71 +155,12 @@ class GlobalPulseAggregationTest {
     }
 
     @Test
-    fun recentTokensProrationAndExternalOnlyPulseWeight() {
+    fun hourlyRollingWindowProratesPrevHourAndClampsToTotalTokens() {
         val pAlpha = ProjectId("alpha")
         val pBeta = ProjectId("beta")
         val pExternal = ProjectId("external-only")
         val sExt = SessionId("00000000-0000-0000-0000-000000000010")
-
-        val multiProjectRun = PulseAgentRunRow(
-            projectId = null,
-            currentSessionId = null,
-            status = AgentRunStatus.RUNNING,
-            totalTokens = 290_000L,
-            elapsedMs = 0L,
-            rounds = listOf(
-                // Round 1 finished before 1h window -> 0 tokens in 1h
-                AgentRunRoundMeta(
-                    round = 1, projectId = pAlpha.value, cardCode = "A01", status = "COMPLETED",
-                    totalTokens = 100_000L,
-                    startedAt = (now - 3.hours).toString(),
-                    finishedAt = (now - 2.hours).toString(),
-                ),
-                // Round 2 spans window boundary: [now - 90m, now - 30m] (60m total, 30m inside 1h window -> 50% = 60,000)
-                AgentRunRoundMeta(
-                    round = 2, projectId = pAlpha.value, cardCode = "A02", status = "COMPLETED",
-                    totalTokens = 120_000L,
-                    startedAt = (now - 90.minutes).toString(),
-                    finishedAt = (now - 30.minutes).toString(),
-                ),
-                // Round 3 still open inside window: [now - 20m, now] -> 100% = 70,000 attributed to beta
-                AgentRunRoundMeta(
-                    round = 3, projectId = pBeta.value, cardCode = "B01", status = "RUNNING",
-                    totalTokens = 70_000L,
-                    startedAt = (now - 20.minutes).toString(),
-                    finishedAt = null,
-                ),
-            ),
-            startedAt = now - 3.hours,
-            finishedAt = null,
-            createdAt = now - 3.hours,
-        )
-
-        // Long running single-project run without rounds: 2h active -> 50% overlap = 500,000 attributed to alpha
-        val longRunNoRounds = PulseAgentRunRow(
-            projectId = pAlpha,
-            currentSessionId = null,
-            status = AgentRunStatus.RUNNING,
-            totalTokens = 1_000_000L,
-            elapsedMs = 0L,
-            rounds = emptyList(),
-            startedAt = now - 2.hours,
-            finishedAt = null,
-            createdAt = now - 2.hours,
-        )
-
-        // Instantaneous brand-new run at exact `now`: must not divide by zero or explode
-        val instantRun = PulseAgentRunRow(
-            projectId = pBeta,
-            currentSessionId = null,
-            status = AgentRunStatus.RUNNING,
-            totalTokens = 5_000L,
-            elapsedMs = 0L,
-            rounds = emptyList(),
-            startedAt = now,
-            finishedAt = null,
-            createdAt = now,
-        )
+        val atQuarterPast = currentHour + 15.minutes // prev hour contributes 45/60 = 75%
 
         val resp = OperationsQueryService.aggregateGlobalPulse(
             projects = listOf(
@@ -289,14 +172,24 @@ class GlobalPulseAggregationTest {
             activeSessions = listOf(PulseActiveSessionRow(sExt, pExternal)),
             activeJobsByProject = mapOf(pExternal to 1),
             onlineWorkersCount = 4,
-            totalTokens = 1_295_000L,
-            recentOrActiveRuns = listOf(multiProjectRun, longRunNoRounds, instantRun),
+            totalTokens = 1_000_000L,
+            activeRuns = emptyList(),
+            recentHourlyUsage = listOf(
+                // prevHour (75% weight): 200,000 * 0.75 = 150,000
+                AgentUsageHourly.UsageHourlyRow(prevHour, dummyUser, pAlpha.value, "m1", 5, TokenUsage(prompt = 120_000L, cached = 80_000L)),
+                // currentHour (100% weight): 300,000
+                AgentUsageHourly.UsageHourlyRow(currentHour, dummyUser, pAlpha.value, "m1", 6, TokenUsage(prompt = 250_000L, completion = 50_000L)),
+                // currentHour beta: 40,000
+                AgentUsageHourly.UsageHourlyRow(currentHour, dummyUser, pBeta.value, "m2", 1, TokenUsage(prompt = 40_000L)),
+                // staleHour (0% weight)
+                AgentUsageHourly.UsageHourlyRow(staleHour, dummyUser, pBeta.value, "m2", 9, TokenUsage(prompt = 999_999L)),
+            ),
             frontierCards = emptyList(),
-            now = now,
+            now = atQuarterPast,
         )
 
-        // 60,000 (alpha R2) + 70,000 (beta R3) + 500,000 (alpha long) + 5,000 (beta instant) = 635,000
-        assertEquals(635_000L, resp.tokensPerHour)
+        // 150,000 + 300,000 + 40,000 = 490,000
+        assertEquals(490_000L, resp.tokensPerHour)
         val alphaW = resp.projects.first { it.projectId == pAlpha.value }.activeWeight
         val betaW = resp.projects.first { it.projectId == pBeta.value }.activeWeight
         val extW = resp.projects.first { it.projectId == pExternal.value }.activeWeight
@@ -304,6 +197,23 @@ class GlobalPulseAggregationTest {
         // External-only project with 0 tokens, 1 session + 1 active job MUST still pulse robustly (> 0.4)
         assertTrue(extW > 0.4 && extW <= 1.0, "external-only project must pulse clearly despite 0 tokens, got $extW")
         assertTrue(alphaW > betaW && betaW > 0.0 && alphaW <= 1.0, "higher recent token flux must yield higher weight: alpha=$alphaW beta=$betaW")
+
+        // Defensive clamp when totalTokens is smaller than rolling estimate
+        val clamped = OperationsQueryService.aggregateGlobalPulse(
+            projects = emptyList(),
+            cardCountsByProject = emptyMap(),
+            activeSessions = emptyList(),
+            activeJobsByProject = emptyMap(),
+            onlineWorkersCount = 0,
+            totalTokens = 100L,
+            activeRuns = emptyList(),
+            recentHourlyUsage = listOf(
+                AgentUsageHourly.UsageHourlyRow(currentHour, dummyUser, pAlpha.value, "m1", 1, TokenUsage(prompt = 5_000L)),
+            ),
+            frontierCards = emptyList(),
+            now = atQuarterPast,
+        )
+        assertEquals(100L, clamped.tokensPerHour)
     }
 
     @Test
@@ -348,7 +258,8 @@ class GlobalPulseAggregationTest {
             activeJobsByProject = emptyMap(),
             onlineWorkersCount = 1,
             totalTokens = 0L,
-            recentOrActiveRuns = emptyList(),
+            activeRuns = emptyList(),
+            recentHourlyUsage = emptyList(),
             frontierCards = cards,
             now = now,
         )

@@ -993,29 +993,3 @@ export interface GlobalPulseResponse {
   totalCards: number;
   projects: ProjectPulseSummary[];
 }
-
-export interface AdminInboxCardItem {
-  projectId: string;
-  projectTitle: string;
-  cardCode: string;
-  title: string;
-  kind: CardKind;
-  status: "PENDING_APPROVAL" | "NEEDS_HUMAN_REVIEW" | NodeStatus;
-  updatedAt: string;
-}
-
-export interface AdminInboxDepRequestItem {
-  id: string;
-  projectId: string;
-  projectTitle: string;
-  dependsOnProjectId: string;
-  reason: string;
-  requestedByUsername?: string | null;
-  createdAt: string;
-}
-
-export interface AdminInboxResponse {
-  totalPendingCount: number;
-  pendingCards: AdminInboxCardItem[];
-  dependencyRequests: AdminInboxDepRequestItem[];
-}

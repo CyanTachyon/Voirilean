@@ -552,32 +552,3 @@ data class UsageStatsResponse(
     val byUser: List<UsageUserBreakdown>, val byProject: List<UsageProjectBreakdown>,
     val availableUsers: List<UsageFilterUserOption>, val availableModels: List<String>,
 )
-
-@Serializable
-data class AdminInboxCardItem(
-    val projectId: String,
-    val projectTitle: String,
-    val cardCode: String,
-    val title: String,
-    val kind: CardKind,
-    val status: CardStatus,
-    val updatedAt: String,
-)
-
-@Serializable
-data class AdminInboxDepRequestItem(
-    val id: String,
-    val projectId: String,
-    val projectTitle: String,
-    val dependsOnProjectId: String,
-    val reason: String,
-    val requestedByUsername: String? = null,
-    val createdAt: String,
-)
-
-@Serializable
-data class AdminInboxResponse(
-    val totalPendingCount: Int = 0,
-    val pendingCards: List<AdminInboxCardItem> = emptyList(),
-    val dependencyRequests: List<AdminInboxDepRequestItem> = emptyList(),
-)

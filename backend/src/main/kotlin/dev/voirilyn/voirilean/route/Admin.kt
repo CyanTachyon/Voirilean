@@ -7,7 +7,6 @@ import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.config.McpServerConfig
 import dev.voirilyn.voirilean.config.agentCentralConfig
 import dev.voirilyn.voirilean.config.requireHttpUrl
-import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.AdvisoryLockKey
@@ -34,28 +33,6 @@ import io.ktor.server.routing.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal suspend fun resolveAdminInboxScope(
-    actor: AuthUser,
-    listManagedProjectIds: suspend (UserId) -> List<ProjectId>,
-): Set<ProjectId>? {
-    if (actor.permission.isAdmin()) return null
-    val managed = listManagedProjectIds(actor.id)
-    if (managed.isEmpty()) {
-        finishCall(HttpStatus.AdminRequired.subStatus("需要全局管理员或至少一个项目的项目管理员权限"))
-    }
-    return managed.toSet()
-}
-
-internal fun Route.registerAdminInboxRoute(
-    listManagedProjectIds: suspend (UserId) -> List<ProjectId>,
-    loadInbox: suspend (Set<ProjectId>?) -> AdminInboxResponse,
-) {
-    get("/inbox") {
-        val managedProjectIds = resolveAdminInboxScope(call.loginUser, listManagedProjectIds)
-        finishCall(HttpStatus.OK, loadInbox(managedProjectIds))
-    }
-}
-
 fun Route.adminRoutes() = authenticate("auth-jwt") {
     val projectAdmins = getKoin().get<ProjectAdmins>()
     val users = getKoin().get<Users>()
@@ -69,10 +46,8 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val emailService = getKoin().get<EmailService>()
     val panelSnapshotService = getKoin().get<PanelSnapshotService>()
-    val operationsQueryService = getKoin().get<OperationsQueryService>()
 
     route("api/admin") {
-        registerAdminInboxRoute(projectAdmins::listProjectIdsByUser, operationsQueryService::getAdminInbox)
         post("/projects") {
             val actor = call.loginUser
             if (!actor.permission.isAdmin() && !actor.canCreateProject) {

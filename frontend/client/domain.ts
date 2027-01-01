@@ -80,6 +80,16 @@ export const ACCEPTANCE_JOB_KINDS = new Set(["ACCEPTANCE", "TERMINAL_TYPECHECK"]
 export const SPLIT_JOB_KINDS = new Set(["SPLIT_TYPECHECK", "REFUTATION_CHECK"]);
 export const FORMAL_JOB_KINDS = new Set([...ACCEPTANCE_JOB_KINDS, ...SPLIT_JOB_KINDS]);
 
+export type JobHistoryLane = "acceptance" | "typecheck" | "diagnostic";
+
+/** Maps a job kind to the canonical backend `/api/operations/history` lane. */
+export function jobHistoryLane(kind: string): JobHistoryLane {
+  const k = kind.toUpperCase();
+  if (k === "ACCEPTANCE" || k === "REBUILD") return "acceptance";
+  if (k === "SPLIT_TYPECHECK" || k === "TERMINAL_TYPECHECK" || k === "REFUTATION_CHECK") return "typecheck";
+  return "diagnostic";
+}
+
 export const LAKE_COMPILE_STEP_KEYS = new Set(["build_lib", "phase2_targets", "build_lean"]);
 export const LAKE_COMPILE_STEP_LABELS = new Set(["编译主库与目标契约", "编译主库", "暂存目标验证", "目标文件编译"]);
 

@@ -238,7 +238,7 @@ fun Route.panelRoutes() {
                     raw.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 projectId"))
                 }
                 val lane = (q["lane"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "all").also {
-                    if (it !in setOf("all", "acceptance", "typecheck", "diagnostic", "formal", "other")) {
+                    if (it !in setOf("all", "acceptance", "typecheck", "diagnostic")) {
                         finishCall(HttpStatus.BadRequest.subStatus("无效的 lane 参数: $it"))
                     }
                 }

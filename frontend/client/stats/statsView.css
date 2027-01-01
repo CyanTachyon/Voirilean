@@ -455,10 +455,64 @@ button.st-metric-cell {
   white-space: nowrap;
 }
 
-.st-window-span {
-  font-size: 11.5px;
+.st-window-pager {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  border: 1px solid var(--vl-m-line);
+  border-radius: 6px;
+  background: var(--vl-m-surface, transparent);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.st-pager-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 100%;
   color: var(--vl-m-muted);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.st-pager-btn:hover:not(:disabled) {
+  background: var(--vl-m-celadon-bg);
+  color: var(--vl-m-ink);
+}
+
+.st-pager-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.st-pager-span {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 8px;
+  font-size: 11.5px;
+  color: var(--vl-m-ink);
   white-space: nowrap;
+  border-left: 1px solid var(--vl-m-line);
+  border-right: 1px solid var(--vl-m-line);
+}
+
+.st-pager-latest {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--vl-m-celadon);
+  border-left: 1px solid var(--vl-m-line);
+  white-space: nowrap;
+  transition: background-color 120ms ease;
+}
+
+.st-pager-latest:hover {
+  background: var(--vl-m-celadon-bg);
 }
 
 .st-active-chips {

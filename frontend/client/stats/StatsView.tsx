@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Columns2, LayoutGrid, RefreshCw, SlidersHorizontal, User as UserIcon, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns2, LayoutGrid, RefreshCw, SlidersHorizontal, User as UserIcon, X } from "lucide-react";
 import { CARD_KIND_LABELS, PROJECT_STATUS_LABELS } from "../domain";
 import { durationMs, fmtShare, formatTokens } from "../format";
 import { VlSelect } from "../FormControls";
@@ -514,6 +514,10 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
     const r = initQs.get("range") || "";
     return RANGE_OPTIONS[gran].some(o => o.value === r) ? r : RANGE_OPTIONS[gran][0]!.value;
   });
+  const [endAt, setEndAt] = useState<number | null>(() => {
+    const v = Number(initQs.get("endAt"));
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
+  });
   const [userId, setUserId] = useState(() => initQs.get("userId") || "");
   const [model, setModel] = useState(() => initQs.get("model") || "");
   const [projectId, setProjectId] = useState(() => initQs.get("sproj") || "");
@@ -531,23 +535,25 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
     replaceQueryParams({
       gran: granularity === "day" ? null : granularity,
       range: range === RANGE_OPTIONS[granularity][0]!.value ? null : range,
+      endAt: endAt != null ? String(endAt) : null,
       userId: userId || null,
       model: model || null,
       sproj: projectId || null,
       tscope: tableScope === "all" ? "all" : null,
     });
-  }, [granularity, range, userId, model, projectId, tableScope]);
+  }, [granularity, range, endAt, userId, model, projectId, tableScope]);
 
   usePopoverDismiss(filterOpen, filterWrapRef, () => setFilterOpen(false));
 
   const statsUrl = useMemo(() => {
     const qs = new URLSearchParams({ granularity, range, tzOffset: String(tzOffset) });
+    if (endAt != null) qs.set("endAt", String(endAt));
     if (userId) qs.set("userId", userId);
     if (model) qs.set("model", model);
     if (projectId) qs.set("projectId", projectId);
     if (tableScope === "all") qs.set("tableScope", "all");
     return `/api/stats/usage?${qs}`;
-  }, [granularity, range, tzOffset, userId, model, projectId, tableScope]);
+  }, [granularity, range, tzOffset, endAt, userId, model, projectId, tableScope]);
 
   const { data, error, busy, refresh } = useSseResource<UsageStatsResponse>({
     url: statsUrl,
@@ -556,6 +562,14 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
     sseDebounceMs: 3000,
     errorMessage: "无法加载统计数据。",
   });
+
+  const shiftWindow = (dir: -1 | 1) => {
+    if (!data) return;
+    const span = data.window.to - data.window.from;
+    if (dir < 0) setEndAt(data.window.from);
+    else if (data.window.isLatest) setEndAt(null);
+    else setEndAt(data.window.to + span);
+  };
 
   const userOptions = useMemo(() => {
     const list = [{ value: "", label: "全部用户" }];
@@ -950,7 +964,37 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
             <div className="st-window-bar">
               <div className="st-window-left">
                 <h2 className="st-chapter-title">时段趋势</h2>
-                <span className="st-window-span mono">{fmtWindow(data.window.from, data.window.to, data.window.granularity)}</span>
+                <div className="st-window-pager" role="group" aria-label="时间窗口翻页">
+                  <button
+                    type="button"
+                    className="st-pager-btn"
+                    aria-label="上一时间窗口"
+                    title="上一时间窗口"
+                    onClick={() => shiftWindow(-1)}
+                  >
+                    <ChevronLeft size={13} />
+                  </button>
+                  <span className="st-pager-span mono">{fmtWindow(data.window.from, data.window.to, data.window.granularity)}</span>
+                  <button
+                    type="button"
+                    className="st-pager-btn"
+                    aria-label="下一时间窗口"
+                    title="下一时间窗口"
+                    disabled={data.window.isLatest}
+                    onClick={() => shiftWindow(1)}
+                  >
+                    <ChevronRight size={13} />
+                  </button>
+                  {!data.window.isLatest && (
+                    <button
+                      type="button"
+                      className="st-pager-latest"
+                      onClick={() => setEndAt(null)}
+                    >
+                      最新
+                    </button>
+                  )}
+                </div>
                 {activeFilters.length > 0 && (
                   <div className="st-active-chips">
                     {activeFilters.map(f => (
@@ -976,7 +1020,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                       type="button"
                       className={`st-gran-btn${granularity === g ? " is-active" : ""}`}
                       aria-pressed={granularity === g}
-                      onClick={() => { setGranularity(g); setRange(RANGE_OPTIONS[g][0]!.value); }}
+                      onClick={() => { setGranularity(g); setRange(RANGE_OPTIONS[g][0]!.value); setEndAt(null); }}
                     >
                       {g === "hour" ? "时" : g === "day" ? "日" : "周"}
                     </button>
@@ -990,7 +1034,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                       type="button"
                       className={`st-utab mono${range === o.value ? " is-active" : ""}`}
                       aria-pressed={range === o.value}
-                      onClick={() => setRange(o.value)}
+                      onClick={() => { setRange(o.value); setEndAt(null); }}
                     >
                       {o.label}
                     </button>

@@ -3,18 +3,19 @@ package dev.voirilyn.voirilean.dashboard
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataClass.Slice
 import dev.voirilyn.voirilean.database.*
-import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.JobAttemptProgressTracker
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.utils.HttpStatus
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import org.jetbrains.exposed.sql.*
 import kotlin.math.ln
 import kotlin.math.round
 import kotlin.time.Duration.Companion.hours
-import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 data class MonitorWorkloadBundle(
     val nodes: List<WorkerNodeRecord>,
@@ -35,16 +36,10 @@ data class PulseActiveSessionRow(
     val projectId: ProjectId,
 )
 
-data class PulseAgentRunRow(
+data class PulseActiveAgentRunRow(
     val projectId: ProjectId?,
     val currentSessionId: SessionId?,
     val status: AgentRunStatus,
-    val totalTokens: Long,
-    val elapsedMs: Long,
-    val rounds: List<AgentRunRoundMeta>,
-    val startedAt: Instant?,
-    val finishedAt: Instant?,
-    val createdAt: Instant,
 )
 
 data class PulseFrontierCardRow(
@@ -56,26 +51,6 @@ data class PulseFrontierCardRow(
     val priority: Int,
 )
 
-data class AdminInboxCardRow(
-    val projectId: ProjectId,
-    val projectTitle: String,
-    val cardCode: String,
-    val title: String,
-    val kind: CardKind,
-    val status: CardStatus,
-    val updatedAt: Instant,
-)
-
-data class AdminInboxDepRequestRow(
-    val id: DependencyRequestId,
-    val projectId: ProjectId,
-    val projectTitle: String,
-    val dependsOnProjectId: ProjectId,
-    val reason: String,
-    val requestedByUsername: String?,
-    val createdAt: Instant,
-)
-
 class OperationsQueryService(
     private val sessions: Sessions,
     private val jobs: Jobs,
@@ -85,19 +60,49 @@ class OperationsQueryService(
     private val users: Users,
     private val progressTracker: JobAttemptProgressTracker,
     private val agentRuns: AgentRuns,
+    private val usageHourly: AgentUsageHourly,
 ) {
+    private data class CachedPulse(
+        val computedAt: Instant,
+        val response: GlobalPulseResponse,
+    )
+
     private data class PulseQuerySnapshot(
         val projects: List<PulseProjectRow>,
         val cardCountsByProject: Map<ProjectId, Pair<Int, Int>>,
         val activeSessions: List<PulseActiveSessionRow>,
         val activeJobsByProject: Map<ProjectId, Int>,
         val totalTokens: Long,
-        val recentOrActiveRuns: List<PulseAgentRunRow>,
+        val activeRuns: List<PulseActiveAgentRunRow>,
+        val recentHourlyUsage: List<AgentUsageHourly.UsageHourlyRow>,
         val frontierCards: List<PulseFrontierCardRow>,
     )
 
+    @Volatile
+    private var cachedPulse: CachedPulse? = null
+    private val pulseFillLock = Mutex()
+
     suspend fun getGlobalPulse(now: Instant = Clock.System.now()): GlobalPulseResponse {
-        val oneHourAgo = now - 1.hours
+        cachedPulse?.let { cached ->
+            if (now >= cached.computedAt && (now - cached.computedAt) < PULSE_CACHE_TTL) {
+                return cached.response
+            }
+        }
+        return pulseFillLock.withLock {
+            cachedPulse?.let { cached ->
+                if (now >= cached.computedAt && (now - cached.computedAt) < PULSE_CACHE_TTL) {
+                    return@withLock cached.response
+                }
+            }
+            computeGlobalPulseUncached(now).also { response ->
+                cachedPulse = CachedPulse(computedAt = now, response = response)
+            }
+        }
+    }
+
+    private suspend fun computeGlobalPulseUncached(now: Instant): GlobalPulseResponse {
+        val currentHourStart = AgentUsageHourly.floorToHourUtc(now)
+        val prevHourStart = currentHourStart - 1.hours
         val snap = SqlDatabase.txRepeatableReadOnly {
             val projectRows = Projects.ProjectTable
                 .select(Projects.ProjectTable.id, Projects.ProjectTable.status, Projects.ProjectTable.createdAt)
@@ -128,84 +133,63 @@ class OperationsQueryService(
                 .groupBy(Jobs.JobTable.projectId)
                 .associate { row -> row[Jobs.JobTable.projectId] to row[activeJobCntExpr].toInt() }
 
-            val sumPrompt = AgentRuns.AgentRunTable.promptTokens.sum()
-            val sumCompletion = AgentRuns.AgentRunTable.completionTokens.sum()
-            val sumCached = AgentRuns.AgentRunTable.cachedTokens.sum()
-            val sumCacheWrite = AgentRuns.AgentRunTable.cacheWriteTokens.sum()
-            val tokenRow = AgentRuns.AgentRunTable
-                .select(sumPrompt, sumCompletion, sumCached, sumCacheWrite)
-                .singleOrNull()
-            val totalTokens = (
-                (tokenRow?.get(sumPrompt) ?: 0L) +
-                    (tokenRow?.get(sumCompletion) ?: 0L) +
-                    (tokenRow?.get(sumCached) ?: 0L) +
-                    (tokenRow?.get(sumCacheWrite) ?: 0L)
-                ).coerceAtLeast(0L)
+            val totalTokens = agentRuns.aggregatePlatformTotals().tokens.total.coerceAtLeast(0L)
 
-            val runRows = AgentRuns.AgentRunTable
+            val activeRunRows = AgentRuns.AgentRunTable
                 .select(
                     AgentRuns.AgentRunTable.projectId,
                     AgentRuns.AgentRunTable.currentSessionId,
                     AgentRuns.AgentRunTable.status,
-                    AgentRuns.AgentRunTable.promptTokens,
-                    AgentRuns.AgentRunTable.completionTokens,
-                    AgentRuns.AgentRunTable.cachedTokens,
-                    AgentRuns.AgentRunTable.cacheWriteTokens,
-                    AgentRuns.AgentRunTable.elapsedMs,
-                    AgentRuns.AgentRunTable.roundsJson,
-                    AgentRuns.AgentRunTable.startedAt,
-                    AgentRuns.AgentRunTable.finishedAt,
-                    AgentRuns.AgentRunTable.createdAt,
                 )
-                .where {
-                    (AgentRuns.AgentRunTable.status inList ACTIVE_AGENT_STATUSES) or
-                        (AgentRuns.AgentRunTable.finishedAt greaterEq oneHourAgo) or
-                        (AgentRuns.AgentRunTable.finishedAt.isNull() and (AgentRuns.AgentRunTable.createdAt greaterEq oneHourAgo))
-                }
+                .where { AgentRuns.AgentRunTable.status inList ACTIVE_AGENT_STATUSES }
                 .map { row ->
-                    val runTotal = (
-                        row[AgentRuns.AgentRunTable.promptTokens] +
-                            row[AgentRuns.AgentRunTable.completionTokens] +
-                            row[AgentRuns.AgentRunTable.cachedTokens] +
-                            row[AgentRuns.AgentRunTable.cacheWriteTokens]
-                        ).coerceAtLeast(0L)
-                    PulseAgentRunRow(
+                    PulseActiveAgentRunRow(
                         projectId = row[AgentRuns.AgentRunTable.projectId],
                         currentSessionId = row[AgentRuns.AgentRunTable.currentSessionId],
                         status = row[AgentRuns.AgentRunTable.status],
-                        totalTokens = runTotal,
-                        elapsedMs = row[AgentRuns.AgentRunTable.elapsedMs],
-                        rounds = row[AgentRuns.AgentRunTable.roundsJson],
-                        startedAt = row[AgentRuns.AgentRunTable.startedAt],
-                        finishedAt = row[AgentRuns.AgentRunTable.finishedAt],
-                        createdAt = row[AgentRuns.AgentRunTable.createdAt],
                     )
                 }
 
-            val frontierRows = Cards.CardTable
-                .innerJoin(Projects.ProjectTable, { Cards.CardTable.projectId }, { Projects.ProjectTable.id })
-                .select(
-                    Cards.CardTable.projectId,
-                    Cards.CardTable.code,
-                    Cards.CardTable.title,
-                    Cards.CardTable.kind,
-                    Cards.CardTable.status,
-                    Cards.CardTable.priority,
-                )
-                .where {
-                    (Cards.CardTable.status inList FRONTIER_CARD_STATUSES) and
-                        (Projects.ProjectTable.status neq ProjectStatus.ARCHIVED)
+            val recentHourlyUsage = usageHourly.listInRange(prevHourStart, currentHourStart + 1.hours)
+
+            val activeFirstExpr = Case()
+                .When(Op.build { Cards.CardTable.status eq CardStatus.ACTIVE }, intLiteral(0))
+                .Else(intLiteral(1))
+            val frontierRows = buildList {
+                for (p in projectRows) {
+                    if (p.status == ProjectStatus.ARCHIVED) continue
+                    Cards.CardTable
+                        .select(
+                            Cards.CardTable.code,
+                            Cards.CardTable.title,
+                            Cards.CardTable.kind,
+                            Cards.CardTable.status,
+                            Cards.CardTable.priority,
+                        )
+                        .where {
+                            (Cards.CardTable.projectId eq p.id) and
+                                (Cards.CardTable.status inList FRONTIER_CARD_STATUSES)
+                        }
+                        .orderBy(
+                            activeFirstExpr to SortOrder.ASC,
+                            Cards.CardTable.priority to SortOrder.DESC,
+                            Cards.CardTable.code to SortOrder.ASC,
+                        )
+                        .limit(MAX_FRONTIER_CARDS_PER_PROJECT)
+                        .forEach { row ->
+                            add(
+                                PulseFrontierCardRow(
+                                    projectId = p.id,
+                                    code = row[Cards.CardTable.code],
+                                    title = row[Cards.CardTable.title],
+                                    kind = row[Cards.CardTable.kind],
+                                    status = row[Cards.CardTable.status],
+                                    priority = row[Cards.CardTable.priority],
+                                ),
+                            )
+                        }
                 }
-                .map { row ->
-                    PulseFrontierCardRow(
-                        projectId = row[Cards.CardTable.projectId],
-                        code = row[Cards.CardTable.code],
-                        title = row[Cards.CardTable.title],
-                        kind = row[Cards.CardTable.kind],
-                        status = row[Cards.CardTable.status],
-                        priority = row[Cards.CardTable.priority],
-                    )
-                }
+            }
 
             PulseQuerySnapshot(
                 projects = projectRows,
@@ -213,7 +197,8 @@ class OperationsQueryService(
                 activeSessions = activeSessionRows,
                 activeJobsByProject = activeJobsByProject,
                 totalTokens = totalTokens,
-                recentOrActiveRuns = runRows,
+                activeRuns = activeRunRows,
+                recentHourlyUsage = recentHourlyUsage,
                 frontierCards = frontierRows,
             )
         }
@@ -226,7 +211,8 @@ class OperationsQueryService(
             activeJobsByProject = snap.activeJobsByProject,
             onlineWorkersCount = onlineWorkersCount,
             totalTokens = snap.totalTokens,
-            recentOrActiveRuns = snap.recentOrActiveRuns,
+            activeRuns = snap.activeRuns,
+            recentHourlyUsage = snap.recentHourlyUsage,
             frontierCards = snap.frontierCards,
             now = now,
         )
@@ -370,140 +356,9 @@ class OperationsQueryService(
         )
     }
 
-    /** Pending approvals & dependency requests across projects managed by caller (`managedProjectIds == null` means global ADMIN). */
-    suspend fun getAdminInbox(managedProjectIds: Set<ProjectId>?): AdminInboxResponse {
-        if (managedProjectIds != null && managedProjectIds.isEmpty()) {
-            return AdminInboxResponse(totalPendingCount = 0)
-        }
-        val (cardRows, depRows) = SqlDatabase.txRepeatableReadOnly {
-            val scopeIds = managedProjectIds?.toList()
-            val pendingCards = Cards.CardTable
-                .innerJoin(Projects.ProjectTable, { Cards.CardTable.projectId }, { Projects.ProjectTable.id })
-                .select(
-                    Cards.CardTable.projectId,
-                    Projects.ProjectTable.title,
-                    Cards.CardTable.code,
-                    Cards.CardTable.title,
-                    Cards.CardTable.kind,
-                    Cards.CardTable.status,
-                    Cards.CardTable.updatedAt,
-                )
-                .where {
-                    val base = Cards.CardTable.status inList ADMIN_INBOX_CARD_STATUSES
-                    if (scopeIds != null) base and (Cards.CardTable.projectId inList scopeIds) else base
-                }
-                .map { row ->
-                    AdminInboxCardRow(
-                        projectId = row[Cards.CardTable.projectId],
-                        projectTitle = row[Projects.ProjectTable.title],
-                        cardCode = row[Cards.CardTable.code],
-                        title = row[Cards.CardTable.title],
-                        kind = row[Cards.CardTable.kind],
-                        status = row[Cards.CardTable.status],
-                        updatedAt = row[Cards.CardTable.updatedAt],
-                    )
-                }
-
-            val reqTable = ProjectDependencyRequests.ProjectDependencyRequestTable
-            val pendingDepQuery = reqTable
-                .innerJoin(Projects.ProjectTable, { reqTable.projectId }, { Projects.ProjectTable.id })
-                .leftJoin(Users.UserTable, { reqTable.requestedByUserId }, { Users.UserTable.id })
-                .select(
-                    reqTable.id,
-                    reqTable.projectId,
-                    Projects.ProjectTable.title,
-                    reqTable.dependsOnProjectId,
-                    reqTable.reason,
-                    reqTable.createdAt,
-                    Users.UserTable.username,
-                )
-                .where {
-                    val base = reqTable.status eq DependencyRequestStatus.PENDING
-                    if (scopeIds != null) base and (reqTable.projectId inList scopeIds) else base
-                }
-            val pendingDeps = pendingDepQuery.map { row ->
-                AdminInboxDepRequestRow(
-                    id = row[reqTable.id].value,
-                    projectId = row[reqTable.projectId],
-                    projectTitle = row[Projects.ProjectTable.title],
-                    dependsOnProjectId = row[reqTable.dependsOnProjectId],
-                    reason = row[reqTable.reason],
-                    requestedByUsername = row.getOrNull(Users.UserTable.username),
-                    createdAt = row[reqTable.createdAt],
-                )
-            }
-
-            pendingCards to pendingDeps
-        }
-        return aggregateAdminInbox(cardRows, depRows, managedProjectIds)
-    }
-
     companion object {
         const val MAX_FRONTIER_CARDS_PER_PROJECT = 12
-
-        val ADMIN_INBOX_CARD_STATUSES: List<CardStatus> = listOf(
-            CardStatus.PENDING_APPROVAL,
-            CardStatus.NEEDS_HUMAN_REVIEW,
-        )
-
-        fun aggregateAdminInbox(
-            cardRows: List<AdminInboxCardRow>,
-            depRows: List<AdminInboxDepRequestRow>,
-            managedProjectIds: Set<ProjectId>? = null,
-        ): AdminInboxResponse {
-            val cards = cardRows
-                .asSequence()
-                .filter { it.status in ADMIN_INBOX_CARD_STATUSES }
-                .filter { managedProjectIds == null || it.projectId in managedProjectIds }
-                .sortedWith(
-                    compareBy<AdminInboxCardRow>(
-                        { if (it.status == CardStatus.PENDING_APPROVAL) 0 else 1 },
-                        { -it.updatedAt.toEpochMilliseconds() },
-                        { it.projectId.value },
-                        { it.cardCode },
-                    ),
-                )
-                .map { r ->
-                    AdminInboxCardItem(
-                        projectId = r.projectId.value,
-                        projectTitle = r.projectTitle,
-                        cardCode = r.cardCode,
-                        title = r.title,
-                        kind = r.kind,
-                        status = r.status,
-                        updatedAt = r.updatedAt.toString(),
-                    )
-                }
-                .toList()
-
-            val deps = depRows
-                .asSequence()
-                .filter { managedProjectIds == null || it.projectId in managedProjectIds }
-                .sortedWith(
-                    compareBy<AdminInboxDepRequestRow>(
-                        { -it.createdAt.toEpochMilliseconds() },
-                        { it.id.value },
-                    ),
-                )
-                .map { r ->
-                    AdminInboxDepRequestItem(
-                        id = r.id.value,
-                        projectId = r.projectId.value,
-                        projectTitle = r.projectTitle,
-                        dependsOnProjectId = r.dependsOnProjectId.value,
-                        reason = r.reason,
-                        requestedByUsername = r.requestedByUsername,
-                        createdAt = r.createdAt.toString(),
-                    )
-                }
-                .toList()
-
-            return AdminInboxResponse(
-                totalPendingCount = cards.size + deps.size,
-                pendingCards = cards,
-                dependencyRequests = deps,
-            )
-        }
+        val PULSE_CACHE_TTL = 10.seconds
 
         val HOSTED_ACTIVE_AGENT_STATUSES: Set<AgentRunStatus> = setOf(
             AgentRunStatus.QUEUED,
@@ -524,25 +379,6 @@ class OperationsQueryService(
             CardStatus.ACTIVE,
             CardStatus.READY,
         )
-
-        internal fun overlapFractionInWindow(
-            segStart: Instant,
-            segEnd: Instant,
-            windowStart: Instant,
-            windowEnd: Instant,
-        ): Double {
-            if (windowEnd <= windowStart) return 0.0
-            val clampedEnd = if (segEnd < segStart) segStart else segEnd
-            val segMs = (clampedEnd - segStart).inWholeMilliseconds
-            if (segMs <= 0L) {
-                return if (clampedEnd > windowStart && clampedEnd <= windowEnd) 1.0 else 0.0
-            }
-            if (clampedEnd <= windowStart || segStart >= windowEnd) return 0.0
-            val ovStart = maxOf(segStart, windowStart)
-            val ovEnd = minOf(clampedEnd, windowEnd)
-            val ovMs = (ovEnd - ovStart).inWholeMilliseconds.coerceAtLeast(0L)
-            return (ovMs.toDouble() / segMs.toDouble()).coerceIn(0.0, 1.0)
-        }
 
         internal fun computeProjectActiveWeight(
             activeSessions: Int,
@@ -567,82 +403,52 @@ class OperationsQueryService(
             activeJobsByProject: Map<ProjectId, Int>,
             onlineWorkersCount: Int,
             totalTokens: Long,
-            recentOrActiveRuns: List<PulseAgentRunRow>,
+            activeRuns: List<PulseActiveAgentRunRow>,
+            recentHourlyUsage: List<AgentUsageHourly.UsageHourlyRow>,
             frontierCards: List<PulseFrontierCardRow>,
             now: Instant = Clock.System.now(),
         ): GlobalPulseResponse {
-            val windowStart = now - 1.hours
+            val currentHourStart = AgentUsageHourly.floorToHourUtc(now)
+            val prevHourStart = currentHourStart - 1.hours
+            val elapsedInCurrentHourSec = (now.epochSeconds - currentHourStart.epochSeconds).coerceIn(0L, 3600L)
+            val prevHourWeight = ((3600L - elapsedInCurrentHourSec).toDouble() / 3600.0).coerceIn(0.0, 1.0)
+
             val sessionProjectById = activeSessions.associate { it.id to it.projectId }
             val activeSessionsByProject = activeSessions.groupingBy { it.projectId }.eachCount()
 
             var hostedActiveCount = 0
             val hostedSessionIds = HashSet<SessionId>()
             val unattachedHostedRunsByProject = LinkedHashMap<ProjectId, Int>()
+            for (run in activeRuns) {
+                if (run.status !in HOSTED_ACTIVE_AGENT_STATUSES) continue
+                hostedActiveCount += 1
+                val sid = run.currentSessionId
+                if (sid != null) {
+                    hostedSessionIds.add(sid)
+                }
+                if ((sid == null || sid !in sessionProjectById) && run.projectId != null) {
+                    unattachedHostedRunsByProject[run.projectId] =
+                        (unattachedHostedRunsByProject[run.projectId] ?: 0) + 1
+                }
+            }
+
             val recentTokensByProject = LinkedHashMap<ProjectId, Long>()
             var rawTokensPerHour = 0L
-
-            for (run in recentOrActiveRuns) {
-                val isHostedActive = run.status in HOSTED_ACTIVE_AGENT_STATUSES
-                if (isHostedActive) {
-                    hostedActiveCount += 1
-                    val sid = run.currentSessionId
-                    if (sid != null) {
-                        hostedSessionIds.add(sid)
-                    }
-                    if ((sid == null || sid !in sessionProjectById) && run.projectId != null) {
-                        unattachedHostedRunsByProject[run.projectId] =
-                            (unattachedHostedRunsByProject[run.projectId] ?: 0) + 1
-                    }
+            for (row in recentHourlyUsage) {
+                val rowTokens = row.tokens.total.coerceAtLeast(0L)
+                if (rowTokens == 0L) continue
+                val weight = when (row.bucketHour) {
+                    currentHourStart -> 1.0
+                    prevHourStart -> prevHourWeight
+                    else -> 0.0
                 }
-
-                val hasTimedTokenRounds = run.rounds.any { it.totalTokens > 0L && it.startedAt != null }
-                if (hasTimedTokenRounds) {
-                    for (rd in run.rounds) {
-                        val rdTokens = rd.totalTokens.coerceAtLeast(0L)
-                        if (rdTokens == 0L) continue
-                        val rdStart = rd.startedAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: continue
-                        val rdEnd = rd.finishedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
-                            ?: if (isHostedActive) now else (run.finishedAt ?: rdStart)
-                        val frac = overlapFractionInWindow(rdStart, rdEnd, windowStart, now)
-                        val attributed = round(rdTokens * frac).toLong().coerceAtLeast(0L)
-                        if (attributed > 0L) {
-                            rawTokensPerHour += attributed
-                            val pid = rd.projectId?.toProjectIdOrNull()
-                                ?: rd.sessionId?.toSessionIdOrNull()?.let { sessionProjectById[it] }
-                                ?: run.projectId
-                            if (pid != null) {
-                                recentTokensByProject[pid] = (recentTokensByProject[pid] ?: 0L) + attributed
-                            }
-                        }
-                    }
-                } else if (run.totalTokens > 0L) {
-                    val runTokens = run.totalTokens.coerceAtLeast(0L)
-                    val wallStart = run.startedAt ?: run.createdAt
-                    val runEnd = when {
-                        run.finishedAt != null -> run.finishedAt
-                        isHostedActive -> now
-                        else -> wallStart
-                    }
-                    val runStart = if (run.elapsedMs > 0L) {
-                        when {
-                            run.finishedAt != null -> minOf(wallStart, runEnd - run.elapsedMs.milliseconds)
-                            isHostedActive -> {
-                                val segMs = run.startedAt?.let { (now - it).inWholeMilliseconds.coerceAtLeast(0L) } ?: 0L
-                                minOf(wallStart, now - (run.elapsedMs + segMs).milliseconds)
-                            }
-                            else -> wallStart
-                        }
-                    } else {
-                        wallStart
-                    }
-                    val frac = overlapFractionInWindow(runStart, runEnd, windowStart, now)
-                    val attributed = round(runTokens * frac).toLong().coerceAtLeast(0L)
-                    if (attributed > 0L) {
-                        rawTokensPerHour += attributed
-                        val pid = run.projectId ?: run.currentSessionId?.let { sessionProjectById[it] }
-                        if (pid != null) {
-                            recentTokensByProject[pid] = (recentTokensByProject[pid] ?: 0L) + attributed
-                        }
+                if (weight <= 0.0) continue
+                val attributed = round(rowTokens * weight).toLong().coerceAtLeast(0L)
+                if (attributed > 0L) {
+                    rawTokensPerHour += attributed
+                    if (row.projectId.isNotBlank()) {
+                        val pid = ProjectId(row.projectId)
+                        recentTokensByProject[pid] = (recentTokensByProject[pid] ?: 0L) + attributed
                     }
                 }
             }

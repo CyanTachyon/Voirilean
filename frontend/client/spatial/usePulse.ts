@@ -123,7 +123,7 @@ export function usePulse(
     enabled,
     events: PULSE_EVENTS,
     authVersion,
-    sseDebounceMs: 450,
+    sseDebounceMs: 3000,
     onRefresh,
   });
 
