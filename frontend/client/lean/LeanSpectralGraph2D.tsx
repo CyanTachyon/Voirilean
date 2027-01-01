@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { middleTruncate } from "../format";
 import { DagZoomControls } from "../FormControls";
-import { easeOutCubic, hexAlpha, prefersReducedMotion, rrect, smoothstep } from "../math";
+import { easeOutCubic, hexAlpha, prefersReducedMotion, smoothstep } from "../math";
 import {
   bindTouchAndWindowReset,
   clampPinchRatio,
@@ -12,19 +11,36 @@ import {
 } from "../pointerGestures";
 import type { LeanModule } from "../schema";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
-import { computeBounds2D } from "../usePanZoom2D";
+import {
+  collectDirtyHierarchyIds,
+  computeLeanAtlasLayout,
+  getLeanAtomicRadius,
+  projectLeanAtlasCut,
+  recomputeDynamicLeanBounds,
+  resolveLeanHierarchyCollisions,
+  type HierarchyBound,
+  type LeanAtlasEdge,
+  type LeanAtlasNode,
+  type LeanHierarchyNode,
+} from "./leanAtlasLayout";
+import {
+  computeBundledCurve,
+  evalCubicBezier,
+  evalCubicTangentAngle,
+  drawZoomAwareArrow,
+  placeLabelsCollisionFree,
+  SpatialHashGrid,
+  type LabelCandidate,
+  type Point2D,
+} from "./leanGraphGeometry";
 import {
   buildModuleImportEdges,
   classifyModuleLayer,
   layerColor,
-  layerColumnLabel,
-  layerWashFill,
   LeanLayerFilterTabs,
   LeanLoadingOverlay,
   ModuleInspectorAside,
-  sampleImportEdges,
   useLayerFilterStats,
-  useModuleImportGraph,
   type ModuleLayer,
 } from "./LeanShared";
 
@@ -46,333 +62,121 @@ interface LeanSpectralGraph2DProps {
 }
 
 type Cam = PanZoom2D;
-type MicroNode = {
-  mod: LeanModule;
-  layer: ModuleLayer;
-  x: number;
-  y: number;
-  compactLabel: string;
-  fullLabel: string;
-  metaLine: string;
-  densityRatio: number;
-};
-type MicroLayoutSnapshot = {
-  positions: Map<string, MicroNode>;
-  nodesList: MicroNode[];
-  bounds: { minX: number; maxX: number; minY: number; maxY: number };
-  headers: { layer: ModuleLayer; label: string; countText: string; x: number }[];
-};
-type MacroCluster = {
-  key: string;
-  label: string;
-  displayLabelPortrait: string;
-  displayLabelDesktop: string;
-  metaLine: string;
-  densityRatio: number;
-  layer: ModuleLayer;
-  modIds: string[];
-  count: number;
-  decls: number;
-  x: number;
-  y: number;
-  cx: number;
-  cy: number;
-};
-type MacroEdge = { from: MacroCluster; to: MacroCluster; weight: number };
-type MacroClusterData = {
-  clusters: MacroCluster[];
-  byKey: Map<string, MacroCluster>;
-  incidentByKey: Map<string, Set<string>>;
-  edges: MacroEdge[];
-  headers: { layer: ModuleLayer; label: string; countText: string; x: number; y: number }[];
-  width: number;
-  height: number;
-  cardW: number;
-  cardH: number;
-  isPortrait: boolean;
-};
-type EdgeItem = { from: string; to: string };
-type MicroAdj = { up: EdgeItem[]; down: EdgeItem[]; neighbors: Set<string> };
-type TransitionState = {
-  kind: "enter" | "exit";
-  start: number; // 0 = stamp on very first rAF frame so zero frames are skipped
-  dur: number;
-  clusterKey: string | null;
-  pivotScreen: { sx: number; sy: number };
-  macroCam: Cam;
-  microCam: Cam;
-  macroSnap: MacroClusterData;
-  microSnap: MicroLayoutSnapshot;
-  microEdges: EdgeItem[];
-  microAdj: Map<string, MicroAdj>;
-};
+type AtlasLodMode = "auto" | "expanded" | "collapsed";
 
-const MICRO_W = 236;
-const MICRO_H = 52;
-const MIN_SCALE = 0.12;
-const MAX_SCALE = 2.4;
-const ENTER_DUR_MS = 320;
-const EXIT_DUR_MS = 300;
+interface HitTarget {
+  kind: "atomic" | "super" | "territory";
+  id: string;
+  x: number;
+  y: number;
+  r: number;
+}
+
+type DragSession =
+  | { kind: "atomic"; id: string; startWorld: Point2D; origPos: Point2D }
+  | {
+      kind: "hierarchy";
+      id: string;
+      descendantIds: string[];
+      startWorld: Point2D;
+      initialPositions: Map<string, Point2D>;
+    };
+
+interface SpringNeighbor {
+  restX: number;
+  restY: number;
+  curX: number;
+  curY: number;
+  vx: number;
+  vy: number;
+  targetX: number;
+  targetY: number;
+}
+
+interface FlungMomentum {
+  kind: "atomic" | "hierarchy";
+  id: string;
+  descendantIds?: string[];
+  vx: number;
+  vy: number;
+}
+
+const MIN_SCALE = 0.14;
+const MAX_SCALE = 3.2;
 const WHEEL_TAU_MS = 38;
+const LOD_FADE_MS = 200;
+const PAN_DECAY_TAU_MS = 145;
+const FLING_DECAY_TAU_MS = 145;
+const SPRING_STIFFNESS_DRAG = 0.00055;
+const SPRING_STIFFNESS_SETTLE = 0.00038;
+const SPRING_DAMP_TAU_MS = 122;
+const DEPTH_EXPAND_PX: Record<number, number> = { 1: 54, 2: 80 };
 const MONO_FONT = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const SANS_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
-function spectralPalette(tTheme: ThemeMode) {
-  const isLight = tTheme === "light";
+function atlasPalette(theme: ThemeMode) {
+  const isLight = theme === "light";
   return {
     isLight,
-    edgeOut: isLight ? "#2F7D6D" : "#4FA893",
+    nodeStroke: isLight ? "#F6F7F9" : "#0C0D10",
     edgeIn: isLight ? "#4A6B82" : "#7EA6C2",
-    baseEdge: isLight ? "rgba(29,35,43,0.34)" : "rgba(238,241,245,0.28)",
-    hairline: isLight ? "rgba(29,35,43,0.12)" : "rgba(238,241,245,0.11)",
-    trackBg: isLight ? "rgba(29,35,43,0.08)" : "rgba(238,241,245,0.08)",
-    text1: isLight ? "#1D232B" : "#EEF1F5",
-    text2: isLight ? "#586270" : "#A6B0BE",
-    text3: isLight ? "#647080" : "#8D98A8",
+    edgeOut: isLight ? "#2F7D6D" : "#4FA893",
+    edgeBase: isLight ? "rgba(29,35,43,0.28)" : "rgba(238,241,245,0.24)",
+    edgeDim: isLight ? "rgba(29,35,43,0.08)" : "rgba(238,241,245,0.07)",
+    labelText: isLight ? "#1D232B" : "#EEF1F5",
+    labelMuted: isLight ? "#647080" : "#8D98A8",
+    labelHalo: isLight ? "rgba(246,247,249,0.92)" : "rgba(12,13,16,0.88)",
+    terrFillAlpha: isLight ? 0.045 : 0.052,
+    terrStrokeAlpha: isLight ? 0.28 : 0.26,
+    searchRing: isLight ? "#2F7D6D" : "#4FA893",
   };
 }
 
-function drawCardShell(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  layer: ModuleLayer,
-  tTheme: ThemeMode,
-  emphasized: boolean,
-  alpha: number,
-  haloOuter: number,
-  haloInner: number,
-  strokeEmphAlpha: number,
-): string {
-  const lc = layerColor(layer, tTheme);
-  if (emphasized) {
-    ctx.fillStyle = lc;
-    ctx.globalAlpha = alpha * haloOuter;
-    rrect(ctx, x - 6, y - 6, w + 12, h + 12, 12);
-    ctx.fill();
-    ctx.globalAlpha = alpha * haloInner;
-    rrect(ctx, x - 3, y - 3, w + 6, h + 6, 9);
-    ctx.fill();
-  }
-  ctx.globalAlpha = alpha;
-  rrect(ctx, x, y, w, h, 7);
-  ctx.fillStyle = layerWashFill(layer, tTheme, emphasized);
-  ctx.fill();
-  ctx.strokeStyle = hexAlpha(lc, emphasized ? strokeEmphAlpha : 0.34);
-  ctx.lineWidth = emphasized ? 1.5 : 1;
-  ctx.stroke();
-  return lc;
+function superNodeRadius(h: LeanHierarchyNode): number {
+  const base = h.kind === "layer" ? 18 : 14;
+  return Math.min(36, Math.max(16, base + Math.sqrt(Math.max(1, h.moduleCount)) * 3.1));
 }
 
-function drawZoomAwareArrow(
+function superNodeScreenRadius(h: LeanHierarchyNode, scale: number): number {
+  if (h.kind === "layer") {
+    return Math.max(18, Math.min(34, superNodeRadius(h) * Math.max(0.55, Math.min(1.0, scale * 1.15))));
+  }
+  return Math.max(11, Math.min(20, (10 + Math.sqrt(Math.max(1, h.moduleCount)) * 1.65) * Math.max(0.75, Math.min(1.1, scale * 1.35))));
+}
+
+function computeBoundsFitCam(
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  vw: number,
+  vh: number,
+  pad = 48,
+  maxScale = 1.65,
+): Cam {
+  const bw = Math.max(120, maxX - minX);
+  const bh = Math.max(120, maxY - minY);
+  const scale = Math.max(MIN_SCALE, Math.min(maxScale, Math.min((vw - pad * 2) / bw, (vh - pad * 2) / bh)));
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  return { scale, x: vw * 0.5 - cx * scale, y: vh * 0.5 - cy * scale };
+}
+
+function drawTextWithHalo(
   ctx: CanvasRenderingContext2D,
+  text: string,
   x: number,
   y: number,
-  angle: number,
-  scale: number,
   color: string,
-  alpha: number,
-) {
-  if (scale < 0.34 || alpha < 0.05) return;
-  const fade = smoothstep(0.34, 0.7, scale);
-  const sz = Math.min(8, Math.max(5, 6.2 / Math.pow(Math.max(0.35, scale), 0.25)));
-  ctx.save();
-  ctx.globalAlpha = alpha * fade;
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(-sz, sz * 0.46);
-  ctx.lineTo(-sz * 0.7, 0);
-  ctx.lineTo(-sz, -sz * 0.46);
-  ctx.closePath();
+  halo: string,
+  strokeW = 3,
+): void {
+  ctx.lineJoin = "round";
+  ctx.lineWidth = strokeW;
+  ctx.strokeStyle = halo;
+  ctx.strokeText(text, x, y);
   ctx.fillStyle = color;
-  ctx.fill();
-  ctx.restore();
-}
-
-function clusterKeyForModule(mod: LeanModule, layer: ModuleLayer): { key: string; ns: string } {
-  const rawParts = mod.id.replace(/^src\./, "").split(".");
-  const withoutProj = rawParts.length >= 2 ? rawParts.slice(1) : rawParts;
-  const withoutLayer =
-    withoutProj.length >= 2 && /^(Specs|Impl|Targets)$/i.test(withoutProj[0]!)
-      ? withoutProj.slice(1)
-      : withoutProj;
-  let ns: string;
-  if (layer === "targets") {
-    if (withoutLayer.length >= 2) {
-      ns = withoutLayer[0]!;
-    } else {
-      const leaf = withoutLayer[0] || rawParts[rawParts.length - 1] || "Targets";
-      const segs = leaf.split("_").filter(Boolean);
-      ns = segs.length >= 2 ? segs.slice(0, 2).join("_") : "Targets";
-    }
-  } else {
-    ns =
-      withoutLayer.length >= 2 && /^(Full|Core|Base|Basic|Main)$/i.test(withoutLayer[0]!)
-        ? withoutLayer.slice(0, 2).join(".")
-        : withoutLayer[0] || rawParts[0] || mod.id;
-  }
-  return { key: `${layer}:${ns}`, ns };
-}
-
-function computeMicroLayout(activeModules: LeanModule[]): MicroLayoutSnapshot {
-  const layers: ModuleLayer[] = ["specs", "impl", "targets", "docs"];
-  const byLayer: Record<ModuleLayer, LeanModule[]> = { specs: [], impl: [], targets: [], docs: [] };
-  for (const m of activeModules) byLayer[classifyModuleLayer(m)].push(m);
-  for (const l of layers) byLayer[l].sort((a, b) => b.declarationCount - a.declarationCount || a.id.localeCompare(b.id));
-
-  const maxRows = Math.max(10, Math.min(26, Math.ceil(Math.sqrt(Math.max(1, activeModules.length)) * 0.9)));
-  const subColWidth = 272;
-  const layerGap = 96;
-  const rowHeight = 68;
-  const padX = 56;
-  const padY = 56;
-
-  const visualCols: { layer: ModuleLayer; list: LeanModule[]; x: number }[] = [];
-  let cursorX = padX;
-  let placedLayer = false;
-  for (const l of layers) {
-    const arr = byLayer[l];
-    if (!arr.length) continue;
-    if (placedLayer) cursorX += layerGap;
-    placedLayer = true;
-    for (let off = 0; off < arr.length; off += maxRows) {
-      visualCols.push({ layer: l, list: arr.slice(off, off + maxRows), x: cursorX });
-      cursorX += subColWidth;
-    }
-  }
-
-  const tallest = Math.max(1, ...visualCols.map(c => c.list.length));
-  const totalH = padY * 2 + tallest * rowHeight;
-  const positions = new Map<string, MicroNode>();
-  const nodesList: MicroNode[] = [];
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  let maxDecls = 1;
-  for (const vc of visualCols) {
-    for (const mod of vc.list) if (mod.declarationCount > maxDecls) maxDecls = mod.declarationCount;
-  }
-  for (const vc of visualCols) {
-    const startY = (totalH - vc.list.length * rowHeight) * 0.5;
-    vc.list.forEach((mod, i) => {
-      const y = startY + i * rowHeight;
-      const cleanParts = mod.id.replace(/^src\./, "").split(".");
-      const leaf = cleanParts[cleanParts.length - 1] || mod.id;
-      const subNsRaw = cleanParts.length > 2 ? cleanParts.slice(1, -1).join(".") : cleanParts.slice(0, -1).join(".");
-      const subNs = subNsRaw ? (subNsRaw.length > 18 ? `${subNsRaw.slice(0, 17)}…` : subNsRaw) : "";
-      const node: MicroNode = {
-        mod,
-        layer: vc.layer,
-        x: vc.x,
-        y,
-        compactLabel: middleTruncate(leaf, 20),
-        fullLabel: middleTruncate(leaf, 25),
-        metaLine: `${subNs ? `${subNs} · ` : ""}${mod.declarationCount} 声明 · ${mod.imports.length} imp`,
-        densityRatio: Math.max(0.04, Math.min(1, mod.declarationCount / maxDecls)),
-      };
-      positions.set(mod.id, node);
-      nodesList.push(node);
-      if (vc.x < minX) minX = vc.x;
-      if (vc.x + MICRO_W > maxX) maxX = vc.x + MICRO_W;
-      if (y < minY) minY = y;
-      if (y + MICRO_H > maxY) maxY = y + MICRO_H;
-    });
-  }
-  const bounds = nodesList.length > 0 ? { minX, maxX, minY, maxY } : { minX: 0, maxX: MICRO_W, minY: 0, maxY: MICRO_H };
-  const headers = layers
-    .map(l => {
-      const cols = visualCols.filter(vc => vc.layer === l);
-      return cols.length
-        ? { layer: l, label: layerColumnLabel(l), countText: byLayer[l].length.toLocaleString(), x: cols[0].x }
-        : null;
-    })
-    .filter((x): x is { layer: ModuleLayer; label: string; countText: string; x: number } => Boolean(x));
-  return { positions, nodesList, bounds, headers };
-}
-
-function buildMicroAdjacency(edges: readonly EdgeItem[]): Map<string, MicroAdj> {
-  const map = new Map<string, MicroAdj>();
-  const get = (id: string) => {
-    let a = map.get(id);
-    if (!a) {
-      a = { up: [], down: [], neighbors: new Set([id]) };
-      map.set(id, a);
-    }
-    return a;
-  };
-  for (const e of edges) {
-    const src = get(e.from);
-    const dst = get(e.to);
-    src.down.push(e);
-    src.neighbors.add(e.to);
-    dst.up.push(e);
-    dst.neighbors.add(e.from);
-  }
-  return map;
-}
-
-function computeMacroFitCam(data: MacroClusterData, vw: number, vh: number): Cam {
-  const pad = data.isPortrait ? 24 : 72;
-  const s = Math.min(1.05, Math.max(0.14, Math.min((vw - pad) / data.width, (vh - pad) / data.height)));
-  return { scale: s, x: (vw - data.width * s) * 0.5, y: (vh - data.height * s) * 0.5 + (data.isPortrait ? 8 : 6) };
-}
-
-function computeMicroFitCam(snap: MicroLayoutSnapshot, vw: number, vh: number, preferLegible = false): Cam {
-  const { minX, maxX, minY, maxY } = snap.bounds;
-  const graphW = Math.max(MICRO_W, maxX - minX);
-  const graphH = Math.max(120, maxY - minY);
-  const fitScale = Math.min(1.02, Math.min((vw - 72) / graphW, (vh - 96) / graphH));
-  const scale = fitScale >= 0.42 ? fitScale : preferLegible ? 0.56 : Math.max(0.18, fitScale);
-  const x = graphW * scale <= vw - 72 ? (vw - graphW * scale) * 0.5 - minX * scale : 36 - minX * scale;
-  const y = graphH * scale <= vh - 88
-    ? (vh - graphH * scale) * 0.5 - minY * scale + 14
-    : preferLegible
-      ? 48 - minY * scale
-      : vh * 0.5 - (minY + maxY) * 0.5 * scale;
-  return { scale, x, y };
-}
-
-function traceEdgeCurve(
-  ctx: CanvasRenderingContext2D,
-  ax: number,
-  ay: number,
-  aw: number,
-  ah: number,
-  bx: number,
-  by: number,
-  bw: number,
-  bh: number,
-  sameColArc: number,
-  arcLift = 0,
-): { x2: number; y2: number; cpx2: number; cpy2: number } {
-  const y1 = ay + ah * 0.5;
-  const y2 = by + bh * 0.5;
-  let x1: number, x2: number, cpx1: number, cpx2: number;
-  const cpy1 = y1 + arcLift;
-  const cpy2 = y2 + arcLift;
-  if (bx >= ax + aw + 8) {
-    x1 = ax + aw;
-    x2 = bx;
-    const mx = (x1 + x2) * 0.5;
-    cpx1 = mx;
-    cpx2 = mx;
-  } else if (ax >= bx + bw + 8) {
-    x1 = ax;
-    x2 = bx + bw;
-    const mx = (x1 + x2) * 0.5;
-    cpx1 = mx;
-    cpx2 = mx;
-  } else {
-    x1 = ax + aw;
-    x2 = x1;
-    cpx1 = x1 + sameColArc;
-    cpx2 = x1 + sameColArc;
-  }
-  ctx.moveTo(x1, y1);
-  ctx.bezierCurveTo(cpx1, cpy1, cpx2, cpy2, x2, y2);
-  return { x2, y2, cpx2, cpy2 };
+  ctx.fillText(text, x, y);
 }
 
 export function LeanSpectralGraph2D({
@@ -392,25 +196,278 @@ export function LeanSpectralGraph2D({
   onOpenCardDossier,
 }: LeanSpectralGraph2DProps) {
   const [layerFilter, setLayerFilter] = useState<"all" | ModuleLayer>("all");
-  const [forceMacro, setForceMacro] = useState(() => modules.length > 300 && !searchMatchedIds && !selectedModId);
-  const [focusedCluster, setFocusedCluster] = useState<{ key: string; label: string; modIds: Set<string> } | null>(null);
+  const [lodMode, setLodMode] = useState<AtlasLodMode>("auto");
+  const [drillRootId, setDrillRootId] = useState<string>("h:root");
+  const [selectedHierarchyId, setSelectedHierarchyId] = useState<string | null>(null);
+  const [hasDragged, setHasDragged] = useState(false);
   const [matchStepIdx, setMatchStepIdx] = useState(0);
-  const [wrapSize, setWrapSize] = useState({ w: 1200, h: 620 });
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sizeRef = useRef({ w: 1200, h: 620, dpr: 1 });
-  const camRef = useRef<Cam>({ x: 36, y: 24, scale: 0.9 });
+  const camRef = useRef<Cam>({ x: 0, y: 0, scale: 1 });
   const camAnimRef = useRef<{ from: Cam; to: Cam; start: number; dur: number } | null>(null);
   const wheelTargetRef = useRef<Cam | null>(null);
   const lastFrameTimeRef = useRef(0);
-  const transRef = useRef<TransitionState | null>(null);
-  const hoveredRef = useRef<{ macroKey: string | null; modId: string | null }>({ macroKey: null, modId: null });
   const rafRef = useRef(0);
-  const lastSemanticSwitchRef = useRef(0);
   const prevWidthRef = useRef(0);
+
+  // Live drag offsets, Obsidian momentum physics & dynamic bounds (zero React re-render during drag)
+  const draggedOffsetsRef = useRef<Map<string, Point2D>>(new Map());
+  const liveBoundsRef = useRef<Record<string, HierarchyBound>>({});
+  const hasDraggedRef = useRef(false);
+  const panInertiaRef = useRef<{ vx: number; vy: number } | null>(null);
+  const nodeMomentumRef = useRef<{
+    draggingAtomicId: string | null;
+    flung: FlungMomentum | null;
+    springs: Map<string, SpringNeighbor>;
+  }>({ draggingAtomicId: null, flung: null, springs: new Map() });
+
+  // Semantic LOD fade-in timestamps for smooth expand/collapse transitions
+  const prevFrontierRef = useRef<Set<string>>(new Set());
+  const lodFadeRef = useRef<Map<string, number>>(new Map());
+
+  // Label measurement cache (avoids redundant ctx.measureText every pan/zoom frame)
+  const labelWidthCacheRef = useRef<Map<string, number>>(new Map());
+  // Hit-test structures rebuilt every frame
+  const hitGridRef = useRef(new SpatialHashGrid<HitTarget>(56));
+  const territoryHitsRef = useRef<HitTarget[]>([]);
+  const hoveredRef = useRef<HitTarget | null>(null);
   const doubleTapRef = useRef(createDoubleTapDetector(340));
 
+  const visibleModules = useMemo(
+    () => (layerFilter === "all" ? modules : modules.filter((m) => classifyModuleLayer(m) === layerFilter)),
+    [modules, layerFilter],
+  );
+  const { hasDocsLayer, layerCounts } = useLayerFilterStats(modules, searchMatchedIds);
+
+  const layout = useMemo(() => {
+    const rawEdges = buildModuleImportEdges(visibleModules);
+    return computeLeanAtlasLayout(visibleModules, rawEdges, 1200, 800);
+  }, [visibleModules]);
+
+  // Adjacency index for O(deg) unbundling & directional highlight
+  const adj = useMemo(() => {
+    const up = new Map<string, LeanAtlasEdge[]>();
+    const down = new Map<string, LeanAtlasEdge[]>();
+    const neighbors = new Map<string, Set<string>>();
+    const ensure = (id: string) => {
+      if (!up.has(id)) up.set(id, []);
+      if (!down.has(id)) down.set(id, []);
+      if (!neighbors.has(id)) neighbors.set(id, new Set([id]));
+    };
+    for (const n of layout.nodes) ensure(n.id);
+    for (const e of layout.edges) {
+      ensure(e.from);
+      ensure(e.to);
+      down.get(e.from)!.push(e);
+      up.get(e.to)!.push(e);
+      neighbors.get(e.from)!.add(e.to);
+      neighbors.get(e.to)!.add(e.from);
+    }
+    return { up, down, neighbors };
+  }, [layout]);
+
+  // Full transitive dependency cone when a module is selected
+  const coneIds = useMemo(() => {
+    if (!selectedModId || !layout.nodeById.has(selectedModId)) return null;
+    const set = new Set<string>([selectedModId]);
+    const walk = (start: string, edgeMap: Map<string, LeanAtlasEdge[]>, key: "from" | "to") => {
+      const q = [start];
+      let head = 0;
+      while (head < q.length) {
+        const cur = q[head++]!;
+        for (const e of edgeMap.get(cur) || []) {
+          const nxt = e[key];
+          if (!set.has(nxt)) {
+            set.add(nxt);
+            q.push(nxt);
+          }
+        }
+      }
+    };
+    walk(selectedModId, adj.up, "from");
+    walk(selectedModId, adj.down, "to");
+    return set;
+  }, [selectedModId, layout, adj]);
+
+  const matchedIdsList = useMemo(() => {
+    if (!searchMatchedIds) return [];
+    const out: string[] = [];
+    for (const n of layout.nodes) {
+      if (searchMatchedIds.has(n.id)) out.push(n.id);
+    }
+    return out;
+  }, [searchMatchedIds, layout]);
+
+  const drillTrail = useMemo(() => {
+    const trail: LeanHierarchyNode[] = [];
+    let cur: LeanHierarchyNode | undefined = layout.hierarchy[drillRootId];
+    while (cur) {
+      trail.unshift(cur);
+      cur = cur.parentId ? layout.hierarchy[cur.parentId] : undefined;
+    }
+    return trail;
+  }, [layout, drillRootId]);
+
+  const stateRef = useRef({
+    theme,
+    layout,
+    adj,
+    lodMode,
+    drillRootId,
+    selectedModId,
+    selectedHierarchyId,
+    searchMatchedIds,
+    coneIds,
+  });
+  stateRef.current = {
+    theme,
+    layout,
+    adj,
+    lodMode,
+    drillRootId,
+    selectedModId,
+    selectedHierarchyId,
+    searchMatchedIds,
+    coneIds,
+  };
+
+  const drawFrameRef = useRef<() => void>(() => {});
+  const scheduleDraw = useCallback(() => {
+    if (!rafRef.current) rafRef.current = requestAnimationFrame(() => drawFrameRef.current());
+  }, []);
+
+  const animateToCam = useCallback(
+    (to: Cam, dur = 260) => {
+      wheelTargetRef.current = null;
+      panInertiaRef.current = null;
+      const duration = prefersReducedMotion() ? 0 : dur;
+      if (duration <= 0) {
+        camAnimRef.current = null;
+        camRef.current = to;
+      } else {
+        camAnimRef.current = { from: { ...camRef.current }, to, start: 0, dur: duration };
+      }
+      scheduleDraw();
+    },
+    [scheduleDraw],
+  );
+
+  const getAtomicPos = useCallback((id: string): Point2D | undefined => {
+    return draggedOffsetsRef.current.get(id) ?? stateRef.current.layout.nodePositions[id];
+  }, []);
+
+  const resetLayoutOffsets = useCallback(() => {
+    draggedOffsetsRef.current.clear();
+    panInertiaRef.current = null;
+    nodeMomentumRef.current.draggingAtomicId = null;
+    nodeMomentumRef.current.flung = null;
+    nodeMomentumRef.current.springs.clear();
+    liveBoundsRef.current = { ...stateRef.current.layout.hierarchyBounds };
+    hasDraggedRef.current = false;
+    setHasDragged(false);
+    scheduleDraw();
+  }, [scheduleDraw]);
+
+  // Reset drag offsets & drill when layout identity changes
+  useEffect(() => {
+    draggedOffsetsRef.current.clear();
+    panInertiaRef.current = null;
+    nodeMomentumRef.current.draggingAtomicId = null;
+    nodeMomentumRef.current.flung = null;
+    nodeMomentumRef.current.springs.clear();
+    liveBoundsRef.current = { ...layout.hierarchyBounds };
+    hasDraggedRef.current = false;
+    setHasDragged(false);
+    prevFrontierRef.current = new Set();
+    lodFadeRef.current.clear();
+    hoveredRef.current = null;
+    if (!layout.hierarchy[drillRootId]) setDrillRootId(layout.rootId);
+    if (selectedHierarchyId && !layout.hierarchy[selectedHierarchyId]) setSelectedHierarchyId(null);
+    scheduleDraw();
+  }, [layout, scheduleDraw]);
+
+  useEffect(() => {
+    setDrillRootId("h:root");
+    setSelectedHierarchyId(null);
+    setMatchStepIdx(0);
+  }, [projectId, layerFilter]);
+
+  useEffect(() => {
+    setMatchStepIdx(0);
+  }, [searchMatchedIds]);
+
+  const computeFitCamForHierarchy = useCallback(
+    (hid: string): Cam => {
+      const { w, h } = sizeRef.current;
+      const st = stateRef.current;
+      const liveB = liveBoundsRef.current[hid] ?? st.layout.hierarchyBounds[hid];
+      if (hid !== st.layout.rootId && liveB) {
+        const pad = 28;
+        return computeBoundsFitCam(
+          liveB.x - liveB.radius - pad,
+          liveB.x + liveB.radius + pad,
+          liveB.y - liveB.radius - pad,
+          liveB.y + liveB.radius + pad,
+          w,
+          h,
+          44,
+          2.0,
+        );
+      }
+      const b = st.layout.bounds;
+      return computeBoundsFitCam(b.minX, b.maxX, b.minY, b.maxY, w, h, 46, 1.45);
+    },
+    [],
+  );
+
+  // Fit viewport when project/filter/drill changes
+  const prevFitKeyRef = useRef("");
+  const fitKey = `${projectId}:${layerFilter}:${layout.nodes.length}`;
+  useEffect(() => {
+    const isInitial = !prevFitKeyRef.current;
+    if (prevFitKeyRef.current === fitKey) return;
+    prevFitKeyRef.current = fitKey;
+    animateToCam(computeFitCamForHierarchy(layout.rootId), isInitial ? 0 : 260);
+  }, [fitKey, layout.rootId, animateToCam, computeFitCamForHierarchy]);
+
+  const prevDrillRef = useRef(drillRootId);
+  useEffect(() => {
+    if (prevDrillRef.current === drillRootId) return;
+    prevDrillRef.current = drillRootId;
+    animateToCam(computeFitCamForHierarchy(drillRootId), 280);
+  }, [drillRootId, animateToCam, computeFitCamForHierarchy]);
+
+  // Keep focused module centered inside visible left canvas when inspector opens/closes
+  const prevSelRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevSelRef.current === selectedModId) return;
+    prevSelRef.current = selectedModId;
+    if (selectedModId && layout.nodeById.has(selectedModId)) {
+      const p = getAtomicPos(selectedModId);
+      if (p) {
+        const { w, h } = sizeRef.current;
+        const cur = camRef.current;
+        const sx = p.x * cur.scale + cur.x;
+        const sy = p.y * cur.scale + cur.y;
+        const margin = 80;
+        if (sx < margin || sx > w - margin || sy < margin || sy > h - margin) {
+          animateToCam(
+            {
+              scale: cur.scale,
+              x: w * 0.5 - p.x * cur.scale,
+              y: h * 0.5 - p.y * cur.scale,
+            },
+            260,
+          );
+        }
+      }
+    }
+    scheduleDraw();
+  }, [selectedModId, layout, getAtomicPos, animateToCam, scheduleDraw]);
+
+  // ResizeObserver synced with DPR & smooth right-inset recentering
   useEffect(() => {
     const el = wrapRef.current;
     const canvas = canvasRef.current;
@@ -426,583 +483,19 @@ export function LeanSpectralGraph2D({
         canvas.width = Math.round(w * dpr);
         canvas.height = Math.round(h * dpr);
       }
-      if (w > 80 && h > 80) {
-        if (prevW > 80 && Math.abs(w - prevW) > 120) {
-          const delta = (w - prevW) * 0.5;
-          const cur = camRef.current;
-          wheelTargetRef.current = null;
-          camAnimRef.current = {
-            from: { ...cur },
-            to: { ...cur, x: cur.x + delta },
-            start: 0,
-            dur: prefersReducedMotion() ? 0 : 220,
-          };
-        }
-        prevWidthRef.current = w;
-        setWrapSize(prev => (Math.abs(prev.w - w) > 8 || Math.abs(prev.h - h) > 8 ? { w, h } : prev));
+      if (w > 80 && h > 80 && prevW > 80 && Math.abs(w - prevW) > 100) {
+        const delta = (w - prevW) * 0.5;
+        const cur = camRef.current;
+        animateToCam({ ...cur, x: cur.x + delta }, 220);
       }
-      scheduleDrawRef.current();
+      if (w > 80 && h > 80) prevWidthRef.current = w;
+      scheduleDraw();
     };
     sync();
     const ro = new ResizeObserver(sync);
     ro.observe(el);
-    return () => {
-      ro.disconnect();
-    };
-  }, []);
-
-  const visibleModules = useMemo(
-    () => (layerFilter === "all" ? modules : modules.filter(m => classifyModuleLayer(m) === layerFilter)),
-    [modules, layerFilter],
-  );
-  const isHugeLayer = visibleModules.length > 300;
-  useEffect(() => {
-    setForceMacro(isHugeLayer && !searchMatchedIds && !selectedModId);
-    setFocusedCluster(null);
-    hoveredRef.current = { macroKey: null, modId: null };
-  }, [projectId, layerFilter, isHugeLayer]);
-  useEffect(() => {
-    if (searchMatchedIds) {
-      setForceMacro(false);
-      setFocusedCluster(null);
-    } else if (isHugeLayer && !focusedCluster && !selectedModId) {
-      setForceMacro(true);
-    }
-    setMatchStepIdx(0);
-  }, [searchMatchedIds, isHugeLayer]);
-
-  const { hasDocsLayer, layerCounts } = useLayerFilterStats(modules, searchMatchedIds);
-  const activeModules = useMemo(
-    () => (focusedCluster ? visibleModules.filter(m => focusedCluster.modIds.has(m.id)) : visibleModules),
-    [visibleModules, focusedCluster],
-  );
-  const { importEdges, coneIds } = useModuleImportGraph(activeModules, selectedModId);
-  const microAdj = useMemo(() => buildMicroAdjacency(importEdges), [importEdges]);
-
-  // Precompute full micro layout once so L1 ↔ L2 toggle performs zero layout math
-  const fullMicroSnap = useMemo(() => computeMicroLayout(visibleModules), [visibleModules]);
-  const microSnap = useMemo(
-    () => (focusedCluster ? computeMicroLayout(activeModules) : fullMicroSnap),
-    [focusedCluster, activeModules, fullMicroSnap],
-  );
-
-  const isPortraitMacro = wrapSize.w < 680;
-  const macroClusterData = useMemo<MacroClusterData | null>(() => {
-    if (visibleModules.length <= 120) return null;
-    const MACRO_W = isPortraitMacro ? 168 : 224;
-    const MACRO_H = isPortraitMacro ? 50 : 58;
-    const colStep = isPortraitMacro ? 178 : 256;
-    const layerGap = isPortraitMacro ? 26 : 80;
-    const rowStep = isPortraitMacro ? 58 : 72;
-    const padX = isPortraitMacro ? 12 : 36;
-    const startY = 58;
-    const maxMacroRows = 6;
-    const MAX_CLUSTERS_PER_LAYER = isPortraitMacro ? 4 : 12;
-
-    type RawCluster = { key: string; label: string; layer: ModuleLayer; modIds: string[]; count: number; decls: number };
-    const modToCluster = new Map<string, string>();
-    const map = new Map<string, RawCluster>();
-    for (const mod of visibleModules) {
-      const layer = classifyModuleLayer(mod);
-      const { key, ns } = clusterKeyForModule(mod, layer);
-      modToCluster.set(mod.id, key);
-      let c = map.get(key);
-      if (!c) {
-        c = { key, label: ns, layer, modIds: [], count: 0, decls: 0 };
-        map.set(key, c);
-      }
-      c.modIds.push(mod.id);
-      c.count += 1;
-      c.decls += mod.declarationCount;
-    }
-
-    const layers: ModuleLayer[] = ["specs", "impl", "targets", "docs"];
-    const rawPlaced: (RawCluster & { x: number; y: number; cx: number; cy: number })[] = [];
-    const headers: { layer: ModuleLayer; label: string; countText: string; x: number; y: number }[] = [];
-    let cursorX = padX;
-    let cursorY = 26;
-    let placedLayer = false;
-    let maxRowsUsed = 1;
-
-    for (const l of layers) {
-      const sorted = [...map.values()]
-        .filter(c => c.layer === l)
-        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-      if (!sorted.length) continue;
-      let list = sorted;
-      if (sorted.length > MAX_CLUSTERS_PER_LAYER) {
-        const head = sorted.slice(0, MAX_CLUSTERS_PER_LAYER - 1);
-        const tail = sorted.slice(MAX_CLUSTERS_PER_LAYER - 1);
-        const otherKey = `${l}:__other__`;
-        const merged: RawCluster = {
-          key: otherKey,
-          label: `其他 (${tail.length})`,
-          layer: l,
-          modIds: [],
-          count: 0,
-          decls: 0,
-        };
-        for (const tc of tail) {
-          for (const mid of tc.modIds) {
-            modToCluster.set(mid, otherKey);
-            merged.modIds.push(mid);
-          }
-          merged.count += tc.count;
-          merged.decls += tc.decls;
-        }
-        list = [...head, merged];
-      }
-      if (isPortraitMacro) {
-        if (placedLayer) cursorY += layerGap;
-        placedLayer = true;
-        headers.push({ layer: l, label: layerColumnLabel(l), countText: list.reduce((acc, c) => acc + c.count, 0).toLocaleString(), x: padX, y: cursorY });
-        cursorY += 18;
-        const rows = Math.ceil(list.length / 2);
-        list.forEach((c, idx) => {
-          const x = padX + (idx % 2) * colStep;
-          const y = cursorY + Math.floor(idx / 2) * rowStep;
-          rawPlaced.push({ ...c, x, y, cx: x + MACRO_W * 0.5, cy: y + MACRO_H * 0.5 });
-        });
-        cursorY += rows * rowStep;
-      } else {
-        if (placedLayer) cursorX += layerGap;
-        placedLayer = true;
-        headers.push({ layer: l, label: layerColumnLabel(l), countText: list.reduce((acc, c) => acc + c.count, 0).toLocaleString(), x: cursorX, y: 26 });
-        for (let off = 0; off < list.length; off += maxMacroRows) {
-          const col = list.slice(off, off + maxMacroRows);
-          if (col.length > maxRowsUsed) maxRowsUsed = col.length;
-          col.forEach((c, row) => {
-            const x = cursorX;
-            const y = startY + row * rowStep;
-            rawPlaced.push({ ...c, x, y, cx: x + MACRO_W * 0.5, cy: y + MACRO_H * 0.5 });
-          });
-          cursorX += colStep;
-        }
-      }
-    }
-
-    const maxDecls = Math.max(1, ...rawPlaced.map(c => c.decls));
-    const clusters: MacroCluster[] = rawPlaced.map(c => ({
-      ...c,
-      displayLabelPortrait: c.label.length > 16 ? `${c.label.slice(0, 15)}…` : c.label,
-      displayLabelDesktop: c.label.length > 22 ? `${c.label.slice(0, 21)}…` : c.label,
-      metaLine: `${c.count.toLocaleString()} 模块 · ${c.decls.toLocaleString()} 声明`,
-      densityRatio: Math.max(0.04, Math.min(1, c.decls / maxDecls)),
-    }));
-    const byKey = new Map(clusters.map(c => [c.key, c]));
-    const allEdges = buildModuleImportEdges(visibleModules);
-    const edgeWeights = new Map<string, number>();
-    for (const e of allEdges) {
-      const a = modToCluster.get(e.from);
-      const b = modToCluster.get(e.to);
-      if (!a || !b || a === b) continue;
-      const ek = `${a}=>${b}`;
-      edgeWeights.set(ek, (edgeWeights.get(ek) || 0) + 1);
-    }
-    const edges = [...edgeWeights.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, isPortraitMacro ? 12 : 28)
-      .map(([ek, weight]) => {
-        const [from, to] = ek.split("=>");
-        return { from: byKey.get(from!)!, to: byKey.get(to!)!, weight };
-      })
-      .filter(e => Boolean(e.from && e.to));
-
-    const incidentByKey = new Map<string, Set<string>>();
-    for (const c of clusters) incidentByKey.set(c.key, new Set([c.key]));
-    for (const e of edges) {
-      incidentByKey.get(e.from.key)?.add(e.to.key);
-      incidentByKey.get(e.to.key)?.add(e.from.key);
-    }
-
-    const width = isPortraitMacro
-      ? padX * 2 + colStep + MACRO_W
-      : Math.max(320, cursorX - (colStep - MACRO_W) + padX);
-    const height = isPortraitMacro
-      ? Math.max(200, cursorY + 12)
-      : Math.max(200, startY + maxRowsUsed * rowStep + 28);
-    return { clusters, byKey, incidentByKey, edges, headers, width, height, cardW: MACRO_W, cardH: MACRO_H, isPortrait: isPortraitMacro };
-  }, [visibleModules, isPortraitMacro]);
-
-  const showMacroClusters = Boolean(macroClusterData && !focusedCluster && !searchMatchedIds && forceMacro);
-
-  const renderedMicroEdges = useMemo(() => {
-    if (activeModules.length <= 120) return sampleImportEdges(importEdges, null, 180, 150);
-    const crossCol = importEdges.filter(e => {
-      const a = microSnap.positions.get(e.from);
-      const b = microSnap.positions.get(e.to);
-      return Boolean(a && b && Math.abs(a.x - b.x) >= 240);
-    });
-    return sampleImportEdges(crossCol, null, 110, 100);
-  }, [importEdges, activeModules.length, microSnap]);
-
-  const matchedLayoutItems = useMemo(() => {
-    if (!searchMatchedIds) return [];
-    const out: MicroNode[] = [];
-    for (const id of searchMatchedIds) {
-      const item = microSnap.positions.get(id);
-      if (item) out.push(item);
-    }
-    return out;
-  }, [searchMatchedIds, microSnap]);
-
-  const stateRef = useRef({
-    theme,
-    showMacroClusters,
-    macroClusterData,
-    fullMicroSnap,
-    microSnap,
-    renderedMicroEdges,
-    microAdj,
-    selectedModId,
-    searchMatchedIds,
-    coneIds,
-    focusedCluster,
-    visibleModules,
-  });
-  stateRef.current = {
-    theme,
-    showMacroClusters,
-    macroClusterData,
-    fullMicroSnap,
-    microSnap,
-    renderedMicroEdges,
-    microAdj,
-    selectedModId,
-    searchMatchedIds,
-    coneIds,
-    focusedCluster,
-    visibleModules,
-  };
-
-  const drawFrameRef = useRef<() => void>(() => {});
-  const scheduleDrawRef = useRef<() => void>(() => {});
-
-  const scheduleDraw = useCallback(() => {
-    if (!rafRef.current) rafRef.current = requestAnimationFrame(() => drawFrameRef.current());
-  }, []);
-  scheduleDrawRef.current = scheduleDraw;
-
-  const animateToCam = useCallback((to: Cam, dur = 280) => {
-    wheelTargetRef.current = null;
-    const duration = prefersReducedMotion() ? 0 : dur;
-    if (duration <= 0) {
-      camAnimRef.current = null;
-      camRef.current = to;
-    } else {
-      camAnimRef.current = { from: { ...camRef.current }, to, start: 0, dur: duration };
-    }
-    scheduleDraw();
-  }, [scheduleDraw]);
-
-  const drawMacroLayer = useCallback(
-    (
-      ctx: CanvasRenderingContext2D,
-      data: MacroClusterData,
-      cam: Cam,
-      layerAlpha: number,
-      tTheme: ThemeMode,
-      hovKey: string | null,
-      scaleMul = 1,
-      pivotScreen?: { sx: number; sy: number },
-    ) => {
-      if (layerAlpha <= 0.015) return;
-      const { isLight, edgeOut, edgeIn, baseEdge, hairline, trackBg, text1, text2, text3 } = spectralPalette(tTheme);
-      const drawText = layerAlpha >= 0.16 && data.cardH * cam.scale * scaleMul >= 14;
-      const incidentSet = hovKey ? data.incidentByKey.get(hovKey) : undefined;
-
-      ctx.save();
-      if (pivotScreen && Math.abs(scaleMul - 1) > 0.001) {
-        ctx.translate(pivotScreen.sx, pivotScreen.sy);
-        ctx.scale(scaleMul, scaleMul);
-        ctx.translate(-pivotScreen.sx, -pivotScreen.sy);
-      }
-      ctx.translate(cam.x, cam.y);
-      ctx.scale(cam.scale, cam.scale);
-
-      // Column headers
-      ctx.globalAlpha = layerAlpha;
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = hairline;
-      ctx.beginPath();
-      for (const h of data.headers) {
-        ctx.moveTo(h.x, h.y + 13);
-        ctx.lineTo(h.x + data.cardW, h.y + 13);
-      }
-      ctx.stroke();
-      for (const h of data.headers) {
-        ctx.fillStyle = layerColor(h.layer, tTheme);
-        ctx.beginPath();
-        ctx.arc(h.x + 4.5, h.y, 3.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      if (drawText) {
-        ctx.textBaseline = "middle";
-        ctx.font = `600 ${data.isPortrait ? 11.5 : 12.5}px ${SANS_FONT}`;
-        ctx.textAlign = "left";
-        ctx.fillStyle = text1;
-        for (const h of data.headers) ctx.fillText(h.label, h.x + 14, h.y);
-        ctx.font = `500 ${data.isPortrait ? 10.5 : 11}px ${MONO_FONT}`;
-        ctx.textAlign = "right";
-        ctx.fillStyle = text3;
-        for (const h of data.headers) ctx.fillText(h.countText, h.x + data.cardW, h.y);
-      }
-
-      // Edges: batch resting edges into one single stroke pass
-      if (!data.isPortrait) {
-        const restingAlpha = layerAlpha * (hovKey ? 0.08 : 0.24);
-        if (restingAlpha > 0.02) {
-          ctx.globalAlpha = restingAlpha;
-          ctx.strokeStyle = baseEdge;
-          ctx.lineWidth = 1.05 / Math.max(0.55, Math.min(1.2, cam.scale));
-          ctx.beginPath();
-          for (const e of data.edges) {
-            if (hovKey && (e.from.key === hovKey || e.to.key === hovKey)) continue;
-            const arcLift = Math.abs(e.to.x - e.from.x) > 300 ? (e.from.cy < data.height * 0.5 ? -32 : 32) : 0;
-            traceEdgeCurve(ctx, e.from.x, e.from.y, data.cardW, data.cardH, e.to.x, e.to.y, data.cardW, data.cardH, 26, arcLift);
-          }
-          ctx.stroke();
-        }
-        if (hovKey) {
-          const directAlpha = layerAlpha * 0.9;
-          ctx.lineWidth = 1.8 / Math.max(0.55, Math.min(1.2, cam.scale));
-          for (const e of data.edges) {
-            const isOut = e.from.key === hovKey;
-            const isIn = e.to.key === hovKey;
-            if (!isOut && !isIn) continue;
-            const col = isOut ? edgeOut : edgeIn;
-            const arcLift = Math.abs(e.to.x - e.from.x) > 300 ? (e.from.cy < data.height * 0.5 ? -32 : 32) : 0;
-            ctx.globalAlpha = directAlpha;
-            ctx.strokeStyle = col;
-            ctx.beginPath();
-            const end = traceEdgeCurve(ctx, e.from.x, e.from.y, data.cardW, data.cardH, e.to.x, e.to.y, data.cardW, data.cardH, 26, arcLift);
-            ctx.stroke();
-            drawZoomAwareArrow(ctx, end.x2, end.y2, Math.atan2(end.y2 - end.cpy2, end.x2 - end.cpx2), cam.scale, col, directAlpha);
-          }
-        }
-      }
-
-      // Macro cards (ZERO shadowBlur, save/restore only for single hovered halo)
-      const labelFont = `600 ${data.isPortrait ? 11.5 : 12}px ${MONO_FONT}`;
-      const metaFont = `400 ${data.isPortrait ? 10 : 11}px ${MONO_FONT}`;
-      const bw = data.cardW - 28;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-
-      for (const c of data.clusters) {
-        const isHov = hovKey === c.key;
-        const a = layerAlpha * (!incidentSet || incidentSet.has(c.key) ? 1 : 0.34);
-        const lc = drawCardShell(
-          ctx, c.x, c.y, data.cardW, data.cardH, c.layer, tTheme, isHov, a,
-          isLight ? 0.07 : 0.11, isLight ? 0.14 : 0.2, 0.9,
-        );
-
-        ctx.fillStyle = lc;
-        ctx.beginPath();
-        ctx.arc(c.x + 14, c.y + (data.isPortrait ? 17 : 19), 3.3, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (drawText) {
-          ctx.fillStyle = text1;
-          ctx.font = labelFont;
-          ctx.fillText(data.isPortrait ? c.displayLabelPortrait : c.displayLabelDesktop, c.x + 24, c.y + (data.isPortrait ? 17.5 : 19.5));
-          ctx.fillStyle = text2;
-          ctx.font = metaFont;
-          ctx.fillText(c.metaLine, c.x + 14, c.y + (data.isPortrait ? 34 : 38));
-        }
-
-        ctx.fillStyle = trackBg;
-        ctx.fillRect(c.x + 14, c.y + data.cardH - 8, bw, 2);
-        ctx.fillStyle = hexAlpha(lc, isHov ? 0.95 : 0.68);
-        ctx.fillRect(c.x + 14, c.y + data.cardH - 8, bw * c.densityRatio, 2);
-      }
-      ctx.restore();
-    },
-    [],
-  );
-
-  const drawMicroLayer = useCallback(
-    (
-      ctx: CanvasRenderingContext2D,
-      snap: MicroLayoutSnapshot,
-      edges: EdgeItem[],
-      adj: Map<string, MicroAdj>,
-      cam: Cam,
-      layerAlpha: number,
-      edgeAlphaMul: number,
-      tTheme: ThemeMode,
-      selectedId: string | null,
-      hovId: string | null,
-      searchIds: Set<string> | null,
-      cone: Set<string> | null,
-      vw: number,
-      vh: number,
-      scaleMul = 1,
-      pivotScreen?: { sx: number; sy: number },
-    ) => {
-      if (layerAlpha <= 0.015) return;
-      const { isLight, edgeOut, edgeIn, baseEdge, hairline, trackBg, text1, text2, text3 } = spectralPalette(tTheme);
-      const activeId = hovId || selectedId;
-      const effScale = cam.scale * scaleMul;
-
-      // Effective screen-to-world bounds for frustum culling (ALWAYS enabled, including during transitions!)
-      let tx = cam.x;
-      let ty = cam.y;
-      if (pivotScreen && Math.abs(scaleMul - 1) > 0.001) {
-        tx = pivotScreen.sx + (cam.x - pivotScreen.sx) * scaleMul;
-        ty = pivotScreen.sy + (cam.y - pivotScreen.sy) * scaleMul;
-      }
-      const padW = 110 / Math.max(0.12, effScale);
-      const vMinX = -tx / effScale - padW;
-      const vMaxX = (vw - tx) / effScale + padW;
-      const vMinY = -ty / effScale - padW;
-      const vMaxY = (vh - ty) / effScale + padW;
-
-      const drawText = layerAlpha >= 0.16 && MICRO_H * effScale >= 12;
-      const compact = effScale < 0.62;
-      const hovAdj = hovId ? adj.get(hovId) : undefined;
-      const activeAdj = activeId ? adj.get(activeId) : undefined;
-
-      ctx.save();
-      ctx.translate(tx, ty);
-      ctx.scale(effScale, effScale);
-
-      // Column headers
-      ctx.globalAlpha = layerAlpha;
-      ctx.strokeStyle = hairline;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (const h of snap.headers) {
-        if (h.x + MICRO_W < vMinX || h.x > vMaxX) continue;
-        ctx.moveTo(h.x, 31);
-        ctx.lineTo(h.x + MICRO_W, 31);
-      }
-      ctx.stroke();
-      for (const h of snap.headers) {
-        if (h.x + MICRO_W < vMinX || h.x > vMaxX) continue;
-        ctx.fillStyle = layerColor(h.layer, tTheme);
-        ctx.beginPath();
-        ctx.arc(h.x + 4.5, 18, 3.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      if (drawText) {
-        ctx.textBaseline = "middle";
-        ctx.font = `600 12.5px ${SANS_FONT}`;
-        ctx.textAlign = "left";
-        ctx.fillStyle = text1;
-        for (const h of snap.headers) {
-          if (h.x + MICRO_W < vMinX || h.x > vMaxX) continue;
-          ctx.fillText(h.label, h.x + 14, 18);
-        }
-        ctx.font = `500 11px ${MONO_FONT}`;
-        ctx.textAlign = "right";
-        ctx.fillStyle = text3;
-        for (const h of snap.headers) {
-          if (h.x + MICRO_W < vMinX || h.x > vMaxX) continue;
-          ctx.fillText(h.countText, h.x + MICRO_W, 18);
-        }
-      }
-
-      // Edges: batch resting edges, then O(deg) incident edges
-      if (edgeAlphaMul > 0.02) {
-        if (!activeId && snap.nodesList.length <= 200) {
-          const restAlpha = layerAlpha * edgeAlphaMul * (snap.nodesList.length <= 120 ? 0.34 : 0.14);
-          if (restAlpha > 0.02) {
-            ctx.globalAlpha = restAlpha;
-            ctx.strokeStyle = baseEdge;
-            ctx.lineWidth = 1.0 / Math.max(0.5, Math.min(1.2, effScale));
-            ctx.beginPath();
-            for (const e of edges) {
-              const a = snap.positions.get(e.from);
-              const b = snap.positions.get(e.to);
-              if (!a || !b) continue;
-              const minX = a.x < b.x ? a.x : b.x;
-              const maxX = (a.x > b.x ? a.x : b.x) + MICRO_W;
-              const minY = a.y < b.y ? a.y : b.y;
-              const maxY = (a.y > b.y ? a.y : b.y) + MICRO_H;
-              if (maxX < vMinX || minX > vMaxX || maxY < vMinY || minY > vMaxY) continue;
-              traceEdgeCurve(ctx, a.x, a.y, MICRO_W, MICRO_H, b.x, b.y, MICRO_W, MICRO_H, 22);
-            }
-            ctx.stroke();
-          }
-        }
-        if (activeAdj) {
-          const dirAlpha = layerAlpha * edgeAlphaMul * 0.92;
-          ctx.lineWidth = 1.8 / Math.max(0.5, Math.min(1.2, effScale));
-          if (activeAdj.up.length > 0) {
-            ctx.globalAlpha = dirAlpha;
-            ctx.strokeStyle = edgeIn;
-            ctx.beginPath();
-            const arrows: { x2: number; y2: number; cpx2: number; cpy2: number }[] = [];
-            for (const e of activeAdj.up) {
-              const a = snap.positions.get(e.from);
-              const b = snap.positions.get(e.to);
-              if (!a || !b) continue;
-              arrows.push(traceEdgeCurve(ctx, a.x, a.y, MICRO_W, MICRO_H, b.x, b.y, MICRO_W, MICRO_H, 22));
-            }
-            ctx.stroke();
-            for (const ar of arrows) drawZoomAwareArrow(ctx, ar.x2, ar.y2, Math.atan2(ar.y2 - ar.cpy2, ar.x2 - ar.cpx2), effScale, edgeIn, dirAlpha);
-          }
-          if (activeAdj.down.length > 0) {
-            ctx.globalAlpha = dirAlpha;
-            ctx.strokeStyle = edgeOut;
-            ctx.beginPath();
-            const arrows: { x2: number; y2: number; cpx2: number; cpy2: number }[] = [];
-            for (const e of activeAdj.down) {
-              const a = snap.positions.get(e.from);
-              const b = snap.positions.get(e.to);
-              if (!a || !b) continue;
-              arrows.push(traceEdgeCurve(ctx, a.x, a.y, MICRO_W, MICRO_H, b.x, b.y, MICRO_W, MICRO_H, 22));
-            }
-            ctx.stroke();
-            for (const ar of arrows) drawZoomAwareArrow(ctx, ar.x2, ar.y2, Math.atan2(ar.y2 - ar.cpy2, ar.x2 - ar.cpx2), effScale, edgeOut, dirAlpha);
-          }
-        }
-      }
-
-      // Module cards (ZERO shadowBlur, ZERO per-card save/restore, ALWAYS frustum culled!)
-      const titleFont = `600 ${compact ? 13.5 : 11.5}px ${MONO_FONT}`;
-      const metaFont = `400 10.5px ${MONO_FONT}`;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-
-      for (const mn of snap.nodesList) {
-        if (mn.x + MICRO_W < vMinX || mn.x > vMaxX || mn.y + MICRO_H < vMinY || mn.y > vMaxY) continue;
-        const id = mn.mod.id;
-        const isSel = selectedId === id || hovId === id;
-        const inCone = !cone || cone.has(id);
-        const inSearch = !searchIds || searchIds.has(id);
-        const inHov = !hovAdj || hovAdj.neighbors.has(id);
-        const a = layerAlpha * (isSel ? 1 : inCone && inSearch && inHov ? 1 : 0.36);
-        const lc = drawCardShell(
-          ctx, mn.x, mn.y, MICRO_W, MICRO_H, mn.layer, tTheme, isSel, a,
-          isLight ? 0.075 : 0.11, isLight ? 0.15 : 0.21, 0.92,
-        );
-
-        ctx.fillStyle = lc;
-        ctx.beginPath();
-        ctx.arc(mn.x + 14, mn.y + (compact ? 26 : 18), compact ? 4 : 3.2, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (drawText) {
-          ctx.fillStyle = text1;
-          ctx.font = titleFont;
-          ctx.fillText(compact ? mn.compactLabel : mn.fullLabel, mn.x + 25, mn.y + (compact ? 26.5 : 18.5));
-          if (!compact) {
-            ctx.fillStyle = text2;
-            ctx.font = metaFont;
-            ctx.fillText(mn.metaLine, mn.x + 14, mn.y + 36);
-            ctx.fillStyle = trackBg;
-            ctx.fillRect(mn.x + 14, mn.y + 45, 208, 2);
-            ctx.fillStyle = hexAlpha(lc, isSel ? 0.92 : 0.62);
-            ctx.fillRect(mn.x + 14, mn.y + 45, 208 * mn.densityRatio, 2);
-          }
-        }
-      }
-      ctx.restore();
-    },
-    [],
-  );
+    return () => ro.disconnect();
+  }, [animateToCam, scheduleDraw]);
 
   const drawFrame = useCallback(() => {
     rafRef.current = 0;
@@ -1015,7 +508,7 @@ export function LeanSpectralGraph2D({
     lastFrameTimeRef.current = now;
     let keepAnimating = false;
 
-    // 1. Frame-rate-independent exponential wheel damping
+    // 1. Exponential wheel damping
     const wt = wheelTargetRef.current;
     if (wt) {
       const k = 1 - Math.exp(-dt / WHEEL_TAU_MS);
@@ -1032,7 +525,7 @@ export function LeanSpectralGraph2D({
       }
     }
 
-    // 2. Discrete easeOutCubic camera animation (stamped on first rAF frame!)
+    // 2. Discrete easeOutCubic camera fly animation
     const camAnim = camAnimRef.current;
     if (camAnim) {
       if (camAnim.start === 0) camAnim.start = now;
@@ -1047,208 +540,895 @@ export function LeanSpectralGraph2D({
       else keepAnimating = true;
     }
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    const st = stateRef.current;
-    const trans = transRef.current;
-
-    if (trans) {
-      if (trans.start === 0) trans.start = now;
-      const rawT = trans.dur <= 0 ? 1 : Math.min(1, (now - trans.start) / trans.dur);
-      const e = easeOutCubic(rawT);
-
-      if (trans.kind === "enter") {
-        // Pure affine optical cross-zoom: L1 expands out, L2 zooms gently into focus (zero layout thrash!)
-        const macroAlpha = Math.pow(1 - e, 1.8);
-        const microAlpha = smoothstep(0.08, 0.78, e);
-        const edgeFade = smoothstep(0.28, 1.0, e);
-        drawMacroLayer(ctx, trans.macroSnap, trans.macroCam, macroAlpha, st.theme, trans.clusterKey, 1 + e * 0.34, trans.pivotScreen);
-        drawMicroLayer(
-          ctx, trans.microSnap, trans.microEdges, trans.microAdj, trans.microCam,
-          microAlpha, edgeFade, st.theme, st.selectedModId, hoveredRef.current.modId,
-          st.searchMatchedIds, st.coneIds, w, h, 0.78 + e * 0.22, trans.pivotScreen,
-        );
-      } else {
-        // Pure affine optical zoom-out: L2 pulls back, L1 settles cleanly into frame
-        const microAlpha = Math.pow(1 - e, 1.6);
-        const edgeFade = Math.max(0, 1 - e * 1.9);
-        const macroAlpha = smoothstep(0.12, 0.85, e);
-        drawMicroLayer(
-          ctx, trans.microSnap, trans.microEdges, trans.microAdj, trans.microCam,
-          microAlpha, edgeFade, st.theme, null, null, null, null, w, h, 1 - e * 0.24, trans.pivotScreen,
-        );
-        drawMacroLayer(ctx, trans.macroSnap, trans.macroCam, macroAlpha, st.theme, null, 1.28 - e * 0.28, trans.pivotScreen);
-      }
-
-      if (rawT >= 1) {
-        camRef.current = trans.kind === "enter" ? trans.microCam : trans.macroCam;
-        transRef.current = null;
+    // 2b. Canvas pan inertia (Obsidian-style glide after releasing empty-canvas pan)
+    const inertia = panInertiaRef.current;
+    if (inertia && !camAnim) {
+      camRef.current = {
+        ...camRef.current,
+        x: camRef.current.x + inertia.vx * dt,
+        y: camRef.current.y + inertia.vy * dt,
+      };
+      const decay = Math.exp(-dt / PAN_DECAY_TAU_MS);
+      inertia.vx *= decay;
+      inertia.vy *= decay;
+      if (Math.hypot(inertia.vx, inertia.vy) < 0.015) {
+        panInertiaRef.current = null;
       } else {
         keepAnimating = true;
       }
-    } else if (st.showMacroClusters && st.macroClusterData) {
-      drawMacroLayer(ctx, st.macroClusterData, camRef.current, 1, st.theme, hoveredRef.current.macroKey);
-    } else {
-      drawMicroLayer(
-        ctx, st.microSnap, st.renderedMicroEdges, st.microAdj, camRef.current,
-        1, 1, st.theme, st.selectedModId, hoveredRef.current.modId, st.searchMatchedIds, st.coneIds, w, h,
-      );
     }
+
+    const st = stateRef.current;
+    const { layout: lay, adj: adjacency } = st;
+
+    // 2c. Node / hierarchy release fling momentum + elastic neighbor springs
+    const mom = nodeMomentumRef.current;
+    const dirtyPhysicsIds: string[] = [];
+    let physicsActiveHid: string | undefined;
+    if (mom.flung) {
+      const fl = mom.flung;
+      const dx = fl.vx * dt;
+      const dy = fl.vy * dt;
+      if (fl.kind === "atomic") {
+        const curP = draggedOffsetsRef.current.get(fl.id) ?? lay.nodePositions[fl.id];
+        if (curP) {
+          draggedOffsetsRef.current.set(fl.id, { x: curP.x + dx, y: curP.y + dy });
+          dirtyPhysicsIds.push(fl.id);
+          physicsActiveHid = lay.nodeById.get(fl.id)?.hierarchyNodeId;
+        }
+      } else if (fl.descendantIds && fl.descendantIds.length > 0) {
+        for (const mid of fl.descendantIds) {
+          const curP = draggedOffsetsRef.current.get(mid) ?? lay.nodePositions[mid];
+          if (curP) {
+            draggedOffsetsRef.current.set(mid, { x: curP.x + dx, y: curP.y + dy });
+          }
+        }
+        dirtyPhysicsIds.push(...fl.descendantIds);
+        physicsActiveHid = fl.id;
+      }
+      const decay = Math.exp(-dt / FLING_DECAY_TAU_MS);
+      fl.vx *= decay;
+      fl.vy *= decay;
+      if (Math.hypot(fl.vx, fl.vy) < 0.012) {
+        mom.flung = null;
+      } else {
+        keepAnimating = true;
+      }
+    }
+
+    if (mom.springs.size > 0) {
+      const isDragging = mom.draggingAtomicId !== null;
+      const stiffness = isDragging ? SPRING_STIFFNESS_DRAG : SPRING_STIFFNESS_SETTLE;
+      const damping = Math.exp(-dt / SPRING_DAMP_TAU_MS);
+      for (const [nid, sp] of mom.springs) {
+        const tx = isDragging ? sp.targetX : sp.restX;
+        const ty = isDragging ? sp.targetY : sp.restY;
+        const ax = (tx - sp.curX) * stiffness;
+        const ay = (ty - sp.curY) * stiffness;
+        sp.vx = (sp.vx + ax * dt) * damping;
+        sp.vy = (sp.vy + ay * dt) * damping;
+        sp.curX += sp.vx * dt;
+        sp.curY += sp.vy * dt;
+        const dist = Math.hypot(tx - sp.curX, ty - sp.curY);
+        const spd = Math.hypot(sp.vx, sp.vy);
+        if (!isDragging && spd < 0.012 && dist < 0.35) {
+          draggedOffsetsRef.current.set(nid, { x: sp.restX, y: sp.restY });
+          mom.springs.delete(nid);
+        } else {
+          draggedOffsetsRef.current.set(nid, { x: sp.curX, y: sp.curY });
+          keepAnimating = true;
+        }
+        dirtyPhysicsIds.push(nid);
+      }
+    }
+
+    if (dirtyPhysicsIds.length > 0) {
+      const dirtySet = collectDirtyHierarchyIds(lay.hierarchy, dirtyPhysicsIds, lay.nodeById);
+      liveBoundsRef.current = recomputeDynamicLeanBounds(
+        lay.hierarchy, lay.rootId, lay.nodeById, getAtomicPos, liveBoundsRef.current, dirtySet,
+      );
+      if (physicsActiveHid && mom.flung) {
+        const colRes = resolveLeanHierarchyCollisions(
+          lay.hierarchy, lay.rootId, physicsActiveHid, lay.nodeById, getAtomicPos, liveBoundsRef.current,
+        );
+        for (const [mid, p] of colRes.displacedAtomics) draggedOffsetsRef.current.set(mid, p);
+        liveBoundsRef.current = colRes.hierarchyBounds;
+      }
+    }
+    const pal = atlasPalette(st.theme);
+    const cam = camRef.current;
+    const reduced = prefersReducedMotion();
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    if (lay.nodes.length === 0) {
+      lastFrameTimeRef.current = 0;
+      return;
+    }
+
+    // Resolve semantic zoom expanded set anchored to static bounds (zero drag flicker)
+    const expanded = new Set<string>([lay.rootId]);
+    const forced = new Set<string>([lay.rootId]);
+    let curDrill: string | null = st.drillRootId;
+    while (curDrill && lay.hierarchy[curDrill]) {
+      forced.add(curDrill);
+      curDrill = lay.hierarchy[curDrill]!.parentId;
+    }
+    const walkExpand = (hid: string) => {
+      const node = lay.hierarchy[hid];
+      if (!node) return;
+      if (hid !== lay.rootId) {
+        let shouldExpand = false;
+        if (forced.has(hid)) shouldExpand = true;
+        else if (st.lodMode === "expanded") shouldExpand = true;
+        else if (st.lodMode === "collapsed") shouldExpand = false;
+        else {
+          const sb = lay.hierarchyBounds[hid];
+          const screenR = (sb?.radius ?? 60) * cam.scale;
+          const threshold = DEPTH_EXPAND_PX[node.depth] ?? 100;
+          shouldExpand = screenR >= threshold;
+        }
+        if (!shouldExpand) return;
+        expanded.add(hid);
+      }
+      for (const cid of node.childNodeIds) walkExpand(cid);
+    };
+    walkExpand(lay.rootId);
+
+    // Keep selected module's ancestor chain visible when selected
+    if (st.selectedModId && lay.nodeById.has(st.selectedModId)) {
+      let ph: string | null | undefined = lay.nodeById.get(st.selectedModId)!.hierarchyNodeId;
+      while (ph && lay.hierarchy[ph]) {
+        expanded.add(ph);
+        ph = lay.hierarchy[ph]!.parentId;
+      }
+    }
+
+    const cut = projectLeanAtlasCut(lay.hierarchy, expanded, lay.edges, lay.rootId, lay.nodeById);
+    const liveBounds = liveBoundsRef.current;
+
+    // Smooth fade-in tracking for newly revealed frontier items
+    const nextFrontier = new Set<string>([...cut.visibleAtomicIds, ...cut.visibleSuperNodeIds, ...expanded]);
+    const prevFrontier = prevFrontierRef.current;
+    const fadeMap = lodFadeRef.current;
+    for (const id of nextFrontier) {
+      if (!prevFrontier.has(id) && prevFrontier.size > 0 && !reduced) {
+        fadeMap.set(id, now);
+      }
+    }
+    prevFrontierRef.current = nextFrontier;
+    const itemAlpha = (id: string): number => {
+      if (reduced) return 1;
+      const start = fadeMap.get(id);
+      if (start === undefined) return 1;
+      const p = (now - start) / LOD_FADE_MS;
+      if (p >= 1) {
+        fadeMap.delete(id);
+        return 1;
+      }
+      keepAnimating = true;
+      return easeOutCubic(Math.max(0, p));
+    };
+
+    // Map frontier IDs to world position & parent cluster centroid for true hierarchical bundling
+    const frontierPos = new Map<string, Point2D>();
+    const frontierCentroid = new Map<string, Point2D>();
+    for (const sid of cut.visibleSuperNodeIds) {
+      const b = liveBounds[sid] ?? lay.hierarchyBounds[sid];
+      const hn = lay.hierarchy[sid];
+      if (b) {
+        frontierPos.set(sid, { x: b.x, y: b.y });
+        if (hn && hn.kind === "namespace" && hn.parentId) {
+          const pb = liveBounds[hn.parentId] ?? lay.hierarchyBounds[hn.parentId];
+          frontierCentroid.set(sid, pb ? { x: pb.x, y: pb.y } : { x: b.x, y: b.y });
+        } else {
+          frontierCentroid.set(sid, { x: b.x, y: b.y });
+        }
+      }
+    }
+    for (const mid of cut.visibleAtomicIds) {
+      const p = draggedOffsetsRef.current.get(mid) ?? lay.nodePositions[mid];
+      const n = lay.nodeById.get(mid);
+      if (p) frontierPos.set(mid, p);
+      if (n) {
+        const cb = liveBounds[n.hierarchyNodeId] ?? lay.hierarchyBounds[n.hierarchyNodeId];
+        if (cb) frontierCentroid.set(mid, { x: cb.x, y: cb.y });
+      }
+    }
+    const layerCentroid = (layer: ModuleLayer): Point2D | null => {
+      const b = liveBounds[`h:layer:${layer}`] ?? lay.hierarchyBounds[`h:layer:${layer}`];
+      return b ? { x: b.x, y: b.y } : null;
+    };
+
+    const hov = hoveredRef.current;
+    const focusAtomicId = hov?.kind === "atomic" ? hov.id : st.selectedModId;
+    const focusFrontierId =
+      hov?.kind === "atomic" || hov?.kind === "super"
+        ? hov.id
+        : st.selectedModId ?? st.selectedHierarchyId;
+    const focusNeighbors = new Set<string>();
+    if (focusFrontierId) {
+      focusNeighbors.add(focusFrontierId);
+      for (const e of cut.visibleAtomicEdges) {
+        if (e.from === focusFrontierId) focusNeighbors.add(e.to);
+        if (e.to === focusFrontierId) focusNeighbors.add(e.from);
+      }
+      for (const ae of cut.aggregatedEdges) {
+        if (ae.source === focusFrontierId) focusNeighbors.add(ae.target);
+        if (ae.target === focusFrontierId) focusNeighbors.add(ae.source);
+      }
+    }
+
+    const hasSearch = st.searchMatchedIds !== null;
+    const searchSet = st.searchMatchedIds;
+    const searchFrontierSet = searchSet
+      ? new Set([...searchSet].map((id) => cut.atomicToFrontierId[id]).filter(Boolean))
+      : null;
+
+    const drillDescSet =
+      st.drillRootId !== lay.rootId && lay.hierarchy[st.drillRootId]
+        ? new Set(lay.hierarchy[st.drillRootId]!.descendantIds)
+        : null;
+
+    const grid = hitGridRef.current;
+    grid.clear();
+    const territoryHits: HitTarget[] = [];
+
+    const padW = 140 / Math.max(0.14, cam.scale);
+    const vMinX = -cam.x / cam.scale - padW;
+    const vMaxX = (w - cam.x) / cam.scale + padW;
+    const vMinY = -cam.y / cam.scale - padW;
+    const vMaxY = (h - cam.y) / cam.scale + padW;
+    const inView = (x: number, y: number, r = 0) => x + r >= vMinX && x - r <= vMaxX && y + r >= vMinY && y - r <= vMaxY;
+
+    const labelCandidates: LabelCandidate[] = [];
+    const placedObstacles: Array<{ x: number; y: number; r: number }> = [];
+
+    ctx.save();
+    ctx.translate(cam.x, cam.y);
+    ctx.scale(cam.scale, cam.scale);
+
+    // 1. Expanded Hierarchy Territory Containers
+    for (const hid of expanded) {
+      if (hid === lay.rootId) continue;
+      const hn = lay.hierarchy[hid];
+      const b = liveBounds[hid] ?? lay.hierarchyBounds[hid];
+      if (!hn || !b || !inView(b.x, b.y, b.radius)) continue;
+
+      const fade = itemAlpha(hid);
+      const col = hn.layer === "all" ? pal.edgeIn : layerColor(hn.layer, st.theme);
+      const isSel = st.selectedHierarchyId === hid || st.drillRootId === hid;
+      const isHov = hov?.kind === "territory" && hov.id === hid;
+      const outOfDrill = drillDescSet !== null && !hn.descendantIds.some((id) => drillDescSet.has(id));
+      const noSearchHit = hasSearch && searchSet !== null && !hn.descendantIds.some((id) => searchSet.has(id));
+      const dimMul = outOfDrill || noSearchHit ? 0.3 : 1;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+      ctx.fillStyle = col;
+      // In default fit view, keep layer containers calm while giving namespace clusters crisp halo
+      ctx.globalAlpha = fade * (hn.kind === "layer" ? pal.terrFillAlpha * 0.55 : pal.terrFillAlpha) * dimMul;
+      ctx.fill();
+
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = fade * (isSel || isHov ? 0.74 : pal.terrStrokeAlpha * 0.85) * dimMul;
+      ctx.lineWidth = (isSel || isHov ? 1.9 : hn.kind === "layer" ? 1.45 : 1.05) / cam.scale;
+      if (hn.kind === "namespace") ctx.setLineDash([5 / cam.scale, 4 / cam.scale]);
+      ctx.stroke();
+      ctx.restore();
+
+      const yLabelWorld = b.y - b.radius + (hn.depth === 1 ? 8 : 11) / cam.scale;
+      territoryHits.push({
+        kind: "territory",
+        id: hid,
+        x: b.x,
+        y: yLabelWorld + 6 / cam.scale,
+        r: Math.max(22 / cam.scale, Math.min(54 / cam.scale, b.radius * 0.36)),
+      });
+
+      const fs = hn.depth === 1 ? 12.5 : 11;
+      labelCandidates.push({
+        id: `terr:${hid}`,
+        text: `${hn.label} (${hn.moduleCount})`,
+        x: b.x * cam.scale + cam.x,
+        y: yLabelWorld * cam.scale + cam.y,
+        font: `600 ${fs}px ${SANS_FONT}`,
+        fontSize: fs,
+        color: dimMul < 1 ? pal.labelMuted : pal.labelText,
+        priority: (hn.depth === 1 ? 620 : 480) + (isSel || isHov ? 140 : 0),
+        align: "center",
+        baseline: "top",
+        skipObstacles: true,
+      });
+    }
+    territoryHitsRef.current = territoryHits;
+
+    // 2. Aggregated Super-Edges across collapsed frontier (balanced per layer-pair quota, zero midpoint numbers)
+    let ambientSuperList = cut.aggregatedEdges;
+    if (!focusFrontierId && !hasSearch && cut.aggregatedEdges.length > 48) {
+      const buckets = new Map<string, typeof cut.aggregatedEdges>();
+      for (const ae of cut.aggregatedEdges) {
+        const sL = lay.hierarchy[ae.source]?.layer ?? lay.nodeById.get(ae.source)?.layer ?? "impl";
+        const tL = lay.hierarchy[ae.target]?.layer ?? lay.nodeById.get(ae.target)?.layer ?? "impl";
+        const key = `${sL}->${tL}`;
+        let list = buckets.get(key);
+        if (!list) {
+          list = [];
+          buckets.set(key, list);
+        }
+        list.push(ae);
+      }
+      const picked: typeof cut.aggregatedEdges = [];
+      const leftovers: typeof cut.aggregatedEdges = [];
+      for (const list of buckets.values()) {
+        list.sort((a, b) => b.edgeCount - a.edgeCount);
+        picked.push(...list.slice(0, 12));
+        leftovers.push(...list.slice(12));
+      }
+      if (picked.length < 48 && leftovers.length > 0) {
+        leftovers.sort((a, b) => b.edgeCount - a.edgeCount);
+        picked.push(...leftovers.slice(0, 48 - picked.length));
+      }
+      ambientSuperList = picked.slice(0, 48);
+    }
+    const superEdgesToDraw = focusFrontierId || hasSearch ? cut.aggregatedEdges : ambientSuperList;
+    for (const ae of superEdgesToDraw) {
+      const ps = frontierPos.get(ae.source);
+      const pt = frontierPos.get(ae.target);
+      if (!ps || !pt) continue;
+      if (!inView(ps.x, ps.y, 40) && !inView(pt.x, pt.y, 40)) continue;
+
+      const isFocused = focusFrontierId !== null && (ae.source === focusFrontierId || ae.target === focusFrontierId);
+      const isOut = focusFrontierId !== null && ae.source === focusFrontierId;
+      const isSearchEdge = hasSearch && searchFrontierSet !== null && (searchFrontierSet.has(ae.source) || searchFrontierSet.has(ae.target));
+
+      const curve = computeBundledCurve(
+        ps.x, ps.y, pt.x, pt.y,
+        frontierCentroid.get(ae.source) ?? null,
+        frontierCentroid.get(ae.target) ?? null,
+        isFocused ? 0.24 : 0.72,
+        ae.source < ae.target ? 1 : -1,
+      );
+      const color = isFocused ? (isOut ? pal.edgeOut : pal.edgeIn) : layerColor(ae.dominantLayer, st.theme);
+      const baseLineW = Math.min(2.2, 0.8 + Math.sqrt(ae.edgeCount) * 0.36);
+      const lineW = (isFocused ? Math.max(1.8, baseLineW) : baseLineW) / cam.scale;
+      const alpha = isFocused
+        ? 0.92
+        : focusFrontierId || (hasSearch && !isSearchEdge)
+          ? 0.05
+          : Math.min(0.24, 0.08 + Math.sqrt(ae.edgeCount) * 0.025);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(ps.x, ps.y);
+      ctx.bezierCurveTo(curve.cp1.x, curve.cp1.y, curve.cp2.x, curve.cp2.y, pt.x, pt.y);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = lineW;
+      ctx.stroke();
+
+      if (isFocused) {
+        const tgtSuper = lay.hierarchy[ae.target];
+        const tgtR = tgtSuper ? superNodeScreenRadius(tgtSuper, cam.scale) / cam.scale : 10;
+        const dist = Math.hypot(pt.x - ps.x, pt.y - ps.y) || 1;
+        const tArrow = Math.max(0.55, 1 - (tgtR + 4 / cam.scale) / dist);
+        const apt = evalCubicBezier(ps.x, ps.y, curve.cp1.x, curve.cp1.y, curve.cp2.x, curve.cp2.y, pt.x, pt.y, tArrow);
+        const aang = evalCubicTangentAngle(ps.x, ps.y, curve.cp1.x, curve.cp1.y, curve.cp2.x, curve.cp2.y, pt.x, pt.y, tArrow);
+        drawZoomAwareArrow(ctx, apt.x, apt.y, aang, cam.scale, color, 0.94, 7);
+      }
+      ctx.restore();
+    }
+
+    // 3. Atomic Bundled Edges (unbundle smoothly when a node is hovered/selected)
+    const cullAmbient = cut.visibleAtomicEdges.length > 260;
+    const ambientStride = cullAmbient ? Math.ceil(cut.visibleAtomicEdges.length / 220) : 1;
+    const coneSet = st.coneIds;
+
+      // Pass 3a: Ambient resting edges (uniformly sampled on huge views so cross-layer edges stay crisp & fast)
+    if (!focusAtomicId) {
+      ctx.save();
+      for (let i = 0; i < cut.visibleAtomicEdges.length; i++) {
+        const e = cut.visibleAtomicEdges[i]!;
+        const isSearchEdge = hasSearch && searchSet !== null && (searchSet.has(e.from) || searchSet.has(e.to));
+        if (cullAmbient && !isSearchEdge && i % ambientStride !== 0) continue;
+
+        const ps = frontierPos.get(e.from);
+        const pt = frontierPos.get(e.to);
+        if (!ps || !pt) continue;
+        if (!inView(ps.x, ps.y, 40) && !inView(pt.x, pt.y, 40)) continue;
+
+        const sn = e.crossLayer ? lay.nodeById.get(e.from) : undefined;
+        const tn = e.crossLayer ? lay.nodeById.get(e.to) : undefined;
+        const cS = sn ? (layerCentroid(sn.layer) ?? frontierCentroid.get(e.from) ?? null) : (frontierCentroid.get(e.from) ?? null);
+        const cT = tn ? (layerCentroid(tn.layer) ?? frontierCentroid.get(e.to) ?? null) : (frontierCentroid.get(e.to) ?? null);
+        const curve = computeBundledCurve(
+          ps.x, ps.y, pt.x, pt.y,
+          cS,
+          cT,
+          e.crossLayer ? 0.72 : 0.6,
+          e.from < e.to ? 1 : -1,
+        );
+        ctx.beginPath();
+        ctx.moveTo(ps.x, ps.y);
+        ctx.bezierCurveTo(curve.cp1.x, curve.cp1.y, curve.cp2.x, curve.cp2.y, pt.x, pt.y);
+
+        if (hasSearch && !isSearchEdge) {
+          ctx.strokeStyle = pal.edgeDim;
+          ctx.globalAlpha = 0.5;
+          ctx.lineWidth = 0.65 / cam.scale;
+        } else if (sn && tn) {
+          const grad = ctx.createLinearGradient(ps.x, ps.y, pt.x, pt.y);
+          grad.addColorStop(0, layerColor(sn.layer, st.theme));
+          grad.addColorStop(1, layerColor(tn.layer, st.theme));
+          ctx.strokeStyle = grad;
+          ctx.globalAlpha = isSearchEdge ? 0.5 : cullAmbient ? 0.11 : 0.24;
+          ctx.lineWidth = (isSearchEdge ? 1.2 : 0.85) / cam.scale;
+        } else {
+          ctx.strokeStyle = pal.edgeBase;
+          ctx.globalAlpha = isSearchEdge ? 0.5 : cullAmbient ? 0.15 : 0.28;
+          ctx.lineWidth = 0.8 / cam.scale;
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      // Pass 3b: Faint context edges + vivid unbundled upstream (霜青) / downstream (碧玉) arcs
+      ctx.save();
+      ctx.strokeStyle = pal.edgeDim;
+      ctx.lineWidth = 0.65 / cam.scale;
+      ctx.beginPath();
+      for (let i = 0; i < cut.visibleAtomicEdges.length; i += Math.max(1, ambientStride)) {
+        const e = cut.visibleAtomicEdges[i]!;
+        if (e.from === focusAtomicId || e.to === focusAtomicId) continue;
+        if (st.selectedModId === focusAtomicId && coneSet && coneSet.has(e.from) && coneSet.has(e.to)) continue;
+        const ps = frontierPos.get(e.from);
+        const pt = frontierPos.get(e.to);
+        if (!ps || !pt || (!inView(ps.x, ps.y, 40) && !inView(pt.x, pt.y, 40))) continue;
+        const curve = computeBundledCurve(
+          ps.x, ps.y, pt.x, pt.y,
+          frontierCentroid.get(e.from) ?? null,
+          frontierCentroid.get(e.to) ?? null,
+          0.58,
+          e.from < e.to ? 1 : -1,
+        );
+        ctx.moveTo(ps.x, ps.y);
+        ctx.bezierCurveTo(curve.cp1.x, curve.cp1.y, curve.cp2.x, curve.cp2.y, pt.x, pt.y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Transitive cone soft glow (if selected node has indirect edges)
+      if (coneSet && st.selectedModId === focusAtomicId) {
+        ctx.save();
+        for (const e of cut.visibleAtomicEdges) {
+          if (e.from === focusAtomicId || e.to === focusAtomicId) continue;
+          if (!coneSet.has(e.from) || !coneSet.has(e.to)) continue;
+          const ps = frontierPos.get(e.from);
+          const pt = frontierPos.get(e.to);
+          if (!ps || !pt) continue;
+          const curve = computeBundledCurve(
+            ps.x, ps.y, pt.x, pt.y,
+            frontierCentroid.get(e.from) ?? null,
+            frontierCentroid.get(e.to) ?? null,
+            0.32,
+            e.from < e.to ? 1 : -1,
+          );
+          ctx.beginPath();
+          ctx.moveTo(ps.x, ps.y);
+          ctx.bezierCurveTo(curve.cp1.x, curve.cp1.y, curve.cp2.x, curve.cp2.y, pt.x, pt.y);
+          ctx.strokeStyle = pal.edgeBase;
+          ctx.globalAlpha = 0.42;
+          ctx.lineWidth = 1.1 / cam.scale;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Direct unbundled incident edges
+      const directEdges = [
+        ...(adjacency.up.get(focusAtomicId) || []).map((e) => ({ e, color: pal.edgeIn })),
+        ...(adjacency.down.get(focusAtomicId) || []).map((e) => ({ e, color: pal.edgeOut })),
+      ];
+      ctx.save();
+      for (const { e, color } of directEdges) {
+        const fs = cut.atomicToFrontierId[e.from];
+        const ft = cut.atomicToFrontierId[e.to];
+        if (!fs || !ft || fs !== e.from || ft !== e.to) continue;
+        const ps = frontierPos.get(fs);
+        const pt = frontierPos.get(ft);
+        if (!ps || !pt) continue;
+
+        const curve = computeBundledCurve(
+          ps.x, ps.y, pt.x, pt.y,
+          frontierCentroid.get(fs) ?? null,
+          frontierCentroid.get(ft) ?? null,
+          0.18,
+          e.from < e.to ? 1 : -1,
+        );
+        ctx.beginPath();
+        ctx.moveTo(ps.x, ps.y);
+        ctx.bezierCurveTo(curve.cp1.x, curve.cp1.y, curve.cp2.x, curve.cp2.y, pt.x, pt.y);
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.92;
+        ctx.lineWidth = 1.85 / cam.scale;
+        ctx.stroke();
+
+        const targetNode = lay.nodeById.get(e.to);
+        const tr = targetNode ? getLeanAtomicRadius(targetNode) + 3 : 8;
+        const dist = Math.hypot(pt.x - ps.x, pt.y - ps.y) || 1;
+        const tArrow = Math.max(0.55, 1 - tr / dist);
+        const apt = evalCubicBezier(ps.x, ps.y, curve.cp1.x, curve.cp1.y, curve.cp2.x, curve.cp2.y, pt.x, pt.y, tArrow);
+        const aang = evalCubicTangentAngle(ps.x, ps.y, curve.cp1.x, curve.cp1.y, curve.cp2.x, curve.cp2.y, pt.x, pt.y, tArrow);
+        drawZoomAwareArrow(ctx, apt.x, apt.y, aang, cam.scale, color, 0.96, 6.2);
+      }
+      ctx.restore();
+    }
+
+    // 4. Collapsed Super-Nodes
+    for (const sid of cut.visibleSuperNodeIds) {
+      const hn = lay.hierarchy[sid];
+      const pos = frontierPos.get(sid);
+      if (!hn || !pos || !inView(pos.x, pos.y, 48)) continue;
+
+      const fade = itemAlpha(sid);
+      const r = superNodeScreenRadius(hn, cam.scale) / cam.scale;
+      const sx = pos.x * cam.scale + cam.x;
+      const sy = pos.y * cam.scale + cam.y;
+      const rScreen = r * cam.scale;
+      const col = hn.layer === "all" ? pal.edgeIn : layerColor(hn.layer, st.theme);
+      const isSel = st.selectedHierarchyId === sid;
+      const isHov = hov?.kind === "super" && hov.id === sid;
+      const isSearchMatch = Boolean(hasSearch && searchFrontierSet?.has(sid));
+      const outOfDrill = drillDescSet !== null && !hn.descendantIds.some((id) => drillDescSet.has(id));
+      const dimmed =
+        outOfDrill ||
+        (hasSearch
+          ? !isSearchMatch
+          : focusFrontierId !== null && !focusNeighbors.has(sid));
+
+      ctx.save();
+      // Outer planetary halo
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, r + (isSel || isHov || isSearchMatch ? 8 : 5) / cam.scale, 0, Math.PI * 2);
+      ctx.fillStyle = isSearchMatch ? pal.searchRing : col;
+      ctx.globalAlpha = fade * (dimmed ? 0.05 : isSearchMatch ? 0.28 : isSel || isHov ? 0.26 : 0.14);
+      ctx.fill();
+
+      // Core disc
+      ctx.globalAlpha = fade * (dimmed ? 0.24 : 0.94);
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = col;
+      ctx.fill();
+      ctx.strokeStyle = isSearchMatch ? pal.searchRing : pal.nodeStroke;
+      ctx.lineWidth = (isSel || isHov || isSearchMatch ? 2.4 : 1.6) / cam.scale;
+      ctx.stroke();
+
+      // Cohesion progress arc (screen-space crisp stroke)
+      if (hn.cohesion > 0.05 && !dimmed) {
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, r + 3 / cam.scale, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * hn.cohesion);
+        ctx.strokeStyle = hexAlpha(col, 0.85);
+        ctx.lineWidth = 1.6 / cam.scale;
+        ctx.stroke();
+      }
+
+      // Module count inside disc (screen-space crisp sizing)
+      ctx.globalAlpha = fade * (dimmed ? 0.45 : 1);
+      ctx.font = `700 ${Math.max(9.5, Math.min(12, rScreen * 0.62)) / cam.scale}px ${MONO_FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = pal.nodeStroke;
+      ctx.fillText(String(hn.moduleCount), pos.x, pos.y + 0.5 / cam.scale);
+      ctx.restore();
+
+      placedObstacles.push({ x: sx, y: sy, r: rScreen + 1 });
+      grid.insert({ kind: "super", id: sid, x: pos.x, y: pos.y, r: r + 5 / cam.scale });
+
+      labelCandidates.push({
+        id: `super:${sid}`,
+        text: hn.label,
+        x: sx,
+        y: sy + rScreen + 4,
+        font: `600 12px ${SANS_FONT}`,
+        fontSize: 12,
+        color: dimmed ? pal.labelMuted : pal.labelText,
+        priority: isSel || isHov ? 960 : isSearchMatch ? 920 : 600 + hn.moduleCount,
+        align: "center",
+        baseline: "top",
+        skipObstacles: true,
+      });
+    }
+
+    // 5. Atomic Module Discs
+    const activeNeighbors = focusAtomicId ? adjacency.neighbors.get(focusAtomicId) : null;
+    for (const mid of cut.visibleAtomicIds) {
+      const n: LeanAtlasNode | undefined = lay.nodeById.get(mid);
+      const pos = frontierPos.get(mid);
+      if (!n || !pos || !inView(pos.x, pos.y, 24)) continue;
+
+      const fade = itemAlpha(mid);
+      const r = getLeanAtomicRadius(n);
+      const col = layerColor(n.layer, st.theme);
+      const isSel = st.selectedModId === mid;
+      const isHov = hov?.kind === "atomic" && hov.id === mid;
+      const isSearchMatch = Boolean(hasSearch && searchSet?.has(mid));
+      const isBridge = n.bridgeScore >= 0.35;
+      const outOfDrill = drillDescSet !== null && !drillDescSet.has(mid);
+      const inFocusChain =
+        !focusAtomicId ||
+        Boolean(activeNeighbors?.has(mid)) ||
+        Boolean(st.selectedModId === focusAtomicId && coneSet?.has(mid));
+      const dimmed = outOfDrill || (hasSearch ? !isSearchMatch : !inFocusChain);
+
+      ctx.save();
+      if (isSel || isHov || isSearchMatch || (!dimmed && n.importance > 0.65)) {
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, r + (isSel || isHov || isSearchMatch ? 5.5 : 3.2) / cam.scale, 0, Math.PI * 2);
+        ctx.fillStyle = isSearchMatch ? pal.searchRing : col;
+        ctx.globalAlpha = fade * (dimmed ? 0.05 : isSearchMatch ? 0.32 : isSel || isHov ? 0.3 : 0.16);
+        ctx.fill();
+      }
+
+      ctx.globalAlpha = fade * (dimmed ? 0.2 : 1);
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = col;
+      ctx.fill();
+
+      ctx.strokeStyle = isSearchMatch || isSel ? pal.searchRing : pal.nodeStroke;
+      ctx.lineWidth = (isSel || isHov || isSearchMatch ? 2.1 : 1.25) / cam.scale;
+      ctx.stroke();
+
+      // Subtle outer ring on cross-namespace bridge hubs
+      if (isBridge && !dimmed) {
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, r + 2.4 / cam.scale, 0, Math.PI * 2);
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = fade * 0.55;
+        ctx.lineWidth = 0.85 / cam.scale;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      grid.insert({ kind: "atomic", id: mid, x: pos.x, y: pos.y, r: Math.max(r + 4 / cam.scale, 8 / cam.scale) });
+
+      const fs = isSel || isHov ? 11.8 : 10.5;
+      const sx = pos.x * cam.scale + cam.x;
+      const sy = pos.y * cam.scale + cam.y;
+      const showAtomLabel = isSel || isHov || isSearchMatch || cam.scale >= 0.72 || (n.importance >= 0.7 && cam.scale >= 0.36);
+      if (showAtomLabel) {
+        labelCandidates.push({
+          id: `atom:${mid}`,
+          text: n.shortName,
+          x: sx,
+          y: sy + Math.max(5, r * cam.scale) + 3.5,
+          font: `${isSel || isHov ? 600 : 500} ${fs}px ${MONO_FONT}`,
+          fontSize: fs,
+          color: dimmed ? pal.labelMuted : pal.labelText,
+          priority: isSel || isHov ? 1000 : isSearchMatch ? 940 : inFocusChain && focusAtomicId ? 760 : 200 + n.importance * 220,
+          align: "center",
+          baseline: "top",
+        });
+      }
+    }
+
+    ctx.restore();
+
+    // 6. Strictly Collision-Free Screen-Space Labels (cached measureText + avoiding super-node discs)
+    const widthCache = labelWidthCacheRef.current;
+    const placed = placeLabelsCollisionFree(labelCandidates, {
+      maxLabels: 96,
+      padding: 5,
+      viewport: { width: w, height: h },
+      obstacles: placedObstacles,
+      measureText: (text, font) => {
+        const key = `${font}|${text}`;
+        let mw = widthCache.get(key);
+        if (mw === undefined) {
+          ctx.font = font;
+          mw = ctx.measureText(text).width;
+          if (widthCache.size >= 1024) widthCache.clear();
+          widthCache.set(key, mw);
+        }
+        return mw;
+      },
+    });
+    ctx.save();
+    for (const lbl of placed) {
+      ctx.font = lbl.font;
+      ctx.textAlign = lbl.align ?? "center";
+      ctx.textBaseline = lbl.baseline ?? "top";
+      drawTextWithHalo(ctx, lbl.text, lbl.x, lbl.y, lbl.color, pal.labelHalo, 3.2);
+    }
+    ctx.restore();
 
     if (keepAnimating) scheduleDraw();
     else lastFrameTimeRef.current = 0;
-  }, [drawMacroLayer, drawMicroLayer, scheduleDraw]);
+  }, [scheduleDraw]);
   drawFrameRef.current = drawFrame;
 
-  const triggerDrillIntoCluster = useCallback(
-    (cluster: MacroCluster | null) => {
-      const mData = stateRef.current.macroClusterData;
-      if (!mData) return;
-      const { w, h } = sizeRef.current;
-      const macroCam = { ...camRef.current };
-      const pivotScreen = cluster
-        ? { sx: macroCam.x + cluster.cx * macroCam.scale, sy: macroCam.y + cluster.cy * macroCam.scale }
-        : { sx: w * 0.5, sy: h * 0.5 };
-      const targetMods = cluster
-        ? stateRef.current.visibleModules.filter(m => cluster.modIds.includes(m.id))
-        : stateRef.current.visibleModules;
-      const targetSnap = cluster ? computeMicroLayout(targetMods) : stateRef.current.fullMicroSnap;
-      const targetEdges = cluster && targetMods.length <= 120
-        ? sampleImportEdges(buildModuleImportEdges(targetMods), null, 180, 150)
-        : stateRef.current.renderedMicroEdges;
-      const targetAdj = cluster ? buildMicroAdjacency(targetEdges) : stateRef.current.microAdj;
-      const microCam = computeMicroFitCam(targetSnap, w, h, !cluster);
-      wheelTargetRef.current = null;
-      camAnimRef.current = null;
-      camRef.current = microCam;
-      transRef.current = {
-        kind: "enter",
-        start: 0, // stamped cleanly on first rAF frame!
-        dur: prefersReducedMotion() ? 0 : ENTER_DUR_MS,
-        clusterKey: cluster?.key || null,
-        pivotScreen,
-        macroCam,
-        microCam,
-        macroSnap: mData,
-        microSnap: targetSnap,
-        microEdges: targetEdges,
-        microAdj: targetAdj,
-      };
-      hoveredRef.current = { macroKey: null, modId: null };
-      lastSemanticSwitchRef.current = performance.now();
-      if (cluster) setFocusedCluster({ key: cluster.key, label: cluster.label, modIds: new Set(cluster.modIds) });
-      setForceMacro(false);
-      onSelectModId(null);
-      scheduleDraw();
-    },
-    [onSelectModId, scheduleDraw],
-  );
-
-  const triggerDrillOutToMacro = useCallback(() => {
-    const mData = stateRef.current.macroClusterData;
-    if (!mData) return;
-    const { w, h } = sizeRef.current;
-    const macroCam = computeMacroFitCam(mData, w, h);
-    const originCluster = stateRef.current.focusedCluster?.key ? mData.byKey.get(stateRef.current.focusedCluster.key) : undefined;
-    const pivotScreen = originCluster
-      ? { sx: macroCam.x + originCluster.cx * macroCam.scale, sy: macroCam.y + originCluster.cy * macroCam.scale }
-      : { sx: w * 0.5, sy: h * 0.5 };
-    wheelTargetRef.current = null;
-    camAnimRef.current = null;
-    transRef.current = {
-      kind: "exit",
-      start: 0, // stamped cleanly on first rAF frame!
-      dur: prefersReducedMotion() ? 0 : EXIT_DUR_MS,
-      clusterKey: stateRef.current.focusedCluster?.key || null,
-      pivotScreen,
-      macroCam,
-      microCam: { ...camRef.current },
-      macroSnap: mData,
-      microSnap: stateRef.current.microSnap,
-      microEdges: stateRef.current.renderedMicroEdges,
-      microAdj: stateRef.current.microAdj,
-    };
-    camRef.current = macroCam;
-    hoveredRef.current = { macroKey: null, modId: null };
-    lastSemanticSwitchRef.current = performance.now();
-    setFocusedCluster(null);
-    setForceMacro(true);
-    onSelectModId(null);
-    scheduleDraw();
-  }, [onSelectModId, scheduleDraw]);
-
-  const fitKey = `${projectId}:${layerFilter}:${focusedCluster?.key || ""}:${showMacroClusters ? "M" : "m"}:${wrapSize.w > 680 ? "D" : "P"}`;
-  const prevFitKeyRef = useRef("");
   useEffect(() => {
-    const isInitial = !prevFitKeyRef.current;
-    if (prevFitKeyRef.current === fitKey) return;
-    prevFitKeyRef.current = fitKey;
-    if (transRef.current) return;
-    const { w, h } = sizeRef.current;
-    if (showMacroClusters && macroClusterData) {
-      animateToCam(computeMacroFitCam(macroClusterData, w, h), isInitial ? 0 : 260);
-    } else if (searchMatchedIds && matchedLayoutItems.length > 0) {
-      const { minX, maxX, minY, maxY } = computeBounds2D(matchedLayoutItems, MICRO_W, MICRO_H);
-      const fitScale = Math.min(1.02, Math.min((w - 72) / Math.max(MICRO_W, maxX - minX), (h - 96) / Math.max(120, maxY - minY)));
-      if (fitScale >= 0.48) {
-        animateToCam(computeMicroFitCam(computeMicroLayout(matchedLayoutItems.map(i => i.mod)), w, h), isInitial ? 0 : 260);
-      } else {
-        const it = matchedLayoutItems[0]!;
-        animateToCam({ scale: 0.78, x: w * 0.5 - (it.x + MICRO_W * 0.5) * 0.78, y: h * 0.5 - (it.y + MICRO_H * 0.5) * 0.78 }, isInitial ? 0 : 280);
-      }
-    } else {
-      animateToCam(computeMicroFitCam(microSnap, w, h, !focusedCluster), 0);
-    }
-  }, [fitKey, showMacroClusters, macroClusterData, microSnap, focusedCluster, searchMatchedIds, matchedLayoutItems, animateToCam]);
+    scheduleDraw();
+  }, [theme, lodMode, drillRootId, selectedModId, selectedHierarchyId, searchMatchedIds, coneIds, scheduleDraw]);
 
-  useEffect(() => { scheduleDraw(); }, [theme, selectedModId, coneIds, renderedMicroEdges, searchMatchedIds, scheduleDraw]);
-  useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
-
-  const hitTest = useCallback((clientX: number, clientY: number): { macro?: MacroCluster; mod?: MicroNode } => {
-    const el = wrapRef.current;
-    if (!el || transRef.current) return {};
-    const r = el.getBoundingClientRect();
-    const sx = clientX - r.left, sy = clientY - r.top;
-    const cam = camRef.current;
-    const wx = (sx - cam.x) / cam.scale, wy = (sy - cam.y) / cam.scale;
-    const st = stateRef.current;
-    if (st.showMacroClusters && st.macroClusterData) {
-      for (let i = st.macroClusterData.clusters.length - 1; i >= 0; i--) {
-        const c = st.macroClusterData.clusters[i]!;
-        if (wx >= c.x && wx <= c.x + st.macroClusterData.cardW && wy >= c.y && wy <= c.y + st.macroClusterData.cardH) {
-          return { macro: c };
-        }
-      }
-      return {};
-    }
-    const list = st.microSnap.nodesList;
-    for (let i = list.length - 1; i >= 0; i--) {
-      const m = list[i]!;
-      if (wx >= m.x && wx <= m.x + MICRO_W && wy >= m.y && wy <= m.y + MICRO_H) return { mod: m };
-    }
-    return {};
+  useEffect(() => () => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
   }, []);
 
+    // Escape steps up drill level or clears selection (respecting modal/palette Escape)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (selectedModId) {
+        onSelectModId(null);
+      } else if (selectedHierarchyId) {
+        setSelectedHierarchyId(null);
+      } else if (drillRootId !== layout.rootId) {
+        const parentId = layout.hierarchy[drillRootId]?.parentId || layout.rootId;
+        setDrillRootId(parentId);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedModId, selectedHierarchyId, drillRootId, layout, onSelectModId]);
+
+  const hitTest = useCallback((clientX: number, clientY: number): HitTarget | null => {
+    const el = wrapRef.current;
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const cam = camRef.current;
+    const wx = (clientX - r.left - cam.x) / cam.scale;
+    const wy = (clientY - r.top - cam.y) / cam.scale;
+
+    const nodeHit = hitGridRef.current.queryPoint(wx, wy, 4 / Math.max(0.2, cam.scale));
+    if (nodeHit) return nodeHit;
+
+    // Fallback to expanded territory headers
+    const list = territoryHitsRef.current;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const t = list[i]!;
+      const dx = wx - t.x;
+      const dy = wy - t.y;
+      if (dx * dx + dy * dy <= t.r * t.r) return t;
+    }
+    return null;
+  }, []);
+
+  // Pointer & Wheel gestures (KEEP `onDown` free of eager `setPointerCapture` per rendering.ts guard!)
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
     const tracker = new MultiTouchTracker();
+    let dragSession: DragSession | null = null;
+    let pendingWorld: Point2D | null = null;
+    let dragRaf = 0;
+    const vel = { lx: 0, ly: 0, lt: 0, vx: 0, vy: 0, lwx: 0, lwy: 0, wvx: 0, wvy: 0 };
     const drag = { active: false, captured: false, pointerId: -1, sx: 0, sy: 0, px: 0, py: 0, moved: false };
-    const clear = () => { tracker.clear(); drag.active = false; drag.captured = false; };
+    const clear = () => {
+      tracker.clear();
+      drag.active = false;
+      drag.captured = false;
+      dragSession = null;
+      nodeMomentumRef.current.draggingAtomicId = null;
+      pendingWorld = null;
+      if (dragRaf) {
+        cancelAnimationFrame(dragRaf);
+        dragRaf = 0;
+      }
+    };
+
+    const applyPendingDrag = () => {
+      dragRaf = 0;
+      const wPos = pendingWorld;
+      pendingWorld = null;
+      if (!wPos || !dragSession) return;
+      const st = stateRef.current;
+      const lay = st.layout;
+
+      let activeHid: string | undefined;
+      let dirtyIds: string[];
+      if (dragSession.kind === "atomic") {
+        draggedOffsetsRef.current.set(dragSession.id, wPos);
+        const dragDx = wPos.x - dragSession.origPos.x;
+        const dragDy = wPos.y - dragSession.origPos.y;
+        for (const sp of nodeMomentumRef.current.springs.values()) {
+          sp.targetX = sp.restX + dragDx * 0.22;
+          sp.targetY = sp.restY + dragDy * 0.22;
+        }
+        activeHid = lay.nodeById.get(dragSession.id)?.hierarchyNodeId;
+        dirtyIds = [dragSession.id];
+      } else {
+        const ddx = wPos.x - dragSession.startWorld.x;
+        const ddy = wPos.y - dragSession.startWorld.y;
+        for (const [mid, init] of dragSession.initialPositions) {
+          draggedOffsetsRef.current.set(mid, { x: init.x + ddx, y: init.y + ddy });
+        }
+        activeHid = dragSession.id;
+        dirtyIds = dragSession.descendantIds;
+      }
+
+      const dirty = collectDirtyHierarchyIds(lay.hierarchy, dirtyIds, lay.nodeById);
+      liveBoundsRef.current = recomputeDynamicLeanBounds(
+        lay.hierarchy, lay.rootId, lay.nodeById, getAtomicPos, liveBoundsRef.current, dirty,
+      );
+      if (activeHid) {
+        const colRes = resolveLeanHierarchyCollisions(
+          lay.hierarchy, lay.rootId, activeHid, lay.nodeById, getAtomicPos, liveBoundsRef.current,
+        );
+        for (const [mid, p] of colRes.displacedAtomics) draggedOffsetsRef.current.set(mid, p);
+        liveBoundsRef.current = colRes.hierarchyBounds;
+      }
+      if (!hasDraggedRef.current) {
+        hasDraggedRef.current = true;
+        setHasDragged(true);
+      }
+      scheduleDraw();
+    };
 
     const onDown = (e: PointerEvent) => {
       if ((e.target as HTMLElement | null)?.closest("button")) return;
       if (e.pointerType === "touch") e.preventDefault();
       camAnimRef.current = null;
       wheelTargetRef.current = null;
+      panInertiaRef.current = null;
+      nodeMomentumRef.current.flung = null;
+      nodeMomentumRef.current.draggingAtomicId = null;
       tracker.set(e.pointerId, e.clientX, e.clientY);
       if (tracker.size >= 2) {
-        tracker.hadMultiTouch = true; drag.active = false; drag.moved = true; tracker.resetPinchAnchor(); return;
+        tracker.hadMultiTouch = true;
+        drag.active = false;
+        drag.moved = true;
+        dragSession = null;
+        tracker.resetPinchAnchor();
+        return;
       }
       tracker.hadMultiTouch = false;
-      Object.assign(drag, { active: true, captured: false, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, px: camRef.current.x, py: camRef.current.y, moved: false });
+      const hit = hitTest(e.clientX, e.clientY);
+      const r = el.getBoundingClientRect();
+      const cam = camRef.current;
+      const startWorld = { x: (e.clientX - r.left - cam.x) / cam.scale, y: (e.clientY - r.top - cam.y) / cam.scale };
+
+      dragSession = null;
+      if (hit?.kind === "atomic") {
+        const origPos = getAtomicPos(hit.id) ?? startWorld;
+        dragSession = { kind: "atomic", id: hit.id, startWorld, origPos: { x: origPos.x, y: origPos.y } };
+      } else if (hit?.kind === "super" || hit?.kind === "territory") {
+        const hn = stateRef.current.layout.hierarchy[hit.id];
+        if (hn && hn.descendantIds.length > 0) {
+          const initialPositions = new Map<string, Point2D>();
+          for (const mid of hn.descendantIds) {
+            const p = getAtomicPos(mid);
+            if (p) initialPositions.set(mid, { x: p.x, y: p.y });
+          }
+          dragSession = {
+            kind: "hierarchy",
+            id: hit.id,
+            descendantIds: hn.descendantIds,
+            startWorld,
+            initialPositions,
+          };
+        }
+      }
+
+      const now = performance.now();
+      Object.assign(vel, { lx: e.clientX, ly: e.clientY, lt: now, vx: 0, vy: 0, lwx: startWorld.x, lwy: startWorld.y, wvx: 0, wvy: 0 });
+      Object.assign(drag, {
+        active: true,
+        captured: false,
+        pointerId: e.pointerId,
+        sx: e.clientX,
+        sy: e.clientY,
+        px: cam.x,
+        py: cam.y,
+        moved: false,
+      });
     };
+
     const onMove = (e: PointerEvent) => {
       if (tracker.has(e.pointerId)) tracker.set(e.pointerId, e.clientX, e.clientY);
       if (tracker.size >= 2) {
@@ -1256,90 +1436,204 @@ export function LeanSpectralGraph2D({
         if (step && step.prevDist >= 10 && step.curDist >= 10) {
           camAnimRef.current = null;
           wheelTargetRef.current = null;
+          panInertiaRef.current = null;
           const r = el.getBoundingClientRect();
-          camRef.current = computeZoomAround(camRef.current, step.curMidX - r.left, step.curMidY - r.top, clampPinchRatio(step.curDist / step.prevDist), MIN_SCALE, MAX_SCALE, step.mdx, step.mdy);
+          camRef.current = computeZoomAround(
+            camRef.current,
+            step.curMidX - r.left,
+            step.curMidY - r.top,
+            clampPinchRatio(step.curDist / step.prevDist),
+            MIN_SCALE,
+            MAX_SCALE,
+            step.mdx,
+            step.mdy,
+          );
           scheduleDraw();
         }
         return;
       }
+
       if (drag.active && drag.pointerId === e.pointerId && !tracker.hadMultiTouch) {
-        const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+        const dx = e.clientX - drag.sx;
+        const dy = e.clientY - drag.sy;
         if (!drag.moved && Math.hypot(dx, dy) <= 4) return;
         if (!drag.captured && e.pointerType !== "touch") {
-          try { el.setPointerCapture(e.pointerId); drag.captured = true; } catch { /* ignore */ }
+          try {
+            el.setPointerCapture(e.pointerId);
+            drag.captured = true;
+          } catch {
+            /* ignore */
+          }
         }
+        const now = performance.now();
+        const dtMs = now - vel.lt;
+        if (dtMs > 80) {
+          vel.vx = 0;
+          vel.vy = 0;
+          vel.wvx = 0;
+          vel.wvy = 0;
+        } else if (dtMs >= 2) {
+          vel.vx = 0.4 * ((e.clientX - vel.lx) / dtMs) + 0.6 * vel.vx;
+          vel.vy = 0.4 * ((e.clientY - vel.ly) / dtMs) + 0.6 * vel.vy;
+        }
+
+        // Snapshot 1-hop connected atomic neighbors for Obsidian elastic tug on drag start
+        if (!drag.moved && dragSession?.kind === "atomic" && !prefersReducedMotion()) {
+          const mom = nodeMomentumRef.current;
+          mom.draggingAtomicId = dragSession.id;
+          mom.springs.clear();
+          const nbs = stateRef.current.adj.neighbors.get(dragSession.id);
+          if (nbs) {
+            let count = 0;
+            for (const nid of nbs) {
+              if (nid === dragSession.id) continue;
+              const np = getAtomicPos(nid);
+              if (!np) continue;
+              mom.springs.set(nid, {
+                restX: np.x,
+                restY: np.y,
+                curX: np.x,
+                curY: np.y,
+                targetX: np.x,
+                targetY: np.y,
+                vx: 0,
+                vy: 0,
+              });
+              if (++count >= 24) break;
+            }
+          }
+        }
+
         drag.moved = true;
-        camRef.current = { ...camRef.current, x: drag.px + dx, y: drag.py + dy };
         el.style.cursor = "grabbing";
-        scheduleDraw();
+        if (dragSession) {
+          const r = el.getBoundingClientRect();
+          const cam = camRef.current;
+          const wx = (e.clientX - r.left - cam.x) / cam.scale;
+          const wy = (e.clientY - r.top - cam.y) / cam.scale;
+          if (dtMs >= 2 && dtMs <= 80) {
+            vel.wvx = 0.4 * ((wx - vel.lwx) / dtMs) + 0.6 * vel.wvx;
+            vel.wvy = 0.4 * ((wy - vel.lwy) / dtMs) + 0.6 * vel.wvy;
+          }
+          vel.lwx = wx;
+          vel.lwy = wy;
+          pendingWorld = { x: wx, y: wy };
+          if (!dragRaf) dragRaf = requestAnimationFrame(applyPendingDrag);
+        } else {
+          camRef.current = { ...camRef.current, x: drag.px + dx, y: drag.py + dy };
+          scheduleDraw();
+        }
+        vel.lx = e.clientX;
+        vel.ly = e.clientY;
+        vel.lt = now;
         return;
       }
+
       if (e.pointerType !== "touch") {
         const hit = hitTest(e.clientX, e.clientY);
-        const nextMacro = hit.macro?.key || null;
-        const nextMod = hit.mod?.mod.id || null;
-        el.style.cursor = nextMacro || nextMod ? "pointer" : "grab";
-        if (hoveredRef.current.macroKey !== nextMacro || hoveredRef.current.modId !== nextMod) {
-          hoveredRef.current = { macroKey: nextMacro, modId: nextMod };
+        el.style.cursor = hit ? "pointer" : "grab";
+        const prev = hoveredRef.current;
+        if (prev?.id !== hit?.id || prev?.kind !== hit?.kind) {
+          hoveredRef.current = hit;
           scheduleDraw();
         }
       }
     };
+
     const onUp = (e: PointerEvent) => {
       const wasDrag = drag.active && drag.pointerId === e.pointerId;
       const moved = drag.moved;
+      const finishedSession = dragSession;
+      if (pendingWorld) applyPendingDrag();
       tracker.delete(e.pointerId);
       if (drag.captured && el.hasPointerCapture(e.pointerId)) {
-        try { el.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-      }
-      if (tracker.size >= 2) { tracker.resetPinchAnchor(); return; }
-      const hadMulti = tracker.hadMultiTouch;
-      drag.active = false; drag.captured = false; tracker.prevDist = 0;
-      if (tracker.size === 0) tracker.hadMultiTouch = false;
-      el.style.cursor = hoveredRef.current.macroKey || hoveredRef.current.modId ? "pointer" : "grab";
-      if (wasDrag && !moved && !hadMulti && !(e.target as HTMLElement | null)?.closest("button")) {
-        const hit = hitTest(e.clientX, e.clientY);
-        if (hit.macro) {
-          triggerDrillIntoCluster(hit.macro);
-        } else if (hit.mod) {
-          if (doubleTapRef.current(hit.mod.mod.id)) onOpenReader(hit.mod.mod.id);
-          else onSelectModId(hit.mod.mod.id);
+        try {
+          el.releasePointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
         }
       }
+      if (tracker.size >= 2) {
+        tracker.resetPinchAnchor();
+        return;
+      }
+      const hadMulti = tracker.hadMultiTouch;
+      const dtSinceMove = performance.now() - vel.lt;
+      drag.active = false;
+      drag.captured = false;
+      dragSession = null;
+      nodeMomentumRef.current.draggingAtomicId = null;
+      tracker.prevDist = 0;
+      if (tracker.size === 0) tracker.hadMultiTouch = false;
+
+      if (wasDrag && moved && !hadMulti && !prefersReducedMotion() && dtSinceMove < 90) {
+        if (finishedSession) {
+          const speed = Math.hypot(vel.wvx, vel.wvy);
+          if (speed > 0.04) {
+            const clampScale = speed > 1.6 ? 1.6 / speed : 1;
+            nodeMomentumRef.current.flung = {
+              kind: finishedSession.kind,
+              id: finishedSession.id,
+              descendantIds: finishedSession.kind === "hierarchy" ? finishedSession.descendantIds : undefined,
+              vx: vel.wvx * clampScale,
+              vy: vel.wvy * clampScale,
+            };
+          }
+          scheduleDraw();
+        } else {
+          const speed = Math.hypot(vel.vx, vel.vy);
+          if (speed > 0.08) {
+            const clampScale = speed > 2.4 ? 2.4 / speed : 1;
+            panInertiaRef.current = { vx: vel.vx * clampScale, vy: vel.vy * clampScale };
+            scheduleDraw();
+          }
+        }
+      } else if (wasDrag && moved && nodeMomentumRef.current.springs.size > 0) {
+        scheduleDraw();
+      }
+
+      if (wasDrag && !moved && !hadMulti && !(e.target as HTMLElement | null)?.closest("button")) {
+        const hit = hitTest(e.clientX, e.clientY);
+        if (!hit) {
+          setSelectedHierarchyId(null);
+          onSelectModId(null);
+        } else if (hit.kind === "atomic") {
+          setSelectedHierarchyId(null);
+          if (doubleTapRef.current(hit.id)) onOpenReader(hit.id);
+          else onSelectModId(hit.id);
+        } else {
+          if (doubleTapRef.current(`${hit.kind}:${hit.id}`)) {
+            setDrillRootId(hit.id);
+            setSelectedHierarchyId(hit.id);
+          } else {
+            onSelectModId(null);
+            setSelectedHierarchyId((prev) => (prev === hit.id ? null : hit.id));
+          }
+        }
+      }
+      el.style.cursor = hoveredRef.current ? "pointer" : "grab";
     };
+
     const onLeave = () => {
-      if (hoveredRef.current.macroKey || hoveredRef.current.modId) {
-        hoveredRef.current = { macroKey: null, modId: null };
+      if (hoveredRef.current) {
+        hoveredRef.current = null;
         scheduleDraw();
       }
     };
+
     const cleanupTouch = bindTouchAndWindowReset(el, {
       blockAuxAndContextMenu: true,
       onWheel: (e: WheelEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        if (transRef.current) return;
         camAnimRef.current = null;
+        panInertiaRef.current = null;
         const r = el.getBoundingClientRect();
-        const mx = e.clientX - r.left, my = e.clientY - r.top;
+        const mx = e.clientX - r.left;
+        const my = e.clientY - r.top;
         const factor = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0016);
         const base = wheelTargetRef.current || camRef.current;
         const next = computeZoomAround(base, mx, my, factor, MIN_SCALE, MAX_SCALE);
-
-        const now = performance.now();
-        const st = stateRef.current;
-        if (now - lastSemanticSwitchRef.current > 460 && st.macroClusterData && !st.searchMatchedIds) {
-          const macroFit = computeMacroFitCam(st.macroClusterData, sizeRef.current.w, sizeRef.current.h).scale;
-          if (st.showMacroClusters && factor > 1 && next.scale > macroFit * 1.72) {
-            const hit = hitTest(e.clientX, e.clientY);
-            triggerDrillIntoCluster(hit.macro || null);
-            return;
-          }
-          if (!st.showMacroClusters && !st.focusedCluster && factor < 1 && next.scale < 0.22) {
-            triggerDrillOutToMacro();
-            return;
-          }
-        }
         wheelTargetRef.current = next;
         if (prefersReducedMotion()) {
           camRef.current = next;
@@ -1369,41 +1663,38 @@ export function LeanSpectralGraph2D({
       el.removeEventListener("pointercancel", onUp);
       el.removeEventListener("lostpointercapture", onUp);
       el.removeEventListener("pointerleave", onLeave);
+      if (dragRaf) cancelAnimationFrame(dragRaf);
     };
-  }, [hitTest, onOpenReader, onSelectModId, scheduleDraw, triggerDrillIntoCluster, triggerDrillOutToMacro]);
+  }, [getAtomicPos, hitTest, onOpenReader, onSelectModId, scheduleDraw]);
 
-  const zoomBy = useCallback((factor: number) => {
-    if (showMacroClusters && factor > 1 && macroClusterData) {
-      triggerDrillIntoCluster(null);
-      return;
-    }
-    const { w, h } = sizeRef.current;
-    const base = wheelTargetRef.current || camAnimRef.current?.to || camRef.current;
-    animateToCam(computeZoomAround(base, w * 0.5, h * 0.5, factor, MIN_SCALE, MAX_SCALE), 200);
-  }, [animateToCam, macroClusterData, showMacroClusters, triggerDrillIntoCluster]);
+  const zoomBy = useCallback(
+    (factor: number) => {
+      const { w, h } = sizeRef.current;
+      const base = wheelTargetRef.current || camAnimRef.current?.to || camRef.current;
+      animateToCam(computeZoomAround(base, w * 0.5, h * 0.5, factor, MIN_SCALE, MAX_SCALE), 200);
+    },
+    [animateToCam],
+  );
 
   const fitToGraph = useCallback(() => {
-    const { w, h } = sizeRef.current;
-    if (focusedCluster) {
-      animateToCam(computeMicroFitCam(microSnap, w, h, false), 280);
-    } else if (macroClusterData && !searchMatchedIds && !showMacroClusters) {
-      triggerDrillOutToMacro();
-    } else if (showMacroClusters && macroClusterData) {
-      animateToCam(computeMacroFitCam(macroClusterData, w, h), 280);
-    } else {
-      animateToCam(computeMicroFitCam(microSnap, w, h, true), 280);
-    }
-  }, [animateToCam, focusedCluster, macroClusterData, microSnap, searchMatchedIds, showMacroClusters, triggerDrillOutToMacro]);
+    animateToCam(computeFitCamForHierarchy(drillRootId), 280);
+  }, [animateToCam, computeFitCamForHierarchy, drillRootId]);
 
-  const focusMatchedModules = useCallback(() => {
-    if (!matchedLayoutItems.length) return;
-    const target = matchedLayoutItems[matchStepIdx % matchedLayoutItems.length]!;
-    const { w, h } = sizeRef.current;
-    const scale = 0.84;
-    animateToCam({ scale, x: w * 0.5 - (target.x + MICRO_W * 0.5) * scale, y: h * 0.5 - (target.y + MICRO_H * 0.5) * scale }, 260);
-    onSelectModId(target.mod.id);
-    if (matchedLayoutItems.length > 1) setMatchStepIdx(i => (i + 1) % matchedLayoutItems.length);
-  }, [animateToCam, matchedLayoutItems, matchStepIdx, onSelectModId]);
+  const focusMatchedModule = useCallback(() => {
+    if (!matchedIdsList.length) return;
+    const targetId = matchedIdsList[matchStepIdx % matchedIdsList.length]!;
+    const p = getAtomicPos(targetId);
+    if (p) {
+      const { w, h } = sizeRef.current;
+      const targetScale = Math.max(1.05, Math.min(1.6, camRef.current.scale));
+      animateToCam(
+        { scale: targetScale, x: w * 0.5 - p.x * targetScale, y: h * 0.5 - p.y * targetScale },
+        280,
+      );
+    }
+    onSelectModId(targetId);
+    if (matchedIdsList.length > 1) setMatchStepIdx((i) => (i + 1) % matchedIdsList.length);
+  }, [animateToCam, getAtomicPos, matchedIdsList, matchStepIdx, onSelectModId]);
 
   return (
     <div className="vlm-stack la-graph-wrap">
@@ -1415,12 +1706,31 @@ export function LeanSpectralGraph2D({
             onChange={setLayerFilter}
             layerCounts={layerCounts}
             hasDocsLayer={hasDocsLayer}
-            hideCounts={modules.length === 0 && loading}
+            hideCounts={loading}
           />
+          {drillRootId !== layout.rootId && drillTrail.length > 1 && (
+            <nav className="la-drill-crumb" aria-label="超图钻取层级">
+              {drillTrail.map((item, idx) => (
+                <span key={item.id} className="la-drill-crumb-item">
+                  {idx > 0 && <span className="la-drill-crumb-sep" aria-hidden="true">/</span>}
+                  <button
+                    type="button"
+                    className={`vlm-btn vlm-btn-ghost la-drill-crumb-btn${idx === drillTrail.length - 1 ? " is-active" : ""}`}
+                    onClick={() => {
+                      setDrillRootId(item.id);
+                      setSelectedHierarchyId(item.id === layout.rootId ? null : item.id);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                </span>
+              ))}
+            </nav>
+          )}
           {searchMatchedIds && (
             <span className="vlm-stamp vlm-tone-celadon la-match-chip mono">
               <span>
-                {searchQuery.trim() ? `“${searchQuery.trim()}” · ` : ""}匹配 {matchedLayoutItems.length.toLocaleString()}
+                {searchQuery.trim() ? `“${searchQuery.trim()}” · ` : ""}匹配 {matchedIdsList.length.toLocaleString()}
               </span>
               {onClearSearch && (
                 <button type="button" aria-label="清除搜索筛选" title="清除搜索筛选" onClick={onClearSearch}>
@@ -1430,49 +1740,49 @@ export function LeanSpectralGraph2D({
             </span>
           )}
         </div>
+
         <div className="vlm-row-wrap la-filter-group">
-          {focusedCluster && (
-            <>
-              <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link" onClick={triggerDrillOutToMacro}>
-                ← 返回宏观聚类
-              </button>
-              <span className="vlm-stamp vlm-tone-celadon la-match-chip mono">
-                {focusedCluster.label} · {activeModules.length.toLocaleString()}
-              </span>
-            </>
+          {hasDragged && (
+            <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link" onClick={resetLayoutOffsets}>
+              重置布局
+            </button>
           )}
-          {searchMatchedIds && matchedLayoutItems.length > 0 && (
-            <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link" onClick={focusMatchedModules}>
-              {matchedLayoutItems.length > 1
-                ? `聚焦匹配 (${(matchStepIdx % matchedLayoutItems.length) + 1}/${matchedLayoutItems.length})`
+          {searchMatchedIds && matchedIdsList.length > 0 && (
+            <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link" onClick={focusMatchedModule}>
+              {matchedIdsList.length > 1
+                ? `聚焦匹配 (${(matchStepIdx % matchedIdsList.length) + 1}/${matchedIdsList.length})`
                 : "聚焦匹配"}
             </button>
           )}
-          {selectedModId && (
-            <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link" onClick={() => onSelectModId(null)}>
+          {(selectedModId || selectedHierarchyId) && (
+            <button
+              type="button"
+              className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link"
+              onClick={() => {
+                onSelectModId(null);
+                setSelectedHierarchyId(null);
+              }}
+            >
               清除高亮
             </button>
           )}
-          {macroClusterData && !focusedCluster && !searchMatchedIds && (
-            <div className="vlm-seg la-seg" role="group" aria-label="图谱聚合粒度">
+          <div className="vlm-seg la-seg" role="group" aria-label="超图展开层级">
+            {([
+              ["auto", "自动缩放"],
+              ["expanded", "全展开"],
+              ["collapsed", "全折叠"],
+            ] as const).map(([val, label]) => (
               <button
+                key={val}
                 type="button"
-                aria-pressed={showMacroClusters}
-                className={`vlm-seg-btn la-seg-btn${showMacroClusters ? " is-active" : ""}`}
-                onClick={() => { if (!showMacroClusters) triggerDrillOutToMacro(); }}
+                aria-pressed={lodMode === val}
+                className={`vlm-seg-btn la-seg-btn${lodMode === val ? " is-active" : ""}`}
+                onClick={() => setLodMode(val)}
               >
-                宏观聚类
+                {label}
               </button>
-              <button
-                type="button"
-                aria-pressed={!showMacroClusters}
-                className={`vlm-seg-btn la-seg-btn${!showMacroClusters ? " is-active" : ""}`}
-                onClick={() => { if (showMacroClusters) triggerDrillIntoCluster(null); }}
-              >
-                微观模块
-              </button>
-            </div>
-          )}
+            ))}
+          </div>
         </div>
       </div>
 
@@ -1488,8 +1798,8 @@ export function LeanSpectralGraph2D({
       <div className={`la-graph-grid${detailedSelected ? " has-detail" : ""}`}>
         <div className="la-graph-stage">
           <div ref={wrapRef} className="vl-dag-canvas-wrap">
-            {modules.length === 0 && loading && <LeanLoadingOverlay />}
-            {searchMatchedIds && matchedLayoutItems.length === 0 && !loading && (
+            {loading && <LeanLoadingOverlay />}
+            {searchMatchedIds && matchedIdsList.length === 0 && !loading && (
               <div className="vl-dag-empty-overlay">
                 <div className="vl-dag-empty-card vl-glass">
                   <div style={{ fontWeight: 500, marginBottom: 4 }}>未找到匹配「{searchQuery.trim()}」的 Lean 模块</div>
@@ -1500,7 +1810,12 @@ export function LeanSpectralGraph2D({
                 </div>
               </div>
             )}
-            <canvas ref={canvasRef} className="vl-dag-canvas" role="img" aria-label="Lean 2D 模块依赖图谱" />
+            <canvas ref={canvasRef} className="vl-dag-canvas" role="img" aria-label="Lean 2D 超图模块依赖图谱" />
+            <div className="la-atlas-legend vl-glass" aria-hidden="true">
+              <span><i style={{ background: layerColor("impl", theme) }} />→ 上游依赖</span>
+              <span><i style={{ background: layerColor("targets", theme) }} />→ 下游引用</span>
+              <span className="la-atlas-hint">双击领地钻入 · 拖拽调整位置</span>
+            </div>
           </div>
           <DagZoomControls
             fitLabel="适应画布"

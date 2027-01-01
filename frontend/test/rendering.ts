@@ -8,6 +8,19 @@ import {
 import { renderInlineMathHtml, renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
 import { buildModuleImportEdges, layerColor } from "../client/lean/LeanShared";
 import { buildLeanBloomLayout, computeDirectionalCone, resolveLeanNodeRgb } from "../client/lean/leanLayout";
+import {
+  buildLeanHierarchy,
+  collectDirtyHierarchyIds,
+  computeLeanAtlasLayout,
+  projectLeanAtlasCut,
+  recomputeDynamicLeanBounds,
+  resolveLeanHierarchyCollisions,
+} from "../client/lean/leanAtlasLayout";
+import {
+  computeBundledCurve,
+  placeLabelsCollisionFree,
+  SpatialHashGrid,
+} from "../client/lean/leanGraphGeometry";
 import { appendCappedText, computeProgressPercent, formatProgressPercent, formatTokens, liveDuration, middleTruncatePath } from "../client/format";
 import {
   CARD_KIND_LABELS,
@@ -1617,6 +1630,125 @@ assert(
     lightDepthRoot[0] !== darkDepthRoot[0],
   "Lean dual-realm mineral colors must differ cleanly by theme",
 );
+
+// 18b. Hypergraph Atlas (leanAtlasLayout + leanGraphGeometry) checks
+{
+  const emptyAtlas = computeLeanAtlasLayout([]);
+  assert(emptyAtlas.nodes.length === 0 && Object.keys(emptyAtlas.nodePositions).length === 0, "empty atlas layout");
+
+  const smallMods: import("../client/schema").LeanModule[] = [
+    { id: "src.Demo.Specs.Alg.Defs", path: "src/Demo/Specs/Alg/Defs.lean", imports: [], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 10, declarationIndex: [] },
+    { id: "src.Demo.Specs.Alg.Basic", path: "src/Demo/Specs/Alg/Basic.lean", imports: ["Demo.Specs.Alg.Defs"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 8, declarationIndex: [] },
+    { id: "src.Demo.Impl.Alg.Core", path: "src/Demo/Impl/Alg/Core.lean", imports: ["Demo.Specs.Alg.Basic"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 16, declarationIndex: [] },
+    { id: "src.Demo.Impl.Topo.Bridge", path: "src/Demo/Impl/Topo/Bridge.lean", imports: ["Demo.Specs.Alg.Defs", "Demo.Impl.Alg.Core"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 12, declarationIndex: [] },
+    { id: "src.Targets.P01_Main", path: "src/Targets/P01_Main.lean", imports: ["Demo.Impl.Topo.Bridge"], declarations: [], taskIds: ["P01"], notePaths: [], blobHash: "", declarationCount: 4, declarationIndex: [] },
+  ];
+  const smallLayout = computeLeanAtlasLayout(smallMods);
+  assert(smallLayout.nodes.length === 5 && smallLayout.edges.length === 5, "small atlas nodes & edges");
+  for (const n of smallLayout.nodes) {
+    const p = smallLayout.nodePositions[n.id];
+    assert(p && Number.isFinite(p.x) && Number.isFinite(p.y), `non-finite atlas pos for ${n.id}`);
+  }
+
+  // Collapsed cut produces layer super-nodes & aggregated directional edges
+  const collapsedCut = projectLeanAtlasCut(smallLayout.hierarchy, new Set([smallLayout.rootId]), smallLayout.edges, smallLayout.rootId);
+  assert(
+    collapsedCut.visibleAtomicIds.length === 0 &&
+      collapsedCut.visibleSuperNodeIds.length === 3 &&
+      collapsedCut.aggregatedEdges.length >= 2,
+    `collapsed cut should yield 3 layer super-nodes & aggregated edges (got supers=${collapsedCut.visibleSuperNodeIds.length}, agg=${collapsedCut.aggregatedEdges.length})`,
+  );
+
+  // Expanded cut exposes all atomic modules & atomic edges
+  const expandedSet = new Set(Object.keys(smallLayout.hierarchy));
+  const expandedCut = projectLeanAtlasCut(smallLayout.hierarchy, expandedSet, smallLayout.edges, smallLayout.rootId);
+  assert(
+    expandedCut.visibleAtomicIds.length === 5 && expandedCut.visibleAtomicEdges.length === 5,
+    "fully expanded cut should expose all 5 atomic nodes and 5 edges",
+  );
+
+  // Mixed atomic -> super-node cut keeps exact source layer attribution
+  const mixedCut = projectLeanAtlasCut(
+    smallLayout.hierarchy,
+    new Set([smallLayout.rootId, "h:layer:specs"]),
+    smallLayout.edges,
+    smallLayout.rootId,
+    smallLayout.nodeById,
+  );
+  const specsToImpl = mixedCut.aggregatedEdges.find(e => e.target === "h:layer:impl");
+  assert(
+    specsToImpl !== undefined && specsToImpl.dominantLayer === "specs",
+    `mixed atomic->super edge from Specs must preserve dominantLayer='specs' (got ${specsToImpl?.dominantLayer})`,
+  );
+
+  // Single-module and cyclic import resilience
+  const singleAtlas = computeLeanAtlasLayout([
+    { id: "src.Solo.Specs.One", path: "src/Solo/Specs/One.lean", imports: [], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 3, declarationIndex: [] },
+  ]);
+  assert(singleAtlas.nodes.length === 1 && Number.isFinite(singleAtlas.nodePositions["src.Solo.Specs.One"]!.x), "single-module atlas layout");
+  const cyclicAtlas = computeLeanAtlasLayout([
+    { id: "src.Cyc.Impl.A", path: "src/Cyc/Impl/A.lean", imports: ["Cyc.Impl.B"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 2, declarationIndex: [] },
+    { id: "src.Cyc.Impl.B", path: "src/Cyc/Impl/B.lean", imports: ["Cyc.Impl.A"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 2, declarationIndex: [] },
+  ]);
+  assert(cyclicAtlas.nodes.length === 2 && cyclicAtlas.edges.length === 2 && cyclicAtlas.nodes.every(n => Number.isFinite(n.topoDepth)), "cyclic-import atlas layout");
+
+  // Dragging a module updates ancestor bounds and pushes overlapping sibling layer away
+  const movedId = "src.Demo.Impl.Alg.Core";
+  const otherLayerBound = smallLayout.hierarchyBounds["h:layer:specs"]!;
+  const getPos = (id: string) => (id === movedId ? { x: otherLayerBound.x, y: otherLayerBound.y } : smallLayout.nodePositions[id]);
+  const dirty = collectDirtyHierarchyIds(smallLayout.hierarchy, [movedId], smallLayout.nodeById);
+  const recomputed = recomputeDynamicLeanBounds(smallLayout.hierarchy, smallLayout.rootId, smallLayout.nodeById, getPos, smallLayout.hierarchyBounds, dirty);
+  const resolved = resolveLeanHierarchyCollisions(smallLayout.hierarchy, smallLayout.rootId, "h:layer:impl", smallLayout.nodeById, getPos, recomputed);
+  const implAfter = resolved.hierarchyBounds["h:layer:impl"]!;
+  const specsAfter = resolved.hierarchyBounds["h:layer:specs"]!;
+  assert(
+    Math.hypot(implAfter.x - specsAfter.x, implAfter.y - specsAfter.y) >= implAfter.radius + specsAfter.radius - 1,
+    "resolveLeanHierarchyCollisions must separate overlapping sibling layer territories",
+  );
+
+  // Large 500-module hierarchy + layout speed & finiteness guard
+  const t0 = performance.now();
+  const largeMods: import("../client/schema").LeanModule[] = Array.from({ length: 500 }, (_, i) => {
+    const isSpec = i < 60;
+    const isTgt = i >= 450;
+    const ns = `Ns${i % 16}`;
+    const id = isSpec ? `src.Proj.Specs.${ns}.M${i}` : isTgt ? `src.Targets.G${i % 8}_T${i}` : `src.Proj.Impl.${ns}.M${i}`;
+    const path = isSpec ? `src/Proj/Specs/${ns}/M${i}.lean` : isTgt ? `src/Targets/G${i % 8}_T${i}.lean` : `src/Proj/Impl/${ns}/M${i}.lean`;
+    const imports: string[] = [];
+    if (i > 0) imports.push(`Proj.${i - 1 < 60 ? "Specs" : "Impl"}.Ns${(i - 1) % 16}.M${i - 1}`);
+    if (i >= 60) imports.push(`Proj.Specs.Ns${i % 16}.M${i % 60}`);
+    return { id, path, imports, declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: (i % 20) + 1, declarationIndex: [] };
+  });
+  const largeHier = buildLeanHierarchy(largeMods);
+  const implLayer = largeHier.hierarchy["h:layer:impl"]!;
+  assert(implLayer.childNodeIds.length <= 14, `impl namespace count must be capped <= 14 (got ${implLayer.childNodeIds.length})`);
+  const largeLayout = computeLeanAtlasLayout(largeMods);
+  const elapsedMs = performance.now() - t0;
+  assert(elapsedMs < 600, `500-module atlas layout took too long: ${elapsedMs.toFixed(1)}ms`);
+  // Check sibling layer territories do not overlap
+  const layerIds = largeLayout.hierarchy[largeLayout.rootId]!.childNodeIds;
+  for (let i = 0; i < layerIds.length; i++) {
+    for (let j = i + 1; j < layerIds.length; j++) {
+      const a = largeLayout.hierarchyBounds[layerIds[i]!]!;
+      const b = largeLayout.hierarchyBounds[layerIds[j]!]!;
+      assert(Math.hypot(a.x - b.x, a.y - b.y) >= a.radius + b.radius - 1, `sibling layer overlap: ${layerIds[i]} vs ${layerIds[j]}`);
+    }
+  }
+
+  // Geometry helpers: bundled curve, SpatialHashGrid, collision-free label placement
+  const curve = computeBundledCurve(0, 0, 200, 0, { x: 20, y: 80 }, { x: 180, y: 80 }, 0.6, 1);
+  assert(curve.cp1.y > 0 && curve.cp2.y > 0 && Number.isFinite(curve.mid.y), "bundled curve bends toward centroids");
+  const grid = new SpatialHashGrid<{ x: number; y: number; r: number; id: string }>(40);
+  grid.insert({ x: 100, y: 100, r: 10, id: "A" });
+  grid.insert({ x: 300, y: 300, r: 10, id: "B" });
+  assert(grid.queryPoint(104, 102)?.id === "A" && grid.queryPoint(500, 500) === null, "SpatialHashGrid hit test");
+  const placed = placeLabelsCollisionFree([
+    { id: "hi", text: "PrimaryHub", x: 100, y: 100, font: "600 12px sans-serif", fontSize: 12, color: "#fff", priority: 900 },
+    { id: "lo", text: "Overlapped", x: 104, y: 102, font: "400 12px sans-serif", fontSize: 12, color: "#fff", priority: 100 },
+    { id: "ok", text: "FarLabel", x: 300, y: 200, font: "400 12px sans-serif", fontSize: 12, color: "#fff", priority: 200 },
+  ]);
+  assert(placed.length === 2 && placed.some(l => l.id === "hi") && placed.some(l => l.id === "ok"), "collision-free labels keep higher priority");
+}
 
 // 19. Verify production dist/index.html points to the true #root-mounting JS entry-point
 if (existsSync(distIndexPath)) {

@@ -169,6 +169,19 @@
 .la-graph-stage .vl-dag-canvas-wrap { background: transparent; }
 .la-graph-mobile-hint { display: none; padding: 7px 0; border-bottom: 1px solid var(--vl-m-line); font-size: 12px; color: var(--vl-m-muted); }
 .la-inspector-aside { min-height: 0; height: 100%; overflow: hidden; gap: 0; background: var(--bg); border-left: 1px solid var(--vl-m-line); }
+.la-drill-crumb { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; font-size: 12px; color: var(--vl-m-muted); }
+.la-drill-crumb-item { display: inline-flex; align-items: center; gap: 2px; }
+.la-drill-crumb-sep { opacity: 0.45; }
+.la-drill-crumb-btn { height: auto; padding: 2px 5px; border-radius: 4px; font-size: 12px; font-weight: 400; color: var(--vl-m-muted); }
+.la-drill-crumb-btn.is-active { color: var(--vl-m-ink); font-weight: 600; }
+.la-atlas-legend {
+  position: absolute; left: 12px; bottom: 12px; z-index: 4; pointer-events: none;
+  display: inline-flex; align-items: center; gap: 10px; height: 26px; padding: 0 11px;
+  border-radius: 9999px; font-size: 11px; color: var(--text-2);
+}
+.la-atlas-legend > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.la-atlas-legend i { width: 6px; height: 6px; border-radius: 9999px; display: inline-block; }
+.la-atlas-hint { color: var(--text-3); padding-left: 8px; border-left: 1px solid var(--vl-m-line); }
 
 /* Treemap & Density List */
 .la-tm-crumb { gap: 6px 12px; padding: 8px 0; border-bottom: 1px solid var(--vl-m-line); }
@@ -247,7 +260,7 @@
   .la-graph-stage { height: clamp(360px, calc(100dvh - 280px), 560px); min-height: 320px; }
   .la-sq-stage { height: 400px; }
 }
-@media (max-width: 640px) { .la-graph-mobile-hint { display: flex; } }
+@media (max-width: 640px) { .la-graph-mobile-hint { display: flex; } .la-atlas-hint { display: none; } }
 
 /* === Lean Graph Loading Overlay (Frameless Mineral Orbit) === */
 .lean-loading-overlay { position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; pointer-events: none; }
