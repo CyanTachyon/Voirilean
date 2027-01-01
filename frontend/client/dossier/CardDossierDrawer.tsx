@@ -535,7 +535,7 @@ export function CardDossierDrawer({
           )}
           <button
             type="button"
-            className="vlm-btn"
+            className="vlm-btn vlm-btn-ghost"
             title="定位 3D"
             aria-label="定位 3D"
             onClick={() => {

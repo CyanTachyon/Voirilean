@@ -857,7 +857,19 @@ a { color: inherit; text-decoration: none; }
 .dossier-head-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 10px; }
 .dossier-head-left { flex: 1 1 0; min-width: 0; }
 .dossier-head-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.dossier-win-btns { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.dossier-win-btns { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.dossier-win-btns .icon-button {
+  width: 28px;
+  height: 28px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--vl-m-muted);
+}
+.dossier-win-btns .icon-button:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--vl-m-wash);
+  color: var(--vl-m-ink);
+}
 .dossier-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .job-detail-panel .dossier-kpis { grid-template-columns: minmax(100px, 0.9fr) minmax(100px, 0.9fr) minmax(170px, 1.55fr) minmax(85px, 0.75fr); }
 .dossier-kpi { min-width: 0; padding: 6px 10px; border-radius: var(--vl-radius-card); background: var(--surface-2); border: 1px solid var(--border); }
@@ -2453,6 +2465,7 @@ a { color: inherit; text-decoration: none; }
   .dossier-head-left { order: 1; flex: 1 1 auto; min-width: 0; }
   .dossier-head-actions { order: 2; width: auto; flex-wrap: nowrap; padding-top: 0; }
   .dossier-win-btns { order: 3; }
+  .dossier-win-btns .icon-button { width: 36px; height: 36px; }
   .dossier-head h2 { font-size: 15px; line-height: 1.28; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .dossier-head .vl-slide-seg .vl-slide-btn { height: 32px; min-height: 32px; }
   .dossier-kpis, .job-detail-panel .dossier-kpis { grid-template-columns: repeat(2, 1fr); gap: 5px; }
