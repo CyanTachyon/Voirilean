@@ -13,5 +13,6 @@ agent-sidecar/node_modules/
 !backend/gradle/wrapper/gradle-wrapper.jar
 .DS_Store
 .idea/
+.plan/
 *.log
 *.tmp
