@@ -39,6 +39,11 @@ export const MODEL_FAMILY_LABELS: Record<ModelFamily, string> = {
 type DispatchTone = "ochre" | "celadon" | "jade" | "plum" | "sage" | "cinnabar" | "muted";
 type StatusRingMode = "progress" | "queued" | "active";
 
+export function vlmToneClass(tone: string): string {
+  const clean = tone.replace(/^tone-/, "");
+  return clean === "sage" ? "dc-tone-sage" : `vlm-tone-${clean}`;
+}
+
 export interface DispatchCardStatusMeta {
   label: string;
   tone: DispatchTone;

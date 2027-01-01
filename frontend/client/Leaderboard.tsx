@@ -52,26 +52,26 @@ const LEADERBOARD_TABS: readonly { value: LeaderboardTab; label: string }[] = [
   { value: "compute", label: "算力贡献" },
 ];
 
-// Guofeng Mineral Palette aligned with ComputeGridView (computeGrid.css).
+// Guofeng Mineral Palette aligned with ComputeGridView (--vl-m-* tokens).
 const KIND_META: readonly { key: string; label: string; color: string }[] = [
-  { key: "PROOF", label: CARD_KIND_LABELS.PROOF, color: "var(--lb-jade)" },
-  { key: "SPEC", label: CARD_KIND_LABELS.SPEC, color: "var(--lb-ochre)" },
-  { key: "MILESTONE", label: CARD_KIND_LABELS.MILESTONE, color: "var(--lb-celadon)" },
-  { key: "MAINTENANCE", label: CARD_KIND_LABELS.MAINTENANCE, color: "var(--lb-plum)" },
-  { key: "TERMINAL", label: CARD_KIND_LABELS.TERMINAL, color: "var(--lb-cinnabar)" },
+  { key: "PROOF", label: CARD_KIND_LABELS.PROOF, color: "var(--vl-m-jade)" },
+  { key: "SPEC", label: CARD_KIND_LABELS.SPEC, color: "var(--vl-m-ochre)" },
+  { key: "MILESTONE", label: CARD_KIND_LABELS.MILESTONE, color: "var(--vl-m-celadon)" },
+  { key: "MAINTENANCE", label: CARD_KIND_LABELS.MAINTENANCE, color: "var(--vl-m-plum)" },
+  { key: "TERMINAL", label: CARD_KIND_LABELS.TERMINAL, color: "var(--vl-m-cinnabar)" },
   { key: "GENESIS", label: CARD_KIND_LABELS.GENESIS, color: "var(--lb-indigo)" },
 ];
 const KIND_COLOR_MAP = new Map(KIND_META.map(k => [k.key, k.color]));
 const COMPUTE_META = [
-  { key: "lean", label: "Lean 编译", color: "var(--lb-jade)" },
-  { key: "sandbox", label: "Agent 沙箱", color: "var(--lb-celadon)" },
+  { key: "lean", label: "Lean 编译", color: "var(--vl-m-jade)" },
+  { key: "sandbox", label: "Agent 沙箱", color: "var(--vl-m-celadon)" },
 ] as const;
 const [COMPUTE_LEAN_META, COMPUTE_SANDBOX_META] = COMPUTE_META;
 
 const padRank = (rank: number) => String(rank).padStart(2, "0");
 
 const rankBadgeClass = (rank: number) =>
-  `vl-lb-rank mono${rank === 1 ? " is-first" : rank === 2 ? " is-second" : rank === 3 ? " is-third" : ""}`;
+  `vlm-stamp vlm-mono vl-lb-rank${rank === 1 ? " is-first" : rank === 2 ? " is-second" : rank === 3 ? " is-third" : ""}`;
 
 function buildKindSegments(kindCounts: Record<string, number> | undefined): CompositionSegment[] {
   if (!kindCounts) return [];
@@ -80,7 +80,7 @@ function buildKindSegments(kindCounts: Record<string, number> | undefined): Comp
     .filter(s => s.value > 0);
   const extras = Object.entries(kindCounts)
     .filter(([k, v]) => v > 0 && !KIND_COLOR_MAP.has(k))
-    .map(([k, v]) => ({ key: k, label: CARD_KIND_LABELS[k] || k, value: v, color: "var(--lb-muted)" }));
+    .map(([k, v]) => ({ key: k, label: CARD_KIND_LABELS[k] || k, value: v, color: "var(--vl-m-muted)" }));
   return [...known, ...extras].sort((a, b) => b.value - a.value);
 }
 
@@ -186,23 +186,23 @@ function CompositionBar({
       </div>
       {pos && typeof document !== "undefined" && createPortal(
         <div
-          className={`vl-lb-popover is-${pos.placement}`}
+          className={`vlm-popover vl-lb-popover is-${pos.placement}`}
           style={{ left: pos.left, top: pos.top }}
           role="tooltip"
         >
-          <div className="vl-lb-popover-head">
+          <div className="vlm-row-between vl-lb-popover-head">
             <span>{heading}</span>
-            <strong className="mono">{formatValue(safeTotal)}</strong>
+            <strong className="vlm-mono">{formatValue(safeTotal)}</strong>
           </div>
-          <div className="vl-lb-popover-list">
+          <div className="vlm-stack vlm-gap-xs">
             {segments.map(s => (
-              <div key={s.key} className="vl-lb-popover-row">
-                <span className="vl-lb-popover-label">
+              <div key={s.key} className="vlm-row-between vlm-gap-lg vl-lb-popover-row">
+                <span className="vlm-row vlm-gap-sm vl-lb-popover-label">
                   <span className="vl-lb-swatch" style={{ background: s.color }} />
                   <span>{s.label}</span>
-                  {s.meta && <small className="mono">{s.meta}</small>}
+                  {s.meta && <small className="vlm-mono">{s.meta}</small>}
                 </span>
-                <span className="vl-lb-popover-val mono">
+                <span className="vlm-row vlm-gap-sm vlm-mono vl-lb-popover-val">
                   <strong>{formatValue(s.value)}</strong>
                   <small>{fmtShare(s.value, safeTotal)}</small>
                 </span>
@@ -252,12 +252,12 @@ function ContributorDossierDrawer({
       panelClassName="vl-lb-drawer"
       onClose={onClose}
       headerLeft={entry ? (
-        <div className="vl-lb-drawer-title">
-          <div className="vl-lb-drawer-ident">
+        <div className="vlm-stack vlm-gap-xs">
+          <div className="vlm-row">
             <span className={rankBadgeClass(entry.rank)}>{padRank(entry.rank)}</span>
-            <h2 className="dossier-title">{entry.displayName || entry.username}</h2>
+            <h2 className="dossier-title vlm-trunc">{entry.displayName || entry.username}</h2>
           </div>
-          <div className="vl-lb-drawer-sub mono">
+          <div className="vl-lb-drawer-sub vlm-mono">
             @{entry.username} · {scopeLabel}
           </div>
         </div>
@@ -289,10 +289,10 @@ function ContributorDossierDrawer({
         <>
           <div className="dossier-body vl-lb-drawer-body">
             {segments.length > 0 && (
-              <div className="vl-lb-drawer-comp">
-                <div className="vl-lb-drawer-comp-head">
+              <div className="vlm-stack vlm-gap-md vl-lb-drawer-comp">
+                <div className="vlm-row-between vlm-row-wrap vl-lb-drawer-head-row">
                   <span>卡型构成</span>
-                  <span className="mono muted">{entry.completedCount.toLocaleString()} 项</span>
+                  <span className="vlm-mono muted">{entry.completedCount.toLocaleString()} 项</span>
                 </div>
                 <CompositionBar
                   segments={segments}
@@ -303,21 +303,21 @@ function ContributorDossierDrawer({
                   ariaLabel={`${entry.displayName || entry.username} 卡型构成`}
                   formatValue={v => `${v.toLocaleString()} 项`}
                 />
-                <div className="vl-lb-legend">
+                <div className="vlm-row-wrap vl-lb-legend">
                   {segments.map(s => (
-                    <span key={s.key} className="vl-lb-legend-item">
+                    <span key={s.key} className="vlm-row vlm-gap-sm vl-lb-legend-item">
                       <span className="vl-lb-swatch" style={{ background: s.color }} />
                       <span>{s.label}</span>
-                      <strong className="mono">{s.value.toLocaleString()}</strong>
+                      <strong className="vlm-mono">{s.value.toLocaleString()}</strong>
                     </span>
                   ))}
                 </div>
               </div>
             )}
 
-            <div className="vl-lb-drawer-section-head">
+            <div className="vlm-row-between vlm-row-wrap vl-lb-drawer-head-row">
               <span>已完成卡片</span>
-              <span className="mono muted">
+              <span className="vlm-mono muted">
                 {totalItems.toLocaleString()} 项
                 {entry.lastCompletedAt ? ` · 最近 ${compactDateTime(entry.lastCompletedAt)}` : ""}
               </span>
@@ -327,7 +327,7 @@ function ContributorDossierDrawer({
 
             {taskLoading ? (
               <div className="vl-lb-table-wrap" role="status" aria-label="正在加载协作者任务明细">
-                <table className="vl-lb-table vl-lb-drawer-table">
+                <table className="vlm-table vl-lb-table vl-lb-drawer-table">
                   <thead>
                     <tr>
                       {effectiveScope === "all" && <th>项目</th>}
@@ -348,7 +348,7 @@ function ContributorDossierDrawer({
               </div>
             ) : taskData && taskData.list.length > 0 ? (
               <div className="vl-lb-table-wrap vl-resp-table-wrap">
-                <table className="vl-lb-table vl-resp-table vl-lb-drawer-table">
+                <table className="vlm-table vl-lb-table vl-resp-table vl-lb-drawer-table">
                   <thead>
                     <tr>
                       {effectiveScope === "all" && <th style={{ width: 128 }}>项目</th>}
@@ -361,7 +361,7 @@ function ContributorDossierDrawer({
                   </thead>
                   <tbody>
                     {taskData.list.map(item => {
-                      const dotColor = KIND_COLOR_MAP.get(item.kind) || "var(--lb-muted)";
+                      const dotColor = KIND_COLOR_MAP.get(item.kind) || "var(--vl-m-muted)";
                       return (
                         <tr
                           key={`${item.projectId}:${item.cardCode}`}
@@ -373,7 +373,7 @@ function ContributorDossierDrawer({
                         >
                           {effectiveScope === "all" && (
                             <td data-label="项目">
-                              <span className="vl-lb-proj-text mono" title={item.projectId}>{item.projectId}</span>
+                              <span className="vlm-trunc vlm-mono vl-lb-proj-text" title={item.projectId}>{item.projectId}</span>
                             </td>
                           )}
                           <td className="vl-resp-primary" data-label="卡片" title={item.cardCode}>
@@ -394,16 +394,16 @@ function ContributorDossierDrawer({
                             <span className="leaderboard-title-clamp">{item.title}</span>
                           </td>
                           <td data-label="类型">
-                            <span className="vl-lb-kind-dot-label">
+                            <span className="vlm-row vlm-gap-sm vl-lb-kind-dot-label">
                               <span className="vl-lb-swatch" style={{ background: dotColor }} />
                               <span>{CARD_KIND_LABELS[item.kind] || item.kind}</span>
                             </span>
                           </td>
-                          <td data-label="耗时" className="mono" style={{ whiteSpace: "nowrap" }}>
+                          <td data-label="耗时" className="vlm-mono" style={{ whiteSpace: "nowrap" }}>
                             {item.durationMs != null ? durationMs(item.durationMs) : "—"}
                           </td>
                           <td data-label="完成时间">
-                            <span className="vl-lb-time mono" title={formatDateTime(item.completedAt)}>
+                            <span className="vl-lb-time vlm-mono" title={formatDateTime(item.completedAt)}>
                               {compactDateTime(item.completedAt)}
                             </span>
                           </td>
@@ -415,7 +415,7 @@ function ContributorDossierDrawer({
               </div>
             ) : (
               !taskError && (
-                <div className="vl-lb-empty">
+                <div className="vlm-empty vl-lb-empty">
                   <p>该范围下暂无已完成卡片。</p>
                 </div>
               )
@@ -454,7 +454,7 @@ function LeaderboardSortTh<K extends string>({
   const active = sortState.key === col;
   return (
     <th aria-sort={sortAriaValue(active, sortState.dir)}>
-      <button type="button" className="vl-th-sort-btn" onClick={() => onToggle(col)}>
+      <button type="button" className={`vlm-th-sort${active ? " is-active" : ""}`} onClick={() => onToggle(col)}>
         <span>{label}</span>
         <span className="vl-lb-sort-glyph">{sortGlyph(active, sortState.dir)}</span>
       </button>
@@ -669,19 +669,19 @@ export function Leaderboard({
   const topComputePodium = !isSearching && computeData ? computeData.entries.slice(0, 3) : [];
 
   return (
-    <section className="vl-lb-root" aria-label="协作者贡献榜">
+    <section className="vlm-page vl-lb-root" aria-label="协作者贡献榜">
       {/* Layer 0: Box-free editorial masthead (mirrors ComputeGridView) */}
-      <header className="vl-lb-masthead">
-        <div className="vl-lb-masthead-title">
+      <header className="vlm-row-between vlm-row-wrap vl-lb-masthead">
+        <div className="vlm-row-wrap vl-lb-masthead-title">
           <h1>贡献榜</h1>
-          <span className="vl-lb-masthead-sub mono">
+          <span className="vl-lb-masthead-sub vlm-mono">
             {tab === "tasks" ? scopeLabel : "全平台算力"}
           </span>
         </div>
-        <div className="vl-lb-masthead-actions">
+        <div className="vlm-row vlm-shrink-0">
           <button
             type="button"
-            className={`vl-lb-icon-btn${showNote ? " is-active" : ""}`}
+            className={`vlm-btn vlm-btn-icon vl-lb-icon-btn${showNote ? " is-active" : ""}`}
             aria-expanded={showNote}
             aria-label="统计口径"
             title="统计口径"
@@ -691,7 +691,7 @@ export function Leaderboard({
           </button>
           <button
             type="button"
-            className="vl-lb-icon-btn"
+            className="vlm-btn vlm-btn-icon vl-lb-icon-btn"
             aria-label="立即刷新"
             title="立即刷新"
             disabled={activeLoading}
@@ -711,20 +711,20 @@ export function Leaderboard({
       )}
 
       {/* Layer 0: Open hairline ledger + borderless inline underline controls */}
-      <div className="vl-lb-ledger">
-        <div className="vl-lb-ledger-stats">
+      <div className="vlm-row-between vlm-row-wrap vl-lb-ledger">
+        <div className="vlm-row-wrap vl-lb-ledger-stats">
           {!activeHasData && !activeError ? (
             [0, 1, 2].map(i => (
-              <div key={i} className="vl-lb-stat">
+              <div key={i} className="vlm-stack vl-lb-stat">
                 <span className="vl-inline-skel" style={{ width: 54, height: 11 }} />
                 <span className="vl-inline-skel" style={{ width: 76, height: 19, marginTop: 2 }} />
               </div>
             ))
           ) : tab === "tasks" && data ? (
             <>
-              <div className="vl-lb-stat">
-                <span className="vl-lb-stat-k">已完成卡片</span>
-                <span className="vl-lb-stat-v mono">
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">已完成卡片</span>
+                <span className="vl-lb-stat-v vlm-mono">
                   {taskSummary.totalCompleted.toLocaleString()}
                   <span className="vl-lb-stat-unit">项</span>
                 </span>
@@ -732,38 +732,38 @@ export function Leaderboard({
                   <i className="is-jade" style={{ width: `${taskSummary.top3Pct}%` }} />
                 </span>
               </div>
-              <div className="vl-lb-stat">
-                <span className="vl-lb-stat-k">
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
                   上榜人数
-                  {data.entries.length >= 3 && <span className="vl-lb-stat-note mono">前三 {taskSummary.top3Share}</span>}
+                  {data.entries.length >= 3 && <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">前三 {taskSummary.top3Share}</span>}
                 </span>
-                <span className="vl-lb-stat-v mono">
+                <span className="vl-lb-stat-v vlm-mono">
                   {data.entries.length.toLocaleString()}
                   <span className="vl-lb-stat-unit">人</span>
                 </span>
               </div>
-              <div className="vl-lb-stat">
-                <span className="vl-lb-stat-k">
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
                   累计计时
                   {taskSummary.avgAllMs != null && (
-                    <span className="vl-lb-stat-note mono">均 {durationMs(taskSummary.avgAllMs)}</span>
+                    <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">均 {durationMs(taskSummary.avgAllMs)}</span>
                   )}
                 </span>
-                <span className="vl-lb-stat-v mono">
+                <span className="vl-lb-stat-v vlm-mono">
                   {taskSummary.timedCount > 0 ? durationMs(taskSummary.totalTimedMs) : "—"}
                 </span>
               </div>
               {taskSummary.myEntry && (
                 <button
                   type="button"
-                  className="vl-lb-stat vl-lb-stat-btn"
+                  className="vlm-stack vl-lb-stat vl-lb-stat-btn"
                   onClick={() => selectUserTasks(taskSummary.myEntry)}
                 >
-                  <span className="vl-lb-stat-k">
+                  <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
                     我的席位
-                    <span className="vl-lb-stat-note mono">{fmtShare(taskSummary.myEntry.completedCount, taskSummary.totalCompleted)}</span>
+                    <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">{fmtShare(taskSummary.myEntry.completedCount, taskSummary.totalCompleted)}</span>
                   </span>
-                  <span className="vl-lb-stat-v mono">
+                  <span className="vl-lb-stat-v vlm-mono">
                     #{padRank(taskSummary.myEntry.rank)}
                     <span className="vl-lb-stat-unit">{taskSummary.myEntry.completedCount.toLocaleString()} 项</span>
                   </span>
@@ -772,19 +772,19 @@ export function Leaderboard({
             </>
           ) : computeData ? (
             <>
-              <div className="vl-lb-stat">
-                <span className="vl-lb-stat-k">总算力时长</span>
-                <span className="vl-lb-stat-v mono">
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">总算力时长</span>
+                <span className="vl-lb-stat-v vlm-mono">
                   {durationMs(computeSummary.totals.total)}
                   <span className="vl-lb-stat-unit">{computeData.entries.length} 人</span>
                 </span>
               </div>
-              <div className="vl-lb-stat">
-                <span className="vl-lb-stat-k">
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
                   Lean 编译
-                  <span className="vl-lb-stat-note mono">{fmtShare(computeSummary.totals.ld, computeSummary.totals.total)}</span>
+                  <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">{fmtShare(computeSummary.totals.ld, computeSummary.totals.total)}</span>
                 </span>
-                <span className="vl-lb-stat-v mono">
+                <span className="vl-lb-stat-v vlm-mono">
                   {durationMs(computeSummary.totals.ld)}
                   <span className="vl-lb-stat-unit">{computeSummary.totals.lj.toLocaleString()} 次</span>
                 </span>
@@ -792,12 +792,12 @@ export function Leaderboard({
                   <i className="is-jade" style={{ width: `${computeSummary.leanPct}%` }} />
                 </span>
               </div>
-              <div className="vl-lb-stat">
-                <span className="vl-lb-stat-k">
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
                   Agent 沙箱
-                  <span className="vl-lb-stat-note mono">{fmtShare(computeSummary.totals.sd, computeSummary.totals.total)}</span>
+                  <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">{fmtShare(computeSummary.totals.sd, computeSummary.totals.total)}</span>
                 </span>
-                <span className="vl-lb-stat-v mono">
+                <span className="vl-lb-stat-v vlm-mono">
                   {durationMs(computeSummary.totals.sd)}
                   <span className="vl-lb-stat-unit">{computeSummary.totals.sr.toLocaleString()} 轮</span>
                 </span>
@@ -806,27 +806,27 @@ export function Leaderboard({
                 </span>
               </div>
               {computeSummary.myEntry && (
-                <div className="vl-lb-stat">
-                  <span className="vl-lb-stat-k">
+                <div className="vlm-stack vl-lb-stat">
+                  <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
                     我的席位
-                    <span className="vl-lb-stat-note mono">{fmtShare(computeSummary.myEntry.totalDurationMs, computeSummary.totals.total)}</span>
+                    <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">{fmtShare(computeSummary.myEntry.totalDurationMs, computeSummary.totals.total)}</span>
                   </span>
-                  <span className="vl-lb-stat-v mono">#{padRank(computeSummary.myEntry.rank)}</span>
+                  <span className="vl-lb-stat-v vlm-mono">#{padRank(computeSummary.myEntry.rank)}</span>
                 </div>
               )}
             </>
           ) : null}
         </div>
 
-        <div className="vl-lb-ledger-controls">
-          <div className="vl-lb-tabs" role="tablist" aria-label="切换贡献榜维度">
+        <div className="vlm-row-wrap vl-lb-ledger-controls">
+          <div className="vlm-utabs vl-lb-tabs" role="tablist" aria-label="切换贡献榜维度">
             {LEADERBOARD_TABS.map(item => (
               <button
                 key={item.value}
                 type="button"
                 role="tab"
                 aria-selected={tab === item.value}
-                className={`vl-lb-tab${tab === item.value ? " is-active" : ""}`}
+                className={`vlm-utab vl-lb-tab${tab === item.value ? " is-active" : ""}`}
                 onClick={() => setTab(item.value)}
               >
                 {item.label}
@@ -836,7 +836,7 @@ export function Leaderboard({
 
           {tab === "tasks" && (
             <>
-              <span className="vl-lb-ctrl-sep" aria-hidden="true" />
+              <span className="vlm-masthead-sep vl-lb-ctrl-sep" aria-hidden="true" />
               <VlSelect
                 className="vl-lb-inline-select"
                 size="sm"
@@ -851,10 +851,10 @@ export function Leaderboard({
             </>
           )}
 
-          <span className="vl-lb-ctrl-sep" aria-hidden="true" />
+          <span className="vlm-masthead-sep vl-lb-ctrl-sep" aria-hidden="true" />
 
-          <label className="vl-lb-inline-search">
-            <Search size={13} className="vl-lb-search-icon" aria-hidden="true" />
+          <label className="vlm-row vlm-gap-sm vl-lb-inline-search">
+            <Search size={13} className="vlm-shrink-0" aria-hidden="true" />
             <input
               type="text"
               value={searchQuery}
@@ -865,7 +865,7 @@ export function Leaderboard({
             {searchQuery && (
               <button
                 type="button"
-                className="vl-lb-search-clear"
+                className="vlm-btn vlm-btn-ghost vl-lb-search-clear"
                 aria-label="清空筛选"
                 onClick={() => setSearchQuery("")}
               >
@@ -877,7 +877,7 @@ export function Leaderboard({
       </div>
 
       {activeError && (
-        <div className="vl-error vl-lb-alert" role="alert">
+        <div className="vl-error vlm-row-between vlm-row-wrap vlm-gap-md" role="alert">
           <span>{activeError}{activeHasData ? "（保留上次结果）" : ""}</span>
           <button type="button" className="vl-btn sm" onClick={() => void activeRefresh(true)}>重试</button>
         </div>
@@ -885,14 +885,14 @@ export function Leaderboard({
 
       {!activeHasData ? (
         !activeError && (
-          <div className="vl-lb-skeleton-stack" role="status" aria-label={tab === "tasks" ? "正在加载贡献榜" : "正在加载算力贡献榜"}>
+          <div className="vlm-stack vlm-gap-lg" role="status" aria-label={tab === "tasks" ? "正在加载贡献榜" : "正在加载算力贡献榜"}>
             <div className="vl-lb-podium" data-count={3}>
               {[1, 2, 3].map(i => (
-                <SkeletonLines key={i} className="vl-lb-podium-card" gap={10} widths={[38, "54%", 112, "100%"]} />
+                <SkeletonLines key={i} className="vlm-card vlm-stack vl-lb-podium-card" gap={10} widths={[38, "54%", 112, "100%"]} />
               ))}
             </div>
             <div className="vl-lb-table-wrap">
-              <table className="vl-lb-table">
+              <table className="vlm-table vl-lb-table">
                 <tbody>
                   <TableSkeletonRows rows={5} widths={[32, 136, 72, 160, 72, 84, 96]} />
                 </tbody>
@@ -902,7 +902,7 @@ export function Leaderboard({
         )
       ) : tab === "tasks" && data ? (
         data.entries.length === 0 ? (
-          <div className="vl-lb-empty">
+          <div className="vlm-empty vl-lb-empty">
             <strong>暂无已归属的完成卡片</strong>
             <p>完成验收并归档首张任务卡后，协作者贡献将在此实时呈列。</p>
           </div>
@@ -918,7 +918,7 @@ export function Leaderboard({
                       key={row.userId}
                       role="button"
                       tabIndex={0}
-                      className={`vl-lb-podium-card is-clickable${row.rank === 1 ? " is-lead" : ""}${isMe ? " is-me" : ""}`}
+                      className={`vlm-card vlm-stack vl-lb-podium-card is-clickable${row.rank === 1 ? " is-lead" : ""}${isMe ? " is-me" : ""}`}
                       onClick={() => selectUserTasks(row)}
                       onKeyDown={e => {
                         if (e.key === "Enter" || e.key === " ") {
@@ -927,21 +927,21 @@ export function Leaderboard({
                         }
                       }}
                     >
-                      <div className="vl-lb-podium-top">
-                        <span className="vl-lb-podium-badges">
+                      <div className="vlm-row-between">
+                        <span className="vlm-row vlm-gap-sm">
                           <span className={rankBadgeClass(row.rank)}>{padRank(row.rank)}</span>
-                          {isMe && <span className="vl-lb-me-pill">我</span>}
+                          {isMe && <span className="vlm-stamp vlm-tone-cinnabar vl-lb-me-pill">我</span>}
                         </span>
-                        <span className="vl-lb-podium-share mono">{fmtShare(row.completedCount, taskSummary.totalCompleted)}</span>
+                        <span className="vl-lb-podium-share vlm-mono">{fmtShare(row.completedCount, taskSummary.totalCompleted)}</span>
                       </div>
-                      <div className="vl-lb-podium-ident">
-                        <strong className="vl-lb-podium-name">{row.displayName || row.username}</strong>
-                        <span className="vl-lb-podium-handle mono">@{row.username}</span>
+                      <div className="vlm-row vlm-gap-sm vl-lb-podium-ident">
+                        <strong className="vlm-trunc vl-lb-podium-name">{row.displayName || row.username}</strong>
+                        <span className="vlm-trunc vl-lb-podium-handle vlm-mono">@{row.username}</span>
                       </div>
                       <div className="vl-lb-podium-metric">
-                        <strong className="mono">{row.completedCount.toLocaleString()}</strong>
+                        <strong className="vlm-mono">{row.completedCount.toLocaleString()}</strong>
                         <span>项</span>
-                        <span className="vl-lb-podium-avg mono">均耗 {row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</span>
+                        <span className="vl-lb-podium-avg vlm-mono">均耗 {row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</span>
                       </div>
                       <CompositionBar
                         segments={segs}
@@ -956,10 +956,10 @@ export function Leaderboard({
               </div>
             )}
 
-            <div className="vl-lb-legend-bar">
-              <div className="vl-lb-legend">
+            <div className="vlm-row-wrap vl-lb-legend-bar">
+              <div className="vlm-row-wrap vl-lb-legend">
                 {taskSummary.presentKinds.map(k => (
-                  <span key={k.key} className="vl-lb-legend-item">
+                  <span key={k.key} className="vlm-row vlm-gap-sm vl-lb-legend-item">
                     <span className="vl-lb-swatch" style={{ background: k.color }} />
                     <span>{k.label}</span>
                   </span>
@@ -969,7 +969,7 @@ export function Leaderboard({
 
             {filteredTaskEntries.length > 0 ? (
               <div className="vl-lb-table-wrap vl-resp-table-wrap">
-                <table className="vl-lb-table vl-resp-table">
+                <table className="vlm-table vl-lb-table vl-resp-table">
                   <thead>
                     <tr>
                       <LeaderboardSortTh sortState={taskSort} col="rank" label="排名" onToggle={toggleTaskSort} />
@@ -1003,15 +1003,15 @@ export function Leaderboard({
                                 selectUserTasks(row);
                               }}
                             >
-                              <span className="vl-lb-user-name">
+                              <span className="vlm-row vlm-gap-sm vl-lb-user-name">
                                 <strong>{row.displayName || row.username}</strong>
-                                {isMe && <span className="vl-lb-me-pill">我</span>}
+                                {isMe && <span className="vlm-stamp vlm-tone-cinnabar vl-lb-me-pill">我</span>}
                               </span>
-                              <small className="mono vl-lb-handle">@{row.username}</small>
+                              <small className="vlm-mono vl-lb-handle">@{row.username}</small>
                             </button>
                           </td>
                           <td data-label="完成卡">
-                            <div className="vl-lb-metric-cell mono">
+                            <div className="vlm-stack vl-lb-metric-cell vlm-mono">
                               <strong>{row.completedCount.toLocaleString()}</strong>
                               <small>{fmtShare(row.completedCount, taskSummary.totalCompleted)}</small>
                             </div>
@@ -1025,11 +1025,11 @@ export function Leaderboard({
                               formatValue={v => `${v.toLocaleString()} 项`}
                             />
                           </td>
-                          <td data-label="平均耗时" className="mono" style={{ whiteSpace: "nowrap" }}>
+                          <td data-label="平均耗时" className="vlm-mono" style={{ whiteSpace: "nowrap" }}>
                             {row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}
                           </td>
                           <td data-label="累计耗时">
-                            <div className="vl-lb-metric-cell mono">
+                            <div className="vlm-stack vl-lb-metric-cell vlm-mono">
                               <span>{row.timedCount > 0 ? durationMs(row.totalDurationMs) : "—"}</span>
                               {row.timedCount < row.completedCount && (
                                 <small>{row.timedCount}/{row.completedCount} 计时</small>
@@ -1037,7 +1037,7 @@ export function Leaderboard({
                             </div>
                           </td>
                           <td data-label="最近完成">
-                            <span className="vl-lb-time mono" title={formatDateTime(row.lastCompletedAt)}>
+                            <span className="vl-lb-time vlm-mono" title={formatDateTime(row.lastCompletedAt)}>
                               {compactDateTime(row.lastCompletedAt)}
                             </span>
                           </td>
@@ -1048,7 +1048,7 @@ export function Leaderboard({
                 </table>
               </div>
             ) : (
-              <div className="vl-lb-empty is-compact">
+              <div className="vlm-empty vl-lb-empty is-compact">
                 <p>未找到匹配「{searchQuery}」的协作者。</p>
                 <button type="button" className="vl-btn sm" onClick={() => setSearchQuery("")}>清空筛选</button>
               </div>
@@ -1057,7 +1057,7 @@ export function Leaderboard({
         )
       ) : computeData ? (
         computeData.entries.length === 0 ? (
-          <div className="vl-lb-empty">
+          <div className="vlm-empty vl-lb-empty">
             <strong>暂无已归属的从属节点算力记录</strong>
             <p>绑定外部算力节点完成 Lean 编译或 Agent 沙箱任务后，将在此实时计入。</p>
           </div>
@@ -1071,21 +1071,21 @@ export function Leaderboard({
                   return (
                     <article
                       key={row.userId}
-                      className={`vl-lb-podium-card${row.rank === 1 ? " is-lead" : ""}${isMe ? " is-me" : ""}`}
+                      className={`vlm-card vlm-stack vl-lb-podium-card${row.rank === 1 ? " is-lead" : ""}${isMe ? " is-me" : ""}`}
                     >
-                      <div className="vl-lb-podium-top">
-                        <span className="vl-lb-podium-badges">
+                      <div className="vlm-row-between">
+                        <span className="vlm-row vlm-gap-sm">
                           <span className={rankBadgeClass(row.rank)}>{padRank(row.rank)}</span>
-                          {isMe && <span className="vl-lb-me-pill">我</span>}
+                          {isMe && <span className="vlm-stamp vlm-tone-cinnabar vl-lb-me-pill">我</span>}
                         </span>
-                        <span className="vl-lb-podium-share mono">{fmtShare(row.totalDurationMs, computeSummary.totals.total)}</span>
+                        <span className="vl-lb-podium-share vlm-mono">{fmtShare(row.totalDurationMs, computeSummary.totals.total)}</span>
                       </div>
-                      <div className="vl-lb-podium-ident">
-                        <strong className="vl-lb-podium-name">{row.displayName || row.username}</strong>
-                        <span className="vl-lb-podium-handle mono">@{row.username}</span>
+                      <div className="vlm-row vlm-gap-sm vl-lb-podium-ident">
+                        <strong className="vlm-trunc vl-lb-podium-name">{row.displayName || row.username}</strong>
+                        <span className="vlm-trunc vl-lb-podium-handle vlm-mono">@{row.username}</span>
                       </div>
                       <div className="vl-lb-podium-metric is-duration">
-                        <strong className="mono">{durationMs(row.totalDurationMs)}</strong>
+                        <strong className="vlm-mono">{durationMs(row.totalDurationMs)}</strong>
                       </div>
                       <CompositionBar
                         segments={segs}
@@ -1100,10 +1100,10 @@ export function Leaderboard({
               </div>
             )}
 
-            <div className="vl-lb-legend-bar">
-              <div className="vl-lb-legend">
+            <div className="vlm-row-wrap vl-lb-legend-bar">
+              <div className="vlm-row-wrap vl-lb-legend">
                 {COMPUTE_META.map(k => (
-                  <span key={k.key} className="vl-lb-legend-item">
+                  <span key={k.key} className="vlm-row vlm-gap-sm vl-lb-legend-item">
                     <span className="vl-lb-swatch" style={{ background: k.color }} />
                     <span>{k.label}</span>
                   </span>
@@ -1113,7 +1113,7 @@ export function Leaderboard({
 
             {filteredComputeEntries.length > 0 ? (
               <div className="vl-lb-table-wrap vl-resp-table-wrap">
-                <table className="vl-lb-table vl-resp-table">
+                <table className="vlm-table vl-lb-table vl-resp-table">
                   <thead>
                     <tr>
                       <LeaderboardSortTh sortState={computeSort} col="rank" label="排名" onToggle={toggleComputeSort} />
@@ -1134,17 +1134,17 @@ export function Leaderboard({
                             <span className={rankBadgeClass(row.rank)}>{padRank(row.rank)}</span>
                           </td>
                           <td className="vl-resp-primary" data-label="协作者">
-                            <div className="vl-lb-user-cell">
-                              <span className="vl-lb-user-name">
+                            <div className="vlm-stack vl-lb-user-cell">
+                              <span className="vlm-row vlm-gap-sm vl-lb-user-name">
                                 <strong>{row.displayName || row.username}</strong>
-                                {isMe && <span className="vl-lb-me-pill">我</span>}
+                                {isMe && <span className="vlm-stamp vlm-tone-cinnabar vl-lb-me-pill">我</span>}
                               </span>
-                              <small className="mono vl-lb-handle">@{row.username}</small>
+                              <small className="vlm-mono vl-lb-handle">@{row.username}</small>
                             </div>
                           </td>
                           <td data-label="Lean 编译">
                             {row.leanJobCount > 0 ? (
-                              <div className="vl-lb-metric-cell mono">
+                              <div className="vlm-stack vl-lb-metric-cell vlm-mono">
                                 <strong>{durationMs(row.leanDurationMs)}</strong>
                                 <small>{row.leanJobCount.toLocaleString()} 次</small>
                               </div>
@@ -1152,7 +1152,7 @@ export function Leaderboard({
                           </td>
                           <td data-label="Agent 沙箱">
                             {row.sandboxRoundCount > 0 ? (
-                              <div className="vl-lb-metric-cell mono">
+                              <div className="vlm-stack vl-lb-metric-cell vlm-mono">
                                 <strong>{durationMs(row.sandboxDurationMs)}</strong>
                                 <small>{row.sandboxRoundCount.toLocaleString()} 轮</small>
                               </div>
@@ -1167,7 +1167,7 @@ export function Leaderboard({
                               formatValue={durationMs}
                             />
                           </td>
-                          <td data-label="总算力时长" className="mono" style={{ whiteSpace: "nowrap" }}>
+                          <td data-label="总算力时长" className="vlm-mono" style={{ whiteSpace: "nowrap" }}>
                             <strong>{durationMs(row.totalDurationMs)}</strong>
                           </td>
                         </tr>
@@ -1177,7 +1177,7 @@ export function Leaderboard({
                 </table>
               </div>
             ) : (
-              <div className="vl-lb-empty is-compact">
+              <div className="vlm-empty vl-lb-empty is-compact">
                 <p>未找到匹配「{searchQuery}」的节点主。</p>
                 <button type="button" className="vl-btn sm" onClick={() => setSearchQuery("")}>清空筛选</button>
               </div>

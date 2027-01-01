@@ -12,18 +12,18 @@ import "./statsView.css";
 interface StatsViewProps { projects: ProjectSummary[]; user: UserProfile | null; authVersion: number; }
 interface ChartSeries { key: string; label: string; color: string; }
 interface ChartDatum { ts: number; values: Record<string, number>; total: number; }
-interface DeltaBadge { text: string; cls: "up" | "down" | "flat"; }
+interface DeltaBadge { text: string; cls: "vlm-tone-jade" | "vlm-tone-cinnabar" | "vlm-tone-muted"; }
 interface PopRow { label: string; value: ReactNode; swatch?: string; }
 
 const STATS_EVENTS = ["project_changed", "jobs_changed", "agent_runs_changed"] as const;
 
-// 100% ComputeGrid (computeGrid.css) mineral palette
+// Shared mineral palette (--vl-m-*)
 const MODEL_PALETTE = [
-  "var(--st-celadon)",
-  "var(--st-jade)",
-  "var(--st-ochre)",
-  "var(--st-tx)",
-  "var(--st-cinnabar)",
+  "var(--vl-m-celadon)",
+  "var(--vl-m-jade)",
+  "var(--vl-m-ochre)",
+  "var(--vl-m-tx)",
+  "var(--vl-m-cinnabar)",
   "var(--st-mist)",
 ] as const;
 
@@ -34,19 +34,19 @@ const RANGE_OPTIONS: Record<UsageGranularity, readonly { value: string; label: s
 };
 
 const CARD_KIND_SERIES: readonly ChartSeries[] = [
-  { key: "PROOF", label: CARD_KIND_LABELS.PROOF, color: "var(--st-jade)" },
-  { key: "MILESTONE", label: CARD_KIND_LABELS.MILESTONE, color: "var(--st-celadon)" },
-  { key: "SPEC", label: CARD_KIND_LABELS.SPEC, color: "var(--st-ochre)" },
-  { key: "MAINTENANCE", label: CARD_KIND_LABELS.MAINTENANCE, color: "var(--st-tx)" },
-  { key: "TERMINAL", label: CARD_KIND_LABELS.TERMINAL, color: "var(--st-cinnabar)" },
+  { key: "PROOF", label: CARD_KIND_LABELS.PROOF, color: "var(--vl-m-jade)" },
+  { key: "MILESTONE", label: CARD_KIND_LABELS.MILESTONE, color: "var(--vl-m-celadon)" },
+  { key: "SPEC", label: CARD_KIND_LABELS.SPEC, color: "var(--vl-m-ochre)" },
+  { key: "MAINTENANCE", label: CARD_KIND_LABELS.MAINTENANCE, color: "var(--vl-m-tx)" },
+  { key: "TERMINAL", label: CARD_KIND_LABELS.TERMINAL, color: "var(--vl-m-cinnabar)" },
   { key: "GENESIS", label: CARD_KIND_LABELS.GENESIS, color: "var(--st-mist)" },
 ];
 
 const TOKEN_TYPE_SERIES: readonly ChartSeries[] = [
-  { key: "cached", label: "缓存读取", color: "var(--st-jade)" },
-  { key: "prompt", label: "未缓存输入", color: "var(--st-celadon)" },
-  { key: "cacheWrite", label: "缓存写入", color: "var(--st-ochre)" },
-  { key: "completion", label: "输出生成", color: "var(--st-tx)" },
+  { key: "cached", label: "缓存读取", color: "var(--vl-m-jade)" },
+  { key: "prompt", label: "未缓存输入", color: "var(--vl-m-celadon)" },
+  { key: "cacheWrite", label: "缓存写入", color: "var(--vl-m-ochre)" },
+  { key: "completion", label: "输出生成", color: "var(--vl-m-tx)" },
 ];
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -84,21 +84,21 @@ const fmtWindow = (from: number, to: number, gran: UsageGranularity) => {
     : `${fmtMd(f)} ~ ${fmtMd(t)}`;
 };
 const deltaPct = (cur: number, prev: number): DeltaBadge => {
-  if (cur === 0 && prev === 0) return { text: "0%", cls: "flat" };
-  if (prev === 0) return { text: "新增", cls: "up" };
+  if (cur === 0 && prev === 0) return { text: "0%", cls: "vlm-tone-muted" };
+  if (prev === 0) return { text: "新增", cls: "vlm-tone-jade" };
   const p = ((cur - prev) / prev) * 100;
-  if (Math.abs(p) < 0.5) return { text: "持平", cls: "flat" };
+  if (Math.abs(p) < 0.5) return { text: "持平", cls: "vlm-tone-muted" };
   return {
     text: `${p > 0 ? "+" : "−"}${Math.abs(p) >= 100 ? Math.round(Math.abs(p)) : Math.abs(p).toFixed(1)}%`,
-    cls: p > 0 ? "up" : "down",
+    cls: p > 0 ? "vlm-tone-jade" : "vlm-tone-cinnabar",
   };
 };
 const deltaPp = (cur: number | null, prev: number | null): DeltaBadge | null => {
   if (cur == null || prev == null) return null;
   const d = cur - prev;
   return Math.abs(d) < 0.1
-    ? { text: "持平", cls: "flat" }
-    : { text: `${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}pp`, cls: d > 0 ? "up" : "down" };
+    ? { text: "持平", cls: "vlm-tone-muted" }
+    : { text: `${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}pp`, cls: d > 0 ? "vlm-tone-jade" : "vlm-tone-cinnabar" };
 };
 
 function SharpBar({
@@ -145,24 +145,24 @@ function MetricPopover({
   foot?: string;
 }) {
   return (
-    <div id={id} className="st-metric-pop" role="tooltip">
-      <div className="st-mpop-head">
+    <div id={id} className="vlm-popover vlm-stack st-metric-pop" role="tooltip">
+      <div className="vlm-row-between st-mpop-head">
         <strong>{title}</strong>
-        {badge && <span className="mono">{badge}</span>}
+        {badge && <span className="vlm-mono">{badge}</span>}
       </div>
       {bar}
-      <div className="st-mpop-rows">
+      <div className="vlm-stack vlm-gap-xs">
         {rows.map(r => (
-          <div key={r.label} className="st-mpop-row">
-            <span className="st-rail-label">
+          <div key={r.label} className="vlm-row-between st-mpop-row">
+            <span className="vlm-row vlm-gap-sm vlm-trunc">
               {r.swatch && <span className="st-swatch" style={{ background: r.swatch }} />}
               <span>{r.label}</span>
             </span>
-            <strong className="mono">{r.value}</strong>
+            <strong className="vlm-mono">{r.value}</strong>
           </div>
         ))}
       </div>
-      {foot && <div className="st-mpop-foot mono">{foot}</div>}
+      {foot && <div className="vlm-row-wrap vlm-mono st-mpop-foot">{foot}</div>}
     </div>
   );
 }
@@ -300,7 +300,7 @@ function StackedBarChart({
                 x2={W - padR}
                 y1={y}
                 y2={y}
-                stroke="var(--st-line)"
+                stroke="var(--vl-m-line)"
                 strokeOpacity={idx === 0 ? 1 : 0.65}
                 strokeWidth={1}
               />
@@ -308,7 +308,7 @@ function StackedBarChart({
                 x={padL - 8}
                 y={y + 3.5}
                 textAnchor="end"
-                fill="var(--st-muted)"
+                fill="var(--vl-m-muted)"
                 fontSize={10.5}
                 className="mono"
               >
@@ -327,14 +327,14 @@ function StackedBarChart({
               height={plotH}
               rx={0}
               ry={0}
-              fill="var(--st-wash)"
+              fill="var(--vl-m-wash)"
             />
             <line
               x1={padL + (hoverIdx + 0.5) * slotW}
               x2={padL + (hoverIdx + 0.5) * slotW}
               y1={padT}
               y2={padT + plotH}
-              stroke="var(--st-line-strong)"
+              stroke="var(--vl-m-line-strong)"
               strokeWidth={1}
               strokeDasharray="2 3"
             />
@@ -380,7 +380,7 @@ function StackedBarChart({
                   x={cx}
                   y={H - 7}
                   textAnchor={i === 0 ? "start" : i === n - 1 ? "end" : "middle"}
-                  fill={isHov ? "var(--st-ink)" : "var(--st-muted)"}
+                  fill={isHov ? "var(--vl-m-ink)" : "var(--vl-m-muted)"}
                   fontSize={10.5}
                   className="mono"
                 >
@@ -407,7 +407,7 @@ function StackedBarChart({
             x={padL + plotW * 0.5}
             y={padT + plotH * 0.5}
             textAnchor="middle"
-            fill="var(--st-muted)"
+            fill="var(--vl-m-muted)"
             fontSize={12}
           >
             {emptyText}
@@ -417,38 +417,38 @@ function StackedBarChart({
 
       {hovered && (
         <div
-          className="st-tooltip"
+          className="vlm-popover st-tooltip"
           style={
             hovPctX > 58
               ? { right: `calc(${100 - hovPctX}% + 12px)`, left: "auto" }
               : { left: `calc(${hovPctX}% + 12px)`, right: "auto" }
           }
         >
-          <div className="st-tooltip-head mono">
+          <div className="vlm-row-between vlm-mono st-tooltip-head">
             <span>{fmtBucketFull(hovered.ts, granularity)}</span>
             <strong>{valueFormat(hovered.total)}</strong>
           </div>
           {visibleSeries.map(s => {
             const v = hovered.values[s.key] || 0;
             return v > 0 ? (
-              <div key={s.key} className="st-tooltip-row">
-                <span className="st-rail-label">
+              <div key={s.key} className="vlm-row-between st-tooltip-row">
+                <span className="vlm-row vlm-gap-sm vlm-trunc">
                   <span className="st-swatch" style={{ background: s.color }} />
                   <span>{s.label}</span>
                 </span>
-                <strong className="mono">{valueFormat(v)}</strong>
+                <strong className="vlm-mono">{valueFormat(v)}</strong>
               </div>
             ) : null;
           })}
           {hovered.total === 0 && (
-            <div className="st-tooltip-row">
+            <div className="vlm-row-between st-tooltip-row">
               <span>无记录</span>
             </div>
           )}
         </div>
       )}
 
-      <div className="st-legend" role="group" aria-label="图例筛选">
+      <div className="vlm-row-wrap st-legend" role="group" aria-label="图例筛选">
         {series.map(s => {
           const isHidden = Boolean(hidden[s.key]);
           const isDim = hoverSeries != null && hoverSeries !== s.key;
@@ -491,7 +491,7 @@ function StatsSortTh({
     <th aria-sort={sortAriaValue(active, sort.dir)}>
       <button
         type="button"
-        className={`st-sort-btn${active ? " is-active" : ""}`}
+        className={`vlm-th-sort${active ? " is-active" : ""}`}
         onClick={() => onToggle(col, defaultDir)}
       >
         <span>{label}</span>
@@ -605,9 +605,9 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
   }, [userId, model, projectId, data?.availableUsers, user, projects]);
 
   const outputSeries: readonly ChartSeries[] = outputMode === "domino"
-    ? [{ key: "regular", label: "常规通过", color: "var(--st-jade)" }, { key: "domino", label: "自动多米诺", color: "var(--st-celadon)" }]
+    ? [{ key: "regular", label: "常规通过", color: "var(--vl-m-jade)" }, { key: "domino", label: "自动多米诺", color: "var(--vl-m-celadon)" }]
     : outputMode === "jobs"
-      ? [{ key: "passed", label: "作业通过", color: "var(--st-jade)" }, { key: "failed", label: "作业失败", color: "var(--st-cinnabar)" }]
+      ? [{ key: "passed", label: "作业通过", color: "var(--vl-m-jade)" }, { key: "failed", label: "作业失败", color: "var(--vl-m-cinnabar)" }]
       : CARD_KIND_SERIES;
   const outputData = useMemo<ChartDatum[]>(() => (data?.buckets || []).map(b =>
     outputMode === "domino"
@@ -734,14 +734,14 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
         };
     return (
       <div className="st-chart-pair">
-        <div className="st-chart-head">
-          <div className="st-chart-head-left">
+        <div className="vlm-row-wrap vlm-row-between st-chart-head">
+          <div className="vlm-row st-chart-head-left">
             {showSwitcher ? (
-              <div className="st-underline-tabs" role="tablist" aria-label="切换趋势主图">
-                <button type="button" role="tab" aria-selected={focusChart === "token"} className={`st-utab${focusChart === "token" ? " is-active" : ""}`} onClick={() => setFocusChart("token")}>
+              <div className="vlm-utabs" role="tablist" aria-label="切换趋势主图">
+                <button type="button" role="tab" aria-selected={focusChart === "token"} className={`vlm-utab${focusChart === "token" ? " is-active" : ""}`} onClick={() => setFocusChart("token")}>
                   Token 消耗趋势
                 </button>
-                <button type="button" role="tab" aria-selected={focusChart === "output"} className={`st-utab${focusChart === "output" ? " is-active" : ""}`} onClick={() => setFocusChart("output")}>
+                <button type="button" role="tab" aria-selected={focusChart === "output"} className={`vlm-utab${focusChart === "output" ? " is-active" : ""}`} onClick={() => setFocusChart("output")}>
                   产出与作业趋势
                 </button>
               </div>
@@ -749,25 +749,25 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
               <h3 className="st-chart-title">{isToken ? "Token 消耗趋势" : "产出与作业趋势"}</h3>
             )}
           </div>
-          <div className="st-chart-controls">
+          <div className="vlm-row-wrap">
             {isToken ? (
-              <div className="st-mode-seg" role="group" aria-label="Token 图展示维度">
-                <button type="button" className={`st-mode-btn${tokenMode === "type" ? " is-active" : ""}`} onClick={() => setTokenMode("type")}>按构成</button>
-                <button type="button" className={`st-mode-btn${tokenMode === "model" ? " is-active" : ""}`} onClick={() => setTokenMode("model")}>按模型 Top 5</button>
+              <div className="vlm-seg" role="group" aria-label="Token 图展示维度">
+                <button type="button" className={`vlm-seg-btn st-mode-btn${tokenMode === "type" ? " is-active" : ""}`} onClick={() => setTokenMode("type")}>按构成</button>
+                <button type="button" className={`vlm-seg-btn st-mode-btn${tokenMode === "model" ? " is-active" : ""}`} onClick={() => setTokenMode("model")}>按模型 Top 5</button>
               </div>
             ) : (
-              <div className="st-mode-seg" role="group" aria-label="产出图展示维度">
-                <button type="button" className={`st-mode-btn${outputMode === "kind" ? " is-active" : ""}`} onClick={() => setOutputMode("kind")}>按卡型</button>
-                <button type="button" className={`st-mode-btn${outputMode === "domino" ? " is-active" : ""}`} onClick={() => setOutputMode("domino")}>常规/多米诺</button>
-                <button type="button" className={`st-mode-btn${outputMode === "jobs" ? " is-active" : ""}`} onClick={() => setOutputMode("jobs")}>Lean 作业</button>
+              <div className="vlm-seg" role="group" aria-label="产出图展示维度">
+                <button type="button" className={`vlm-seg-btn st-mode-btn${outputMode === "kind" ? " is-active" : ""}`} onClick={() => setOutputMode("kind")}>按卡型</button>
+                <button type="button" className={`vlm-seg-btn st-mode-btn${outputMode === "domino" ? " is-active" : ""}`} onClick={() => setOutputMode("domino")}>常规/多米诺</button>
+                <button type="button" className={`vlm-seg-btn st-mode-btn${outputMode === "jobs" ? " is-active" : ""}`} onClick={() => setOutputMode("jobs")}>Lean 作业</button>
               </div>
             )}
             {showSwitcher ? (
-              <button type="button" className="st-layout-btn" onClick={() => setDualView(true)} title="同时展开两张趋势图">
+              <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setDualView(true)} title="同时展开两张趋势图">
                 <Columns2 size={12} /> 双图
               </button>
             ) : !isToken ? (
-              <button type="button" className="st-layout-btn" onClick={() => setDualView(false)} title="切回单图与构成快照侧栏">
+              <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setDualView(false)} title="切回单图与构成快照侧栏">
                 <LayoutGrid size={12} /> 单图
               </button>
             ) : null}
@@ -788,30 +788,30 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
   };
 
   return (
-    <section className="st-workspace" aria-label="全平台数据统计与 AI 用量看板">
-      <header className="st-masthead">
-        <div className="st-masthead-title">
-          <h1>数据统计</h1>
-          <span className="st-masthead-sub mono">USAGE ANALYTICS · 全平台累计与时段观测</span>
+    <section className="vlm-page st-workspace" aria-label="全平台数据统计与 AI 用量看板">
+      <header className="vlm-row-wrap vlm-row-between st-masthead">
+        <div className="vlm-row-wrap st-masthead-title">
+          <h1 className="vlm-masthead-title">数据统计</h1>
+          <span className="st-masthead-sub vlm-mono">USAGE ANALYTICS · 全平台累计与时段观测</span>
         </div>
 
-        <div className="st-masthead-actions">
+        <div className="vlm-row vlm-shrink-0">
           <div className="st-filter-anchor" ref={filterWrapRef}>
             <button
               type="button"
-              className={`st-icon-btn${filterOpen || activeFilters.length > 0 ? " is-active" : ""}`}
+              className={`vlm-btn vlm-btn-icon st-icon-btn${filterOpen || activeFilters.length > 0 ? " is-active" : ""}`}
               aria-label="筛选条件"
               aria-expanded={filterOpen}
               title="筛选用户、模型与项目"
               onClick={() => setFilterOpen(v => !v)}
             >
               <SlidersHorizontal size={15} />
-              {activeFilters.length > 0 && <span className="st-icon-count mono">{activeFilters.length}</span>}
+              {activeFilters.length > 0 && <span className="st-icon-count vlm-mono">{activeFilters.length}</span>}
             </button>
 
             {filterOpen && (
-              <div className="st-filter-popover" role="dialog" aria-label="筛选统计范围">
-                <div className="st-pop-head">
+              <div className="vlm-popover is-right vlm-stack st-filter-popover" role="dialog" aria-label="筛选统计范围">
+                <div className="vlm-row-between st-pop-head">
                   <strong>筛选条件</strong>
                   {activeFilters.length > 0 && (
                     <button
@@ -823,15 +823,15 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                     </button>
                   )}
                 </div>
-                <div className="st-pop-field">
+                <div className="vlm-stack st-pop-field">
                   <label>用户</label>
                   <VlSelect size="sm" searchable searchPlaceholder="搜索用户…" ariaLabel="按用户筛选统计" value={userId} options={userOptions} onChange={setUserId} />
                 </div>
-                <div className="st-pop-field">
+                <div className="vlm-stack st-pop-field">
                   <label>模型</label>
                   <VlSelect size="sm" searchable searchPlaceholder="搜索模型…" ariaLabel="按模型筛选统计" value={model} options={modelOptions} onChange={setModel} />
                 </div>
-                <div className="st-pop-field">
+                <div className="vlm-stack st-pop-field">
                   <label>项目</label>
                   <VlSelect size="sm" ariaLabel="按项目筛选统计" value={projectId} options={projectOptions} onChange={setProjectId} />
                 </div>
@@ -842,7 +842,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
 
           <button
             type="button"
-            className="st-icon-btn"
+            className="vlm-btn vlm-btn-icon st-icon-btn"
             aria-label="立即刷新"
             title="立即刷新"
             disabled={busy}
@@ -854,16 +854,16 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
       </header>
 
       {error && !data && (
-        <div className="st-error-bar" role="alert">
+        <div className="vlm-row-between st-error-bar" role="alert">
           <span>{error}</span>
           <button type="button" className="vl-btn sm" onClick={() => void refresh(true)}>重试加载</button>
         </div>
       )}
 
       {!data && !error ? (
-        <div className="st-skel-row" role="status" aria-label="正在加载统计数据">
+        <div className="vlm-kpi-strip st-skel-row" role="status" aria-label="正在加载统计数据">
           {[1, 2, 3, 4].map(i => (
-            <div key={i} className="st-skel-cell">
+            <div key={i} className="vlm-stack">
               <span className="vl-inline-skel" style={{ width: 64, height: 11 }} />
               <span className="vl-inline-skel" style={{ width: 108, height: 22 }} />
             </div>
@@ -872,14 +872,14 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
       ) : ov && sum && prev && (
         <>
           {/* Layer 0: All-Time Platform Hairline Ledger (Zero Cards, Zero Total Card Count) */}
-          <section className="st-archive-section" aria-label="全平台累计底账">
-            <div className="st-ledger-4">
-              <div className="st-metric-cell" tabIndex={0} role="group" aria-label="Lean 净代码资产" aria-describedby="st-pop-ov-code">
-                <span className="st-metric-k">
-                  <span className="st-metric-k-left">Lean 净代码</span>
-                  <span className="st-metric-hint mono">{ov.code.leanFiles.toLocaleString()} 文件</span>
+          <section aria-label="全平台累计底账">
+            <div className="vlm-kpi-strip st-ledger-4">
+              <div className="vlm-stack st-metric-cell" tabIndex={0} role="group" aria-label="Lean 净代码资产" aria-describedby="st-pop-ov-code">
+                <span className="vlm-row-between st-metric-k">
+                  <span>Lean 净代码</span>
+                  <span className="st-metric-hint vlm-mono">{ov.code.leanFiles.toLocaleString()} 文件</span>
                 </span>
-                <div className="st-metric-v mono">
+                <div className="vlm-kpi-val vlm-mono st-metric-v">
                   {ov.code.leanCodeLines.toLocaleString()}
                   <span className="st-metric-unit">行</span>
                 </div>
@@ -897,12 +897,12 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                 />
               </div>
 
-              <div className="st-metric-cell" tabIndex={0} role="group" aria-label="累计通过卡片" aria-describedby="st-pop-ov-cards">
-                <span className="st-metric-k">
-                  <span className="st-metric-k-left">累计通过卡片</span>
-                  <span className="st-metric-hint mono">{ov.projectsTotal} 项目</span>
+              <div className="vlm-stack st-metric-cell" tabIndex={0} role="group" aria-label="累计通过卡片" aria-describedby="st-pop-ov-cards">
+                <span className="vlm-row-between st-metric-k">
+                  <span>累计通过卡片</span>
+                  <span className="st-metric-hint vlm-mono">{ov.projectsTotal} 项目</span>
                 </span>
-                <div className="st-metric-v mono">
+                <div className="vlm-kpi-val vlm-mono st-metric-v">
                   {ov.cardsCompleted.toLocaleString()}
                   <span className="st-metric-unit">张</span>
                 </div>
@@ -920,12 +920,12 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                 />
               </div>
 
-              <div className="st-metric-cell" tabIndex={0} role="group" aria-label="累计 AI Token" aria-describedby="st-pop-ov-tok">
-                <span className="st-metric-k">
-                  <span className="st-metric-k-left">累计 AI Token</span>
-                  <span className="st-metric-hint mono">{ovCache != null ? `缓 ${ovCache.toFixed(1)}%` : "内置托管"}</span>
+              <div className="vlm-stack st-metric-cell" tabIndex={0} role="group" aria-label="累计 AI Token" aria-describedby="st-pop-ov-tok">
+                <span className="vlm-row-between st-metric-k">
+                  <span>累计 AI Token</span>
+                  <span className="st-metric-hint vlm-mono">{ovCache != null ? `缓 ${ovCache.toFixed(1)}%` : "内置托管"}</span>
                 </span>
-                <div className="st-metric-v mono">{formatTokens(ovTok)}</div>
+                <div className="vlm-kpi-val vlm-mono st-metric-v">{formatTokens(ovTok)}</div>
                 <MetricPopover
                   id="st-pop-ov-tok"
                   title="累计 Token 构成"
@@ -936,12 +936,12 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                 />
               </div>
 
-              <div className="st-metric-cell is-align-right" tabIndex={0} role="group" aria-label="累计编译算力" aria-describedby="st-pop-ov-jobs">
-                <span className="st-metric-k">
-                  <span className="st-metric-k-left">累计编译算力</span>
-                  <span className="st-metric-hint mono">{ov.activeContributors} 人</span>
+              <div className="vlm-stack st-metric-cell is-align-right" tabIndex={0} role="group" aria-label="累计编译算力" aria-describedby="st-pop-ov-jobs">
+                <span className="vlm-row-between st-metric-k">
+                  <span>累计编译算力</span>
+                  <span className="st-metric-hint vlm-mono">{ov.activeContributors} 人</span>
                 </span>
-                <div className="st-metric-v mono">
+                <div className="vlm-kpi-val vlm-mono st-metric-v">
                   {ov.totalJobsFinished.toLocaleString()}
                   <span className="st-metric-unit">次</span>
                 </div>
@@ -959,10 +959,10 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
             </div>
           </section>
 
-          {/* Time-Window Chapter (Generous Separation, No Date Stepper) */}
-          <section className="st-window-section" aria-label="时段趋势与分布">
-            <div className="st-window-bar">
-              <div className="st-window-left">
+          {/* Time-Window Chapter */}
+          <section className="vlm-stack st-window-section" aria-label="时段趋势与分布">
+            <div className="vlm-row-wrap vlm-row-between st-window-bar">
+              <div className="vlm-row-wrap st-window-left">
                 <h2 className="st-chapter-title">时段趋势</h2>
                 <div className="st-window-pager" role="group" aria-label="时间窗口翻页">
                   <button
@@ -974,7 +974,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                   >
                     <ChevronLeft size={13} />
                   </button>
-                  <span className="st-pager-span mono">{fmtWindow(data.window.from, data.window.to, data.window.granularity)}</span>
+                  <span className="st-pager-span vlm-mono">{fmtWindow(data.window.from, data.window.to, data.window.granularity)}</span>
                   <button
                     type="button"
                     className="st-pager-btn"
@@ -996,9 +996,9 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                   )}
                 </div>
                 {activeFilters.length > 0 && (
-                  <div className="st-active-chips">
+                  <div className="vlm-row-wrap vlm-gap-sm">
                     {activeFilters.map(f => (
-                      <button key={f.key} type="button" className="st-af-chip mono" onClick={f.clear} title="点击移除筛选">
+                      <button key={f.key} type="button" className="vlm-stamp vlm-tone-celadon vlm-mono st-af-chip" onClick={f.clear} title="点击移除筛选">
                         <span>{f.label}</span>
                         <X size={11} />
                       </button>
@@ -1012,13 +1012,13 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                 )}
               </div>
 
-              <div className="st-window-right">
-                <div className="st-gran-seg" role="group" aria-label="统计时间粒度">
+              <div className="vlm-row-wrap vlm-shrink-0 st-window-right">
+                <div className="vlm-seg" role="group" aria-label="统计时间粒度">
                   {(["hour", "day", "week"] as const).map(g => (
                     <button
                       key={g}
                       type="button"
-                      className={`st-gran-btn${granularity === g ? " is-active" : ""}`}
+                      className={`vlm-seg-btn st-gran-btn${granularity === g ? " is-active" : ""}`}
                       aria-pressed={granularity === g}
                       onClick={() => { setGranularity(g); setRange(RANGE_OPTIONS[g][0]!.value); setEndAt(null); }}
                     >
@@ -1026,13 +1026,13 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                     </button>
                   ))}
                 </div>
-                <span className="st-ctrl-sep" aria-hidden="true" />
-                <div className="st-underline-tabs" role="group" aria-label="统计时间跨度">
+                <span className="vlm-masthead-sep" aria-hidden="true" />
+                <div className="vlm-utabs" role="group" aria-label="统计时间跨度">
                   {RANGE_OPTIONS[granularity].map(o => (
                     <button
                       key={o.value}
                       type="button"
-                      className={`st-utab mono${range === o.value ? " is-active" : ""}`}
+                      className={`vlm-utab vlm-mono${range === o.value ? " is-active" : ""}`}
                       aria-pressed={range === o.value}
                       onClick={() => { setRange(o.value); setEndAt(null); }}
                     >
@@ -1044,23 +1044,23 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
             </div>
 
             {/* 5-Column Hairline Window KPI Strip (Clickable to focus chart + Hover Popovers) */}
-            <div className="st-kpi-5">
+            <div className="vlm-kpi-strip st-kpi-5">
               {(() => {
                 const d = deltaPct(sum.cardsCompleted, prev.cardsCompleted);
                 const focused = !dualView && focusChart === "output" && outputMode !== "jobs";
                 return (
-                  <div className={`st-metric-cell${focused ? " is-focused" : ""}`}>
+                  <div className={`vlm-stack st-metric-cell${focused ? " is-focused" : ""}`}>
                     <button
                       type="button"
-                      className="st-metric-trigger"
+                      className="vlm-stack st-metric-trigger"
                       aria-describedby="st-pop-win-cards"
                       onClick={() => { setFocusChart("output"); if (outputMode === "jobs") setOutputMode("kind"); }}
                     >
-                      <span className="st-metric-k">
+                      <span className="vlm-row-between st-metric-k">
                         <span>通过卡片</span>
-                        <span className={`st-metric-delta mono ${d.cls}`}>{d.text}</span>
+                        <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>
                       </span>
-                      <div className="st-metric-v mono">{sum.cardsCompleted.toLocaleString()}</div>
+                      <div className="vlm-kpi-val vlm-mono st-metric-v">{sum.cardsCompleted.toLocaleString()}</div>
                     </button>
                     <MetricPopover
                       id="st-pop-win-cards"
@@ -1082,13 +1082,13 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                 const d = deltaPct(sumTok, prevTok);
                 const focused = !dualView && focusChart === "token";
                 return (
-                  <div className={`st-metric-cell${focused ? " is-focused" : ""}`}>
-                    <button type="button" className="st-metric-trigger" aria-describedby="st-pop-win-tok" onClick={() => setFocusChart("token")}>
-                      <span className="st-metric-k">
+                  <div className={`vlm-stack st-metric-cell${focused ? " is-focused" : ""}`}>
+                    <button type="button" className="vlm-stack st-metric-trigger" aria-describedby="st-pop-win-tok" onClick={() => setFocusChart("token")}>
+                      <span className="vlm-row-between st-metric-k">
                         <span>窗口 Token</span>
-                        <span className={`st-metric-delta mono ${d.cls}`}>{d.text}</span>
+                        <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>
                       </span>
-                      <div className="st-metric-v mono">{formatTokens(sumTok)}</div>
+                      <div className="vlm-kpi-val vlm-mono st-metric-v">{formatTokens(sumTok)}</div>
                     </button>
                     <MetricPopover
                       id="st-pop-win-tok"
@@ -1104,21 +1104,21 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
               {(() => {
                 const d = deltaPp(winCache, prevCache);
                 return (
-                  <div className="st-metric-cell">
-                    <button type="button" className="st-metric-trigger" aria-describedby="st-pop-win-cache" onClick={() => { setFocusChart("token"); setTokenMode("type"); }}>
-                      <span className="st-metric-k">
+                  <div className="vlm-stack st-metric-cell">
+                    <button type="button" className="vlm-stack st-metric-trigger" aria-describedby="st-pop-win-cache" onClick={() => { setFocusChart("token"); setTokenMode("type"); }}>
+                      <span className="vlm-row-between st-metric-k">
                         <span>缓存命中率</span>
-                        {d && <span className={`st-metric-delta mono ${d.cls}`}>{d.text}</span>}
+                        {d && <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>}
                       </span>
-                      <div className="st-metric-v mono">{winCache != null ? `${winCache.toFixed(1)}%` : "—"}</div>
+                      <div className="vlm-kpi-val vlm-mono st-metric-v">{winCache != null ? `${winCache.toFixed(1)}%` : "—"}</div>
                     </button>
                     <MetricPopover
                       id="st-pop-win-cache"
                       title="缓存效率明细"
                       rows={[
-                        { label: "缓存读取", swatch: "var(--st-jade)", value: formatTokens(sum.tokens.cached) },
-                        { label: "未缓存输入", swatch: "var(--st-celadon)", value: formatTokens(sum.tokens.prompt) },
-                        { label: "缓存写入", swatch: "var(--st-ochre)", value: formatTokens(sum.tokens.cacheWrite) },
+                        { label: "缓存读取", swatch: "var(--vl-m-jade)", value: formatTokens(sum.tokens.cached) },
+                        { label: "未缓存输入", swatch: "var(--vl-m-celadon)", value: formatTokens(sum.tokens.prompt) },
+                        { label: "缓存写入", swatch: "var(--vl-m-ochre)", value: formatTokens(sum.tokens.cacheWrite) },
                         { label: "命中率基数", value: formatTokens(sum.tokens.prompt + sum.tokens.cached + sum.tokens.cacheWrite) },
                       ]}
                     />
@@ -1129,13 +1129,13 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
               {(() => {
                 const d = deltaPct(sum.stepCount, prev.stepCount);
                 return (
-                  <div className="st-metric-cell is-align-right">
-                    <button type="button" className="st-metric-trigger" aria-describedby="st-pop-win-steps" onClick={() => setFocusChart("token")}>
-                      <span className="st-metric-k">
+                  <div className="vlm-stack st-metric-cell is-align-right">
+                    <button type="button" className="vlm-stack st-metric-trigger" aria-describedby="st-pop-win-steps" onClick={() => setFocusChart("token")}>
+                      <span className="vlm-row-between st-metric-k">
                         <span>LLM 步数</span>
-                        <span className={`st-metric-delta mono ${d.cls}`}>{d.text}</span>
+                        <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>
                       </span>
-                      <div className="st-metric-v mono">{sum.stepCount.toLocaleString()}</div>
+                      <div className="vlm-kpi-val vlm-mono st-metric-v">{sum.stepCount.toLocaleString()}</div>
                     </button>
                     <MetricPopover
                       id="st-pop-win-steps"
@@ -1154,13 +1154,13 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                 const d = deltaPct(winJobs, prev.jobsPassed + prev.jobsFailed + prev.jobsCancelled);
                 const focused = !dualView && focusChart === "output" && outputMode === "jobs";
                 return (
-                  <div className={`st-metric-cell is-align-right${focused ? " is-focused" : ""}`}>
-                    <button type="button" className="st-metric-trigger" aria-describedby="st-pop-win-jobs" onClick={() => { setFocusChart("output"); setOutputMode("jobs"); }}>
-                      <span className="st-metric-k">
+                  <div className={`vlm-stack st-metric-cell is-align-right${focused ? " is-focused" : ""}`}>
+                    <button type="button" className="vlm-stack st-metric-trigger" aria-describedby="st-pop-win-jobs" onClick={() => { setFocusChart("output"); setOutputMode("jobs"); }}>
+                      <span className="vlm-row-between st-metric-k">
                         <span>Lean 作业</span>
-                        <span className={`st-metric-delta mono ${d.cls}`}>{d.text}</span>
+                        <span className={`st-metric-delta vlm-mono ${d.cls}`}>{d.text}</span>
                       </span>
-                      <div className="st-metric-v mono">
+                      <div className="vlm-kpi-val vlm-mono st-metric-v">
                         {sum.jobsPassed.toLocaleString()}
                         <span className="st-metric-unit">/ {winJobs.toLocaleString()}</span>
                       </div>
@@ -1170,8 +1170,8 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                       title="窗口 Lean 作业明细"
                       badge={winPassRate != null ? `通过率 ${winPassRate}%` : "无终态"}
                       rows={[
-                        { label: "通过作业", swatch: "var(--st-jade)", value: sum.jobsPassed.toLocaleString() },
-                        { label: "失败作业", swatch: "var(--st-cinnabar)", value: sum.jobsFailed.toLocaleString() },
+                        { label: "通过作业", swatch: "var(--vl-m-jade)", value: sum.jobsPassed.toLocaleString() },
+                        { label: "失败作业", swatch: "var(--vl-m-cinnabar)", value: sum.jobsFailed.toLocaleString() },
                         { label: "取消作业", swatch: "var(--st-mist)", value: sum.jobsCancelled.toLocaleString() },
                         { label: "窗口累计耗时", value: durationMs(sum.jobDurationMs) },
                       ]}
@@ -1183,7 +1183,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
 
             {/* Asymmetric Focal Chart + Right Composition Rail */}
             <div className={`st-stage${dualView ? " is-dual" : ""}`}>
-              <div className="st-chart-col">
+              <div className="vlm-stack st-chart-col">
                 {dualView ? (
                   <>
                     {renderChartBlock("token", true, false)}
@@ -1195,23 +1195,23 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
               </div>
 
               {!dualView && (
-                <aside className="st-rail" aria-label="本窗构成快照">
-                  <div className="st-rail-block">
-                    <div className="st-rail-head">
+                <aside className="vlm-stack vlm-gap-lg st-rail" aria-label="本窗构成快照">
+                  <div className="vlm-stack st-rail-block">
+                    <div className="vlm-row-between st-rail-head">
                       <span>本窗 Token 构成</span>
-                      <span>{formatTokens(sumTok)}</span>
+                      <span className="vlm-num">{formatTokens(sumTok)}</span>
                     </div>
                     <SharpBar segments={tokenBarSegments(sum.tokens)} total={sumTok} />
-                    <div className="st-rail-kv">
+                    <div className="vlm-stack vlm-gap-xs">
                       {TOKEN_TYPE_SERIES.map(s => {
                         const v = sum.tokens[s.key as keyof TokenUsage];
                         return (
-                          <div key={s.key} className="st-rail-row">
-                            <span className="st-rail-label">
+                          <div key={s.key} className="vlm-row-between st-rail-row">
+                            <span className="vlm-row vlm-gap-sm vlm-trunc">
                               <span className="st-swatch" style={{ background: s.color }} />
                               <span>{s.label}</span>
                             </span>
-                            <span className="st-rail-val mono">
+                            <span className="vlm-row vlm-shrink-0 vlm-mono st-rail-val">
                               {formatTokens(v)}
                               <em>{fmtShare(v, sumTok)}</em>
                             </span>
@@ -1221,22 +1221,22 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                     </div>
                   </div>
 
-                  <div className="st-rail-block">
-                    <div className="st-rail-head">
+                  <div className="vlm-stack st-rail-block">
+                    <div className="vlm-row-between st-rail-head">
                       <span>产出构成</span>
-                      <span>{sum.cardsCompleted.toLocaleString()} 张</span>
+                      <span className="vlm-num">{sum.cardsCompleted.toLocaleString()} 张</span>
                     </div>
                     {railKindRows.length > 0 ? (
                       <>
                         <SharpBar segments={railKindRows} total={sum.cardsCompleted} />
-                        <div className="st-rail-kv">
+                        <div className="vlm-stack vlm-gap-xs">
                           {railKindRows.map(r => (
-                            <div key={r.key} className="st-rail-row">
-                              <span className="st-rail-label">
+                            <div key={r.key} className="vlm-row-between st-rail-row">
+                              <span className="vlm-row vlm-gap-sm vlm-trunc">
                                 <span className="st-swatch" style={{ background: r.color }} />
                                 <span>{r.label}</span>
                               </span>
-                              <span className="st-rail-val mono">
+                              <span className="vlm-row vlm-shrink-0 vlm-mono st-rail-val">
                                 {r.value.toLocaleString()}
                                 <em>{fmtShare(r.value, sum.cardsCompleted)}</em>
                               </span>
@@ -1249,12 +1249,12 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                     )}
                   </div>
 
-                  <div className="st-rail-block">
-                    <div className="st-rail-head">
+                  <div className="vlm-stack st-rail-block">
+                    <div className="vlm-row-between st-rail-head">
                       <span>活跃模型占比</span>
                     </div>
                     {topRailModels.length > 0 ? (
-                      <div className="st-rail-kv">
+                      <div className="vlm-stack vlm-gap-xs">
                         {topRailModels.map((m, idx) => {
                           const tot = tokTotal(m.tokens);
                           const share = modelTokSum > 0 ? (tot / modelTokSum) * 100 : 0;
@@ -1263,11 +1263,11 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                             <button
                               key={m.model}
                               type="button"
-                              className={`st-rail-model-btn${sel ? " is-selected" : ""}`}
+                              className={`vlm-stack st-rail-model-btn${sel ? " is-selected" : ""}`}
                               onClick={() => setModel(sel ? "" : m.model)}
                             >
-                              <span className="st-rail-model-top mono">
-                                <code title={m.model}>{m.model}</code>
+                              <span className="vlm-row-between vlm-mono st-rail-model-top">
+                                <code className="vlm-trunc" title={m.model}>{m.model}</code>
                                 <span>{share.toFixed(1)}%</span>
                               </span>
                               <SharpBar
@@ -1289,9 +1289,9 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
           </section>
 
           {/* Open Hairline Breakdown Ledger */}
-          <section className="st-ledger-section" aria-label="统计明细分组台账">
-            <div className="st-ledger-head">
-              <div className="st-underline-tabs" role="tablist" aria-label="统计明细分组维度">
+          <section className="vlm-stack vlm-gap-md st-ledger-section" aria-label="统计明细分组台账">
+            <div className="vlm-row-wrap vlm-row-between st-ledger-head">
+              <div className="vlm-utabs" role="tablist" aria-label="统计明细分组维度">
                 {([
                   ["model", "按模型", data.byModel.length],
                   ["user", "按用户", data.byUser.length],
@@ -1302,28 +1302,28 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                     type="button"
                     role="tab"
                     aria-selected={tab === key}
-                    className={`st-utab${tab === key ? " is-active" : ""}`}
+                    className={`vlm-utab${tab === key ? " is-active" : ""}`}
                     onClick={() => switchTab(key)}
                   >
                     <span>{label}</span>
-                    <span className="st-utab-count mono">{count}</span>
+                    <span className="st-utab-count vlm-mono">{count}</span>
                   </button>
                 ))}
               </div>
 
-              <div className="st-ledger-head-right">
+              <div className="vlm-row-wrap st-ledger-head-right">
                 {tab === "model" && tableScope === "window" && !model && sum.cardsExternal > 0 && (
-                  <span className="st-ledger-note mono">另有 {sum.cardsExternal} 张来自外部 CLI/MCP</span>
+                  <span className="st-ledger-note vlm-mono">另有 {sum.cardsExternal} 张来自外部 CLI/MCP</span>
                 )}
-                <div className="st-gran-seg" role="group" aria-label="明细表统计口径">
-                  <button type="button" className={`st-gran-btn${tableScope === "window" ? " is-active" : ""}`} onClick={() => setTableScope("window")}>当前窗口</button>
-                  <button type="button" className={`st-gran-btn${tableScope === "all" ? " is-active" : ""}`} onClick={() => setTableScope("all")}>全部历史</button>
+                <div className="vlm-seg" role="group" aria-label="明细表统计口径">
+                  <button type="button" className={`vlm-seg-btn st-gran-btn${tableScope === "window" ? " is-active" : ""}`} onClick={() => setTableScope("window")}>当前窗口</button>
+                  <button type="button" className={`vlm-seg-btn st-gran-btn${tableScope === "all" ? " is-active" : ""}`} onClick={() => setTableScope("all")}>全部历史</button>
                 </div>
               </div>
             </div>
 
             <div className="st-table-wrap">
-              <table className="st-table">
+              <table className="vlm-table st-table">
                 <thead>
                   {tab === "model" ? (
                     <tr>
@@ -1369,27 +1369,27 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                         onClick={() => setModel(sel ? "" : m.model)}
                         onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setModel(sel ? "" : m.model); } }}
                       >
-                        <td><code style={{ color: "var(--st-ink)", fontWeight: 600 }}>{m.model}</code></td>
-                        <td className="mono">{m.cardsCompleted.toLocaleString()}</td>
-                        <td className="mono" title={tot.toLocaleString()} style={{ color: "var(--st-ink)", fontWeight: 600 }}>{formatTokens(tot)}</td>
+                        <td><code style={{ color: "var(--vl-m-ink)", fontWeight: 600 }}>{m.model}</code></td>
+                        <td className="vlm-mono">{m.cardsCompleted.toLocaleString()}</td>
+                        <td className="vlm-mono" title={tot.toLocaleString()} style={{ color: "var(--vl-m-ink)", fontWeight: 600 }}>{formatTokens(tot)}</td>
                         <td>
-                          <span className="st-cell-comp">
+                          <span className="vlm-stack vlm-gap-xs st-cell-comp">
                             <SharpBar segments={tokenBarSegments(m.tokens)} total={tot} title={compTip} />
                           </span>
                         </td>
-                        <td className="mono">{rate != null ? `${rate.toFixed(1)}%` : "—"}</td>
-                        <td className="mono">{m.stepCount.toLocaleString()}</td>
-                        <td className="mono">{m.cardsCompleted > 0 && tot > 0 ? formatTokens(tot / m.cardsCompleted) : "—"}</td>
+                        <td className="vlm-mono">{rate != null ? `${rate.toFixed(1)}%` : "—"}</td>
+                        <td className="vlm-mono">{m.stepCount.toLocaleString()}</td>
+                        <td className="vlm-mono">{m.cardsCompleted > 0 && tot > 0 ? formatTokens(tot / m.cardsCompleted) : "—"}</td>
                         <td>
-                          <span className="st-cell-share mono">
-                            <SharpBar size="thin" segments={[{ key: m.model, value: share, color: "var(--st-celadon)" }]} total={100} />
+                          <span className="vlm-row vlm-mono st-cell-share">
+                            <SharpBar size="thin" segments={[{ key: m.model, value: share, color: "var(--vl-m-celadon)" }]} total={100} />
                             <span>{share.toFixed(1)}%</span>
                           </span>
                         </td>
                       </tr>
                     );
                   }) : (
-                    <tr className="is-empty"><td colSpan={8} style={{ textAlign: "center", padding: 28, color: "var(--st-muted)" }}>暂无内置模型统计记录。</td></tr>
+                    <tr className="is-empty"><td colSpan={8} style={{ textAlign: "center", padding: 28, color: "var(--vl-m-muted)" }}>暂无内置模型统计记录。</td></tr>
                   ))}
 
                   {tab === "user" && (sortedUsers.length ? sortedUsers.map(u => {
@@ -1403,25 +1403,25 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                         onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setUserId(sel ? "" : String(u.userId)); } }}
                       >
                         <td>
-                          <span className="st-cell-primary">
-                            <UserIcon size={13} style={{ color: "var(--st-muted)" }} />
+                          <span className="vlm-row st-cell-primary">
+                            <UserIcon size={13} style={{ color: "var(--vl-m-muted)" }} />
                             <span>{u.displayName}</span>
-                            {u.displayName !== u.username && <span className="mono" style={{ fontSize: 11.5, color: "var(--st-muted)", fontWeight: 400 }}>@{u.username}</span>}
+                            {u.displayName !== u.username && <span className="vlm-mono" style={{ fontSize: 11.5, color: "var(--vl-m-muted)", fontWeight: 400 }}>@{u.username}</span>}
                           </span>
                         </td>
-                        <td className="mono" style={{ color: "var(--st-ink)", fontWeight: 600 }}>{u.cardsCompleted.toLocaleString()}</td>
-                        <td className="mono" title={u.totalTokens.toLocaleString()}>{formatTokens(u.totalTokens)}</td>
-                        <td className="mono">{u.stepCount.toLocaleString()}</td>
-                        <td className="mono">{u.jobsPassed.toLocaleString()}</td>
+                        <td className="vlm-mono" style={{ color: "var(--vl-m-ink)", fontWeight: 600 }}>{u.cardsCompleted.toLocaleString()}</td>
+                        <td className="vlm-mono" title={u.totalTokens.toLocaleString()}>{formatTokens(u.totalTokens)}</td>
+                        <td className="vlm-mono">{u.stepCount.toLocaleString()}</td>
+                        <td className="vlm-mono">{u.jobsPassed.toLocaleString()}</td>
                       </tr>
                     );
                   }) : (
-                    <tr className="is-empty"><td colSpan={5} style={{ textAlign: "center", padding: 28, color: "var(--st-muted)" }}>暂无用户产出或用量记录。</td></tr>
+                    <tr className="is-empty"><td colSpan={5} style={{ textAlign: "center", padding: 28, color: "var(--vl-m-muted)" }}>暂无用户产出或用量记录。</td></tr>
                   ))}
 
                   {tab === "project" && (sortedProjects.length ? sortedProjects.map(p => {
                     const sel = projectId === p.projectId;
-                    const stCls = p.projectStatus === "COMPLETED" ? "is-completed" : p.projectStatus === "ARCHIVED" ? "is-archived" : "is-active";
+                    const stTone = p.projectStatus === "COMPLETED" ? "vlm-tone-jade" : p.projectStatus === "ARCHIVED" ? "vlm-tone-muted" : "vlm-tone-celadon";
                     return (
                       <tr
                         key={p.projectId}
@@ -1431,24 +1431,24 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                         onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setProjectId(sel ? "" : p.projectId); } }}
                       >
                         <td>
-                          <span className="st-cell-primary">
+                          <span className="vlm-row st-cell-primary">
                             <span>{p.projectTitle}</span>
-                            <code className="mono" style={{ fontSize: 11.5, color: "var(--st-muted)", fontWeight: 400 }}>{p.projectId}</code>
+                            <code className="vlm-mono" style={{ fontSize: 11.5, color: "var(--vl-m-muted)", fontWeight: 400 }}>{p.projectId}</code>
                           </span>
                         </td>
                         <td>
-                          <span className={`st-status-tag ${stCls}`}>
-                            <i />
+                          <span className={`vlm-row vlm-gap-xs st-status-tag ${stTone}`}>
+                            <i className="vlm-dot" aria-hidden="true" />
                             <span>{PROJECT_STATUS_LABELS[p.projectStatus] || p.projectStatus}</span>
                           </span>
                         </td>
-                        <td className="mono" style={{ color: "var(--st-ink)", fontWeight: 600 }}>{p.cardsCompleted.toLocaleString()}</td>
-                        <td className="mono" title={p.totalTokens.toLocaleString()}>{formatTokens(p.totalTokens)}</td>
-                        <td className="mono">{p.leanCodeLines.toLocaleString()}</td>
+                        <td className="vlm-mono" style={{ color: "var(--vl-m-ink)", fontWeight: 600 }}>{p.cardsCompleted.toLocaleString()}</td>
+                        <td className="vlm-mono" title={p.totalTokens.toLocaleString()}>{formatTokens(p.totalTokens)}</td>
+                        <td className="vlm-mono">{p.leanCodeLines.toLocaleString()}</td>
                       </tr>
                     );
                   }) : (
-                    <tr className="is-empty"><td colSpan={5} style={{ textAlign: "center", padding: 28, color: "var(--st-muted)" }}>暂无项目产出或用量记录。</td></tr>
+                    <tr className="is-empty"><td colSpan={5} style={{ textAlign: "center", padding: 28, color: "var(--vl-m-muted)" }}>暂无项目产出或用量记录。</td></tr>
                   ))}
                 </tbody>
               </table>

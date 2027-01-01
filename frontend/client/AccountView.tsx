@@ -93,10 +93,10 @@ function platformStatusLabel(p: WorkerBundlePlatformView): string {
 }
 
 function platformStatusDot(status: string): string {
-  if (status === "READY") return "tone-ok";
-  if (status === "DOWNLOADING" || status === "PENDING") return "tone-warn";
-  if (status === "FAILED") return "tone-danger";
-  return "tone-muted";
+  if (status === "READY") return "vlm-tone-jade";
+  if (status === "DOWNLOADING" || status === "PENDING") return "vlm-tone-ochre";
+  if (status === "FAILED") return "vlm-tone-cinnabar";
+  return "vlm-tone-muted";
 }
 
 interface ActiveDownloadState {
@@ -230,17 +230,17 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
   };
 
   return (
-    <div className="sa-surface">
-      <div className="sa-section">
-        <div className="sa-section-head">
+    <div className="vlm-card sa-surface">
+      <div className="vlm-stack vlm-gap-lg sa-section">
+        <div className="vlm-row-wrap vlm-row-between sa-section-head">
           <h3><UserIcon size={15} /> 基本信息</h3>
         </div>
         <div className="vl-account-meta-row" style={{ marginTop: 0 }}>
           <span>用户名：<strong className="mono">@{user.username}</strong></span>
-          <span className="sa-pill">{user.permission}</span>
-          {user.canCreateProject && <span className="sa-pill">允许新建项目</span>}
+          <span className="vlm-pill vlm-num sa-pill">{user.permission}</span>
+          {user.canCreateProject && <span className="vlm-pill vlm-num sa-pill">允许新建项目</span>}
           {user.permission !== "ADMIN" && user.adminProjectIds.map(pid => (
-            <span key={pid} className="sa-pill">项目管理员: {pid}</span>
+            <span key={pid} className="vlm-pill vlm-num sa-pill">项目管理员: {pid}</span>
           ))}
         </div>
         <form className="vl-form" onSubmit={handleSaveProfile}>
@@ -257,8 +257,8 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
         </form>
       </div>
 
-      <div className="sa-section">
-        <div className="sa-section-head">
+      <div className="vlm-stack vlm-gap-lg sa-section">
+        <div className="vlm-row-wrap vlm-row-between sa-section-head">
           <h3><Mail size={15} /> 绑定邮箱</h3>
           <button type="button" className="vl-btn sm" onClick={() => { setEmailOpen(v => !v); emailSt.clear(); }}>
             {emailOpen ? "收起" : "换绑邮箱"}
@@ -302,8 +302,8 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
         )}
       </div>
 
-      <div className="sa-section">
-        <div className="sa-section-head">
+      <div className="vlm-stack vlm-gap-lg sa-section">
+        <div className="vlm-row-wrap vlm-row-between sa-section-head">
           <h3><KeyRound size={15} /> 修改密码</h3>
         </div>
         <form className="vl-form" onSubmit={handleChangePassword}>
@@ -405,8 +405,8 @@ export function AccountView({
     return (
       <div className="vl-main-workspace">
         <section className="vl-panel vl-account-panel" aria-label="设置">
-          <div className="sa-surface" style={{ maxWidth: 440, margin: "48px auto", textAlign: "center" }}>
-            <div className="sa-section">
+          <div className="vlm-card sa-surface" style={{ maxWidth: 440, margin: "48px auto", textAlign: "center" }}>
+            <div className="vlm-stack vlm-gap-lg sa-section">
               <h2 style={{ margin: 0 }}>请先登录账号</h2>
               <p className="sa-section-desc">登录后可管理接入配置、大模型凭证与账号安全。</p>
               <div style={{ display: "flex", justifyContent: "center" }}>
@@ -552,7 +552,7 @@ export function AccountView({
             </button>
             <button
               type="button"
-              className="sa-pill vl-badge-btn"
+              className="vlm-pill vlm-num sa-pill vl-badge-btn"
               title="前往调度中心查看我的活跃会话"
               onClick={() => onNavigateDomain?.("mission", { q: user.username })}
             >
@@ -560,7 +560,7 @@ export function AccountView({
             </button>
             <button
               type="button"
-              className="sa-pill vl-badge-btn"
+              className="vlm-pill vlm-num sa-pill vl-badge-btn"
               title="前往算力网查看我接入的计算节点"
               onClick={() => onNavigateDomain?.("grid", { mine: "1" })}
             >
@@ -593,7 +593,7 @@ export function AccountView({
           <div className="vl-account-body">
             {tab === "onboarding" && (
               <>
-                <div className="sa-subnav-row">
+                <div className="vlm-row-wrap vlm-row-between sa-subnav-row">
                   <SlidingTabs<OnboardingPane>
                     variant="tabs"
                     ariaLabel="接入方式"
@@ -603,13 +603,13 @@ export function AccountView({
                   />
                 </div>
 
-                <div className="sa-surface">
-                  <div className="sa-uuid-strip">
-                    <div className="sa-uuid-info">
+                <div className="vlm-card sa-surface">
+                  <div className="vlm-row-wrap vlm-row-between sa-uuid-strip">
+                    <div className="vlm-stack sa-uuid-info">
                       <span className="sa-uuid-label">个人 Work UUID · 用于 CLI 工作区、MCP 请求头与算力节点接入</span>
-                      <code className="sa-uuid-code">{showWorkUuid ? user.workUuid : maskedWorkUuid}</code>
+                      <code className="vlm-mono sa-uuid-code">{showWorkUuid ? user.workUuid : maskedWorkUuid}</code>
                     </div>
-                    <div className="sa-uuid-actions">
+                    <div className="vlm-row-wrap vlm-gap-sm vlm-shrink-0">
                       <button type="button" className="vl-btn sm" onClick={() => setShowWorkUuid(v => !v)}>
                         {showWorkUuid ? <EyeOff size={13} /> : <Eye size={13} />} {showWorkUuid ? "隐藏" : "显示"}
                       </button>
@@ -627,8 +627,8 @@ export function AccountView({
                   )}
 
                   {pane === "workspace" && (
-                    <div className="sa-section">
-                      <div className="sa-section-head">
+                    <div className="vlm-stack vlm-gap-lg sa-section">
+                      <div className="vlm-row-wrap vlm-row-between sa-section-head">
                         <h3><FolderArchive size={15} /> 个人工作区</h3>
                       </div>
                       <p className="sa-section-desc">
@@ -638,7 +638,7 @@ export function AccountView({
                         <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
                       )}
                       {sectionError?.section === "workspace" && <p className="vl-error" role="alert">{sectionError.message}</p>}
-                      <div className="vl-form-actions sa-actions-row">
+                      <div className="vl-form-actions vlm-row-wrap sa-actions-row">
                         <button type="button" className="vl-btn primary" disabled={busy} onClick={() => void downloadWorkspace()}>
                           <Download size={14} />{" "}
                           {busy && downloadState?.kind === "workspace" && !downloadState.done
@@ -650,21 +650,21 @@ export function AccountView({
                   )}
 
                   {pane === "mcp" && (
-                    <div className="sa-section">
-                      <div className="sa-section-head">
+                    <div className="vlm-stack vlm-gap-lg sa-section">
+                      <div className="vlm-row-wrap vlm-row-between sa-section-head">
                         <h3><Link2 size={15} /> Streamable HTTP MCP</h3>
                       </div>
                       {user.mcp && (
                         <div>
-                          <div className="sa-endpoint">
+                          <div className="vlm-stack vlm-gap-sm sa-endpoint">
                             <span className="sa-uuid-label">免鉴权私密链接（妥善保管，重置仅使旧链接失效，不影响 Work UUID）</span>
-                            <div className="sa-endpoint-row">
-                              <code className="sa-endpoint-code">
+                            <div className="vlm-row-wrap vlm-row-between">
+                              <code className="vlm-mono vlm-flex-1 sa-uuid-code">
                                 {showSecretUrl
                                   ? user.mcp.secretUrl
                                   : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••`}
                               </code>
-                              <div className="sa-uuid-actions">
+                              <div className="vlm-row-wrap vlm-gap-sm vlm-shrink-0">
                                 <button type="button" className="vl-btn sm" onClick={() => setShowSecretUrl(v => !v)}>
                                   {showSecretUrl ? <EyeOff size={13} /> : <Eye size={13} />} {showSecretUrl ? "隐藏" : "显示"}
                                 </button>
@@ -677,11 +677,11 @@ export function AccountView({
                             </div>
                           </div>
 
-                          <div className="sa-endpoint">
+                          <div className="vlm-stack vlm-gap-sm sa-endpoint">
                             <span className="sa-uuid-label">请求头鉴权接入（X-User-UUID）</span>
-                            <div className="sa-endpoint-row">
-                              <code className="sa-endpoint-code">{user.mcp.mcpUrl}</code>
-                              <div className="sa-uuid-actions">
+                            <div className="vlm-row-wrap vlm-row-between">
+                              <code className="vlm-mono vlm-flex-1 sa-uuid-code">{user.mcp.mcpUrl}</code>
+                              <div className="vlm-row-wrap vlm-gap-sm vlm-shrink-0">
                                 <CopyButton text={user.mcp.mcpUrl} label="复制地址" className="vl-btn sm" iconSize={13} onError={msg => setErrorFor("mcp", msg)} />
                                 <CopyButton
                                   text={JSON.stringify({
@@ -708,8 +708,8 @@ export function AccountView({
                   )}
 
                   {pane === "worker" && (
-                    <div className="sa-section">
-                      <div className="sa-section-head">
+                    <div className="vlm-stack vlm-gap-lg sa-section">
+                      <div className="vlm-row-wrap vlm-row-between sa-section-head">
                         <h3><Cpu size={15} /> 算力节点安装包</h3>
                       </div>
                       {bundleLoading && !bundleStatus ? (
@@ -754,7 +754,7 @@ export function AccountView({
                                   >
                                     <strong>{p.label}</strong>
                                     <span className="vl-platform-status" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                                      <span className={`sa-dot ${platformStatusDot(p.status)}`} aria-hidden="true" />
+                                      <span className={`vlm-dot ${platformStatusDot(p.status)}`} aria-hidden="true" />
                                       <span>{platformStatusLabel(p)}</span>
                                     </span>
                                   </button>
@@ -774,10 +774,10 @@ export function AccountView({
                           </div>
 
                           {activePlatform?.includesJre && (
-                            <div className="sa-jre-strip" role="status" aria-live="polite">
-                              <div className="sa-jre-head">
-                                <span className="sa-jre-label">
-                                  <span className={`sa-dot ${platformStatusDot(activePlatform.status)}`} aria-hidden="true" />
+                            <div className="vlm-stack vlm-gap-sm sa-jre-strip" role="status" aria-live="polite">
+                              <div className="vlm-row-between vlm-num sa-jre-head">
+                                <span className="vlm-row vlm-gap-sm">
+                                  <span className={`vlm-dot ${platformStatusDot(activePlatform.status)}`} aria-hidden="true" />
                                   <span>OpenJDK 17 JRE 预准备 · {activePlatform.label}</span>
                                 </span>
                                 <span>
@@ -824,7 +824,7 @@ export function AccountView({
                         <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
                       )}
                       {sectionError?.section === "worker" && <p className="vl-error" role="alert">{sectionError.message}</p>}
-                      <div className="vl-form-actions sa-actions-row">
+                      <div className="vl-form-actions vlm-row-wrap sa-actions-row">
                         <button type="button" className="vl-btn" disabled={busy || bundleLoading} onClick={() => void refreshBundleStatus(true)}>
                           <RefreshCw size={14} /> 刷新状态
                         </button>
@@ -842,8 +842,8 @@ export function AccountView({
             )}
 
             {tab === "llm" && (
-              <div className="sa-surface">
-                <div className="sa-section">
+              <div className="vlm-card sa-surface">
+                <div className="vlm-stack vlm-gap-lg sa-section">
                   <AgentProfilesTab />
                 </div>
               </div>

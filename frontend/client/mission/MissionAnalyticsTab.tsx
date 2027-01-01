@@ -306,34 +306,36 @@ export function MissionAnalyticsTab({
   );
 
   const hasAnySlowJobs = Boolean(win && (win.formalSlowJobs.length > 0 || win.ordinarySlowJobs.length > 0));
-  const liveDotClass = `ma-live-dot${isLoading ? " is-loading" : metricsError ? " is-error" : ""}`;
+  const liveDotClass = `vlm-dot ${isLoading ? "vlm-tone-ochre" : metricsError ? "vlm-tone-cinnabar" : "vlm-tone-jade"}`;
+  const stageToneClass = (k: StageKey) =>
+    k === "prep" ? "vlm-tone-ochre" : k === "build" ? "vlm-tone-celadon" : k === "audit" ? "vlm-tone-jade" : "vlm-tone-muted";
 
   return (
-    <div className="ma-workspace">
+    <div className="vlm-page vlm-num ma-workspace">
       {/* Layer 0: Single Calm Editorial Masthead */}
-      <header className="ma-masthead">
-        <div className="ma-masthead-left">
+      <header className="vlm-row-wrap vlm-row-between ma-masthead">
+        <div className="vlm-row vlm-gap-md ma-masthead-left">
           {onBack && (
-            <button type="button" className="dc-back-btn" onClick={onBack}>
+            <button type="button" className="vlm-btn" onClick={onBack}>
               <ArrowLeft size={13} /> 返回
             </button>
           )}
           <h2 className="ma-title">耗时与吞吐分析</h2>
-          <span className="ma-live-meta ma-live-meta-desktop mono">
+          <span className="vlm-row vlm-gap-sm vlm-mono ma-live-meta ma-live-meta-desktop">
             <span className={liveDotClass} aria-hidden="true" />
             {metrics ? <span>更新于 {clockTimeMs(metrics.at * 1000)}</span> : metricsError ? <span>加载失败</span> : <span>加载中…</span>}
           </span>
         </div>
 
-        <div className="ma-masthead-right">
-          <div className="ma-utabs" role="tablist" aria-label="耗时分析时间窗口">
+        <div className="vlm-row vlm-gap-md vlm-shrink-0 ma-masthead-right">
+          <div className="vlm-utabs" role="tablist" aria-label="耗时分析时间窗口">
             {WINDOW_OPTIONS.map(opt => (
               <button
                 key={opt.value}
                 type="button"
                 role="tab"
                 aria-selected={analyticsHours === opt.value}
-                className={`ma-utab${analyticsHours === opt.value ? " is-active" : ""}`}
+                className={`vlm-utab${analyticsHours === opt.value ? " is-active" : ""}`}
                 onClick={() => setAnalyticsHours(opt.value)}
               >
                 {opt.label}
@@ -341,19 +343,19 @@ export function MissionAnalyticsTab({
             ))}
           </div>
 
-          <div className="ma-actions-group">
-            <span className="ma-live-meta ma-live-meta-mobile mono">
+          <div className="vlm-row vlm-gap-sm ma-actions-group">
+            <span className="vlm-row vlm-gap-sm vlm-mono ma-live-meta ma-live-meta-mobile">
               <span className={liveDotClass} aria-hidden="true" />
               {metrics ? clockTimeMs(metrics.at * 1000) : metricsError ? "失败" : "…"}
             </span>
             <div className="ma-info-anchor">
-              <button type="button" className="ma-icon-btn" aria-label="统计口径说明">
+              <button type="button" className="vlm-btn vlm-btn-icon ma-icon-btn" aria-label="统计口径说明">
                 <HelpCircle size={14} />
               </button>
-              <div className="ma-pop is-right" role="tooltip">
-                <div className="ma-pop-head">
+              <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop is-right" role="tooltip">
+                <div className="vlm-row-between ma-pop-head">
                   <strong>统计口径说明</strong>
-                  <span className="mono">{windowShortLabel}</span>
+                  <span className="vlm-mono">{windowShortLabel}</span>
                 </div>
                 <p className="ma-pop-note" style={{ borderTop: "none", paddingTop: 0 }}>
                   各分阶段仅统计抵达该阶段的样本均值，故阶段之和可能略高于包含早退/快速失败作业的端到端均值。
@@ -363,7 +365,7 @@ export function MissionAnalyticsTab({
             </div>
             <button
               type="button"
-              className="ma-icon-btn"
+              className="vlm-btn vlm-btn-icon ma-icon-btn"
               aria-label="刷新指标"
               title="刷新指标"
               disabled={metricsBusy}
@@ -376,7 +378,7 @@ export function MissionAnalyticsTab({
       </header>
 
       {metricsError && (
-        <div className="ma-error-bar">
+        <div className="vlm-row-wrap vlm-row-between vlm-tone-cinnabar ma-error-bar">
           <span>{metricsError}</span>
           <button type="button" className="vl-btn sm" onClick={() => void refreshMetrics(true)}>
             <RefreshCw size={12} /> 重试
@@ -385,57 +387,57 @@ export function MissionAnalyticsTab({
       )}
 
       {/* Layer 1: Calm 3-Line KPI Strip */}
-      <section className="ma-pulse-4" aria-label="核心摘要指标">
-        <div className="ma-pulse-cell" tabIndex={0}>
-          <span className="ma-pulse-k">{windowShortLabel} 总吞吐</span>
-          <span className="ma-pulse-v mono">
-            {isLoading ? <span className="ma-skel is-lg" style={{ width: 80 }} /> : totalThroughput.toLocaleString()}
+      <section className="vlm-kpi-strip ma-pulse-4" aria-label="核心摘要指标">
+        <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
+          <span className="vlm-kpi-label">{windowShortLabel} 总吞吐</span>
+          <span className="vlm-kpi-val vlm-mono ma-pulse-v">
+            {isLoading ? <span className="vlm-skel ma-skel is-lg" style={{ width: 80 }} /> : totalThroughput.toLocaleString()}
           </span>
-          <span className="ma-pulse-sub mono">
+          <span className="vlm-trunc vlm-mono ma-pulse-sub">
             {isLoading ? "…" : `${formatRatePerHour(totalThroughput, windowHoursNum)} · 正式 ${(win?.formal.total ?? 0).toLocaleString()}`}
           </span>
-          <div className="ma-pop">
-            <div className="ma-pop-head">
+          <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop">
+            <div className="vlm-row-between ma-pop-head">
               <strong>吞吐构成</strong>
-              <span className="mono">总通过 {formatPct(overallPassRate)}</span>
+              <span className="vlm-mono">总通过 {formatPct(overallPassRate)}</span>
             </div>
-            <div className="ma-pop-rows mono">
-              <div className="ma-pop-row"><span>正式验收</span><strong>{win ? win.formal.total.toLocaleString() : "—"}</strong></div>
-              <div className="ma-pop-row"><span>诊断预检</span><strong>{win ? win.ordinary.total.toLocaleString() : "—"}</strong></div>
+            <div className="vlm-stack vlm-gap-xs vlm-mono">
+              <div className="vlm-row-between ma-pop-row"><span>正式验收</span><strong>{win ? win.formal.total.toLocaleString() : "—"}</strong></div>
+              <div className="vlm-row-between ma-pop-row"><span>诊断预检</span><strong>{win ? win.ordinary.total.toLocaleString() : "—"}</strong></div>
             </div>
           </div>
         </div>
 
-        <div className="ma-pulse-cell" tabIndex={0}>
-          <span className="ma-pulse-k">正式验收通过率</span>
+        <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
+          <span className="vlm-kpi-label">正式验收通过率</span>
           <span
-            className={`ma-pulse-v mono${
+            className={`vlm-kpi-val vlm-mono ma-pulse-v${
               formalQ.passRate == null ? "" : formalQ.passRate >= 80 ? " is-jade" : formalQ.passRate >= 60 ? " is-ochre" : " is-cinnabar"
             }`}
           >
-            {isLoading ? <span className="ma-skel is-lg" style={{ width: 72 }} /> : formatPct(formalQ.passRate)}
+            {isLoading ? <span className="vlm-skel ma-skel is-lg" style={{ width: 72 }} /> : formatPct(formalQ.passRate)}
           </span>
-          <span className="ma-pulse-sub mono">
+          <span className="vlm-trunc vlm-mono ma-pulse-sub">
             {isLoading || !win ? "…" : `${win.formal.success.toLocaleString()} / ${win.formal.total.toLocaleString()} 通过`}
           </span>
-          <div className="ma-pop">
-            <div className="ma-pop-head">
+          <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop">
+            <div className="vlm-row-between ma-pop-head">
               <strong>通道通过率</strong>
-              <span className="mono">{windowShortLabel}</span>
+              <span className="vlm-mono">{windowShortLabel}</span>
             </div>
-            <div className="ma-pop-rows mono">
-              <div className="ma-pop-row"><span>正式验收</span><strong>{formatPct(formalQ.passRate)}</strong></div>
-              <div className="ma-pop-row"><span>诊断预检</span><strong>{formatPct(ordinaryQ.passRate)}</strong></div>
+            <div className="vlm-stack vlm-gap-xs vlm-mono">
+              <div className="vlm-row-between ma-pop-row"><span>正式验收</span><strong>{formatPct(formalQ.passRate)}</strong></div>
+              <div className="vlm-row-between ma-pop-row"><span>诊断预检</span><strong>{formatPct(ordinaryQ.passRate)}</strong></div>
             </div>
           </div>
         </div>
 
-        <div className="ma-pulse-cell" tabIndex={0}>
-          <span className="ma-pulse-k">正式端到端均值</span>
-          <span className="ma-pulse-v mono">
-            {isLoading ? <span className="ma-skel is-lg" style={{ width: 88 }} /> : compactDuration(formalQ.e2eMeanSec)}
+        <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
+          <span className="vlm-kpi-label">正式端到端均值</span>
+          <span className="vlm-kpi-val vlm-mono ma-pulse-v">
+            {isLoading ? <span className="vlm-skel ma-skel is-lg" style={{ width: 88 }} /> : compactDuration(formalQ.e2eMeanSec)}
           </span>
-          <span className="ma-pulse-sub mono">
+          <span className="vlm-trunc vlm-mono ma-pulse-sub">
             {isLoading ? "…" : (
               <>
                 <span className={formalQ.waitSharePct != null && formalQ.waitSharePct >= 50 ? "is-ochre" : undefined}>
@@ -445,36 +447,36 @@ export function MissionAnalyticsTab({
               </>
             )}
           </span>
-          <div className="ma-pop">
-            <div className="ma-pop-head">
+          <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop">
+            <div className="vlm-row-between ma-pop-head">
               <strong>正式均值 / P90</strong>
-              <span className="mono">{win ? `n=${win.formal.total.toLocaleString()}` : "—"}</span>
+              <span className="vlm-mono">{win ? `n=${win.formal.total.toLocaleString()}` : "—"}</span>
             </div>
-            <div className="ma-pop-rows mono">
-              <div className="ma-pop-row"><span>排队等待</span><strong>{compactDuration(win?.formal.wait.mean)} / {compactDuration(win?.formal.wait.p90)}</strong></div>
-              <div className="ma-pop-row"><span>节点执行</span><strong>{compactDuration(win?.formal.run.mean)} / {compactDuration(win?.formal.run.p90)}</strong></div>
+            <div className="vlm-stack vlm-gap-xs vlm-mono">
+              <div className="vlm-row-between ma-pop-row"><span>排队等待</span><strong>{compactDuration(win?.formal.wait.mean)} / {compactDuration(win?.formal.wait.p90)}</strong></div>
+              <div className="vlm-row-between ma-pop-row"><span>节点执行</span><strong>{compactDuration(win?.formal.run.mean)} / {compactDuration(win?.formal.run.p90)}</strong></div>
             </div>
           </div>
         </div>
 
-        <div className="ma-pulse-cell" tabIndex={0}>
-          <span className="ma-pulse-k">最慢节点 P90</span>
-          <span className="ma-pulse-v mono">
-            {isLoading ? <span className="ma-skel is-lg" style={{ width: 88 }} /> : compactDuration(slowestP90Node?.p90DurationSec)}
+        <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
+          <span className="vlm-kpi-label">最慢节点 P90</span>
+          <span className="vlm-kpi-val vlm-mono ma-pulse-v">
+            {isLoading ? <span className="vlm-skel ma-skel is-lg" style={{ width: 88 }} /> : compactDuration(slowestP90Node?.p90DurationSec)}
           </span>
-          <span className="ma-pulse-sub mono">
+          <span className="vlm-trunc vlm-mono ma-pulse-sub">
             {isLoading || !slowestP90Node
               ? "…"
               : `${slowestP90Node.nodeName}${fastestP90Node && fastestP90Node !== slowestP90Node ? ` · 最快 ${compactDuration(fastestP90Node.p90DurationSec)}` : ""}`}
           </span>
-          <div className="ma-pop is-right">
-            <div className="ma-pop-head">
+          <div className="vlm-popover vlm-stack vlm-gap-sm ma-pop is-right">
+            <div className="vlm-row-between ma-pop-head">
               <strong>节点极值</strong>
-              <span className="mono">{validP90Nodes.length} 个计时节点</span>
+              <span className="vlm-mono">{validP90Nodes.length} 个计时节点</span>
             </div>
-            <div className="ma-pop-rows mono">
-              <div className="ma-pop-row"><span>最慢 ({slowestP90Node?.nodeName ?? "—"})</span><strong>{compactDuration(slowestP90Node?.p90DurationSec)}</strong></div>
-              <div className="ma-pop-row"><span>最快 ({fastestP90Node?.nodeName ?? "—"})</span><strong>{compactDuration(fastestP90Node?.p90DurationSec)}</strong></div>
+            <div className="vlm-stack vlm-gap-xs vlm-mono">
+              <div className="vlm-row-between ma-pop-row"><span>最慢 ({slowestP90Node?.nodeName ?? "—"})</span><strong>{compactDuration(slowestP90Node?.p90DurationSec)}</strong></div>
+              <div className="vlm-row-between ma-pop-row"><span>最快 ({fastestP90Node?.nodeName ?? "—"})</span><strong>{compactDuration(fastestP90Node?.p90DurationSec)}</strong></div>
             </div>
           </div>
         </div>
@@ -483,20 +485,20 @@ export function MissionAnalyticsTab({
       {/* Layer 2: Calm Asymmetric Mid Stage */}
       <section className="ma-mid-stage">
         {/* Left: Clean Dual Queue Anatomy */}
-        <div className="ma-section">
-          <div className="ma-sec-head">
+        <div className="vlm-stack vlm-gap-lg">
+          <div className="vlm-row-wrap vlm-row-between ma-sec-head">
             <h3 className="ma-sec-title">队列耗时构成</h3>
-            <div className="ma-seg" role="group" aria-label="双队列耗时对比标尺">
+            <div className="vlm-seg" role="group" aria-label="双队列耗时对比标尺">
               <button
                 type="button"
-                className={`ma-seg-btn${scaleMode === "shared" ? " is-active" : ""}`}
+                className={`vlm-seg-btn${scaleMode === "shared" ? " is-active" : ""}`}
                 onClick={() => setScaleMode("shared")}
               >
                 同尺对比
               </button>
               <button
                 type="button"
-                className={`ma-seg-btn${scaleMode === "normalized" ? " is-active" : ""}`}
+                className={`vlm-seg-btn${scaleMode === "normalized" ? " is-active" : ""}`}
                 onClick={() => setScaleMode("normalized")}
               >
                 满宽占比
@@ -504,30 +506,30 @@ export function MissionAnalyticsTab({
             </div>
           </div>
 
-          <div className="ma-queue-list">
+          <div className="vlm-stack" style={{ gap: 0 }}>
             {queues.map(q => {
               const barTotal = Math.max(q.e2eMeanSec ?? 0, q.stageSumSec);
               const trackScale = scaleMode === "shared" ? queueBarScaleMax : Math.max(1e-6, barTotal);
               return (
-                <div key={q.key} className="ma-queue-band">
-                  <div className="ma-queue-top">
-                    <div className="ma-queue-name-row">
+                <div key={q.key} className="vlm-stack vlm-gap-md ma-queue-band">
+                  <div className="vlm-row-between ma-queue-top">
+                    <div className="vlm-row ma-queue-name-row">
                       <span className="ma-queue-name">{q.title}</span>
                       {!isLoading && q.stats && (
                         <span
-                          className={`ma-queue-rate mono${
-                            q.passRate == null ? " is-muted" : q.key === "formal" && q.passRate < 80 ? " is-warn" : q.key === "ordinary" ? " is-muted" : ""
+                          className={`vlm-mono ma-queue-rate ${
+                            q.passRate == null ? "is-muted" : q.key === "formal" && q.passRate < 80 ? "is-ochre" : q.key === "ordinary" ? "is-muted" : "is-jade"
                           }`}
                         >
                           {formatPct(q.passRate)}
                         </span>
                       )}
                     </div>
-                    <span className="ma-queue-e2e mono">{isLoading ? "…" : compactDuration(q.e2eMeanSec)}</span>
+                    <span className="vlm-mono ma-queue-e2e">{isLoading ? "…" : compactDuration(q.e2eMeanSec)}</span>
                   </div>
 
                   {isLoading ? (
-                    <span className="ma-skel" style={{ width: "100%", height: 8 }} />
+                    <span className="vlm-skel ma-skel" style={{ width: "100%", height: 8 }} />
                   ) : (
                     <FourStageBar
                       waitSec={q.waitSec}
@@ -540,8 +542,8 @@ export function MissionAnalyticsTab({
                   )}
 
                   {!isLoading && (
-                    <div className="ma-queue-readout mono">
-                      <div className="ma-queue-primary">
+                    <div className="vlm-stack vlm-gap-xs vlm-mono ma-queue-readout">
+                      <div className="vlm-row-wrap ma-queue-primary">
                         <span>等待 {compactDuration(q.stats?.wait.mean)} <em>(P90 {compactDuration(q.stats?.wait.p90)})</em></span>
                         <span>执行 {compactDuration(q.stats?.run.mean)} <em>(P90 {compactDuration(q.stats?.run.p90)})</em></span>
                       </div>
@@ -557,28 +559,28 @@ export function MissionAnalyticsTab({
             })}
           </div>
 
-          <div className="ma-legend-row">
-            <div className="ma-legend-group">
-              <span className="ma-legend-item"><i className="ma-swatch ma-seg-wait" />等待</span>
-              <span className="ma-legend-item"><i className="ma-swatch ma-seg-prep" />准备</span>
-              <span className="ma-legend-item"><i className="ma-swatch ma-seg-build" />构建</span>
-              <span className="ma-legend-item"><i className="ma-swatch ma-seg-audit" />审计</span>
+          <div className="vlm-row-wrap vlm-row-between ma-legend-row">
+            <div className="vlm-row-wrap ma-legend-group">
+              <span className="vlm-row vlm-gap-xs vlm-shrink-0"><i className="ma-swatch ma-seg-wait" />等待</span>
+              <span className="vlm-row vlm-gap-xs vlm-shrink-0"><i className="ma-swatch ma-seg-prep" />准备</span>
+              <span className="vlm-row vlm-gap-xs vlm-shrink-0"><i className="ma-swatch ma-seg-build" />构建</span>
+              <span className="vlm-row vlm-gap-xs vlm-shrink-0"><i className="ma-swatch ma-seg-audit" />审计</span>
             </div>
-            <span className="mono">{scaleMode === "shared" ? `满轴 ${compactDuration(queueBarScaleMax)}` : "各队列 100%"}</span>
+            <span className="vlm-mono">{scaleMode === "shared" ? `满轴 ${compactDuration(queueBarScaleMax)}` : "各队列 100%"}</span>
           </div>
         </div>
 
         {/* Right: Single-Rhythm Node Throughput Matrix */}
-        <div className="ma-section ma-nodes">
-          <div className="ma-sec-head">
-            <div className="ma-sec-title-wrap">
+        <div className="vlm-stack vlm-gap-lg ma-nodes">
+          <div className="vlm-row-wrap vlm-row-between ma-sec-head">
+            <div className="vlm-row-wrap ma-sec-title-wrap">
               <h3 className="ma-sec-title">执行节点</h3>
               <span className="ma-sec-hint">点行筛选慢榜</span>
             </div>
             {selectedNodeName && (
               <button
                 type="button"
-                className="ma-filter-chip"
+                className="vlm-btn vlm-btn-sm is-active ma-filter-chip"
                 onClick={() => setSelectedNodeName(null)}
               >
                 <span>{selectedNodeName}</span>
@@ -592,7 +594,7 @@ export function MissionAnalyticsTab({
               <span>节点</span>
               <button
                 type="button"
-                className={`ma-sort-btn${nodeSort.key === "total" ? " is-active" : ""}`}
+                className={`vlm-th-sort${nodeSort.key === "total" ? " is-active" : ""}`}
                 onClick={() => toggleNodeSort("total")}
               >
                 <span>负载</span>
@@ -600,7 +602,7 @@ export function MissionAnalyticsTab({
               </button>
               <button
                 type="button"
-                className={`ma-sort-btn is-right ma-node-rate-head${nodeSort.key === "passRate" ? " is-active" : ""}`}
+                className={`vlm-th-sort ma-sort-right ma-node-rate-head${nodeSort.key === "passRate" ? " is-active" : ""}`}
                 onClick={() => toggleNodeSort("passRate")}
               >
                 <span>通过</span>
@@ -608,7 +610,7 @@ export function MissionAnalyticsTab({
               </button>
               <button
                 type="button"
-                className={`ma-sort-btn is-right${nodeSort.key === "p90" || nodeSort.key === "avg" ? " is-active" : ""}`}
+                className={`vlm-th-sort ma-sort-right${nodeSort.key === "p90" || nodeSort.key === "avg" ? " is-active" : ""}`}
                 title="点击依次切换：P90 降序 → P90 升序 → 均值降序 → 均值升序"
                 onClick={cycleLatencySort}
               >
@@ -617,18 +619,18 @@ export function MissionAnalyticsTab({
               </button>
             </div>
 
-            <div className="ma-node-list">
+            <div className="vlm-stack" style={{ gap: 0 }}>
               {isLoading ? (
                 [0, 1, 2, 3].map(i => (
                   <div key={i} className="ma-node-row" style={{ cursor: "default" }}>
-                    <span className="ma-skel" style={{ width: 92 }} />
-                    <span className="ma-skel" style={{ width: "86%" }} />
-                    <span className="ma-skel ma-node-rate-col" style={{ width: 38, marginLeft: "auto" }} />
-                    <span className="ma-skel" style={{ width: 78, marginLeft: "auto" }} />
+                    <span className="vlm-skel ma-skel" style={{ width: 92 }} />
+                    <span className="vlm-skel ma-skel" style={{ width: "86%" }} />
+                    <span className="vlm-skel ma-skel ma-node-rate-col" style={{ width: 38, marginLeft: "auto" }} />
+                    <span className="vlm-skel ma-skel" style={{ width: 78, marginLeft: "auto" }} />
                   </div>
                 ))
               ) : sortedNodes.length === 0 ? (
-                <div className="ma-empty-box">该时间窗暂无节点记录。</div>
+                <div className="vlm-empty ma-empty-box">该时间窗暂无节点记录。</div>
               ) : (
                 sortedNodes.map(ns => {
                   const sharePct = totalNodeJobs > 0 ? (ns.total / totalNodeJobs) * 100 : 0;
@@ -650,9 +652,9 @@ export function MissionAnalyticsTab({
                       title={`${ns.nodeName} · 通过 ${ns.passed.toLocaleString()} / 失败 ${ns.failed.toLocaleString()}（点击筛选慢榜）`}
                       onClick={() => setSelectedNodeName(isPicked ? null : ns.nodeName)}
                     >
-                      <div className="ma-node-name-col">
-                        <code className="ma-node-name">{ns.nodeName}</code>
-                        <span className="ma-node-share mono">
+                      <div className="vlm-stack" style={{ gap: 2 }}>
+                        <code className="vlm-trunc ma-node-name">{ns.nodeName}</code>
+                        <span className="vlm-mono ma-node-share">
                           {ns.total.toLocaleString()} · {formatPct(sharePct, 0)}
                         </span>
                       </div>
@@ -664,11 +666,11 @@ export function MissionAnalyticsTab({
                         </div>
                       </div>
 
-                      <span className={`ma-node-rate-col mono${pr == null ? " is-muted" : ""}`}>
+                      <span className={`vlm-mono ma-node-rate-col${pr == null ? " is-muted" : ""}`}>
                         {formatPct(pr, 1)}
                       </span>
 
-                      <span className={`ma-node-lat-col mono${isSlowOutlier ? " is-slow" : ""}`}>
+                      <span className={`vlm-mono ma-node-lat-col${isSlowOutlier ? " is-slow" : ""}`}>
                         {compactDuration(ns.avgDurationSec)}<em>/</em>{compactDuration(ns.p90DurationSec)}
                       </span>
                     </button>
@@ -678,7 +680,7 @@ export function MissionAnalyticsTab({
             </div>
           </div>
 
-          <div className="ma-node-foot">
+          <div className="vlm-row-wrap vlm-row-between ma-node-foot">
             <span>绿=通过 · 红=失败</span>
           </div>
         </div>
@@ -686,18 +688,18 @@ export function MissionAnalyticsTab({
 
       {/* Layer 3: Full-Width Slow Jobs Bottleneck Waterfall */}
       {(hasAnySlowJobs || isLoading) && (
-        <section className="ma-waterfall" aria-label="最慢作业瓶颈瀑布">
-          <div className="ma-sec-head">
-            <div className="ma-sec-title-wrap">
+        <section className="vlm-stack vlm-gap-md ma-waterfall" aria-label="最慢作业瓶颈瀑布">
+          <div className="vlm-row-wrap vlm-row-between ma-sec-head">
+            <div className="vlm-row-wrap ma-sec-title-wrap">
               <h3 className="ma-sec-title">最慢作业 · Top 12</h3>
-              <span className="ma-sec-hint mono">上限 {compactDuration(maxSlowSec)}</span>
+              <span className="ma-sec-hint vlm-mono">上限 {compactDuration(maxSlowSec)}</span>
             </div>
 
-            <div className="ma-wf-head-right">
+            <div className="vlm-row-wrap vlm-gap-lg">
               {selectedNodeName && (
                 <button
                   type="button"
-                  className="ma-filter-chip"
+                  className="vlm-btn vlm-btn-sm is-active ma-filter-chip"
                   onClick={() => setSelectedNodeName(null)}
                 >
                   <span>节点：{selectedNodeName}</span>
@@ -705,44 +707,44 @@ export function MissionAnalyticsTab({
                 </button>
               )}
               {win && (
-                <div className="ma-utabs" role="tablist" aria-label="慢作业队列通道">
+                <div className="vlm-utabs" role="tablist" aria-label="慢作业队列通道">
                   <button
                     type="button"
                     role="tab"
                     aria-selected={slowLane === "formal"}
-                    className={`ma-utab${slowLane === "formal" ? " is-active" : ""}`}
+                    className={`vlm-utab${slowLane === "formal" ? " is-active" : ""}`}
                     onClick={() => setSlowLane("formal")}
                   >
-                    正式验收 <span className="ma-utab-count mono">{win.formalSlowJobs.length}</span>
+                    正式验收 <span className="ma-utab-count vlm-mono">{win.formalSlowJobs.length}</span>
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={slowLane === "ordinary"}
-                    className={`ma-utab${slowLane === "ordinary" ? " is-active" : ""}`}
+                    className={`vlm-utab${slowLane === "ordinary" ? " is-active" : ""}`}
                     onClick={() => setSlowLane("ordinary")}
                   >
-                    诊断预检 <span className="ma-utab-count mono">{win.ordinarySlowJobs.length}</span>
+                    诊断预检 <span className="ma-utab-count vlm-mono">{win.ordinarySlowJobs.length}</span>
                   </button>
                 </div>
               )}
             </div>
           </div>
 
-          <div className="ma-wf-list">
+          <div className="vlm-stack ma-wf-list">
             {isLoading ? (
               [0, 1, 2].map(i => (
                 <div key={i} className="ma-wf-row" style={{ cursor: "default" }}>
                   <span />
-                  <span className="ma-skel" style={{ width: 150 }} />
-                  <span className="ma-skel" style={{ width: 72 }} />
-                  <span className="ma-skel" style={{ width: "92%" }} />
-                  <span className="ma-skel" style={{ width: 64, justifySelf: "end" }} />
-                  <span className="ma-skel" style={{ width: 58, justifySelf: "end" }} />
+                  <span className="vlm-skel ma-skel" style={{ width: 150 }} />
+                  <span className="vlm-skel ma-skel" style={{ width: 72 }} />
+                  <span className="vlm-skel ma-skel" style={{ width: "92%" }} />
+                  <span className="vlm-skel ma-skel" style={{ width: 64, justifySelf: "end" }} />
+                  <span className="vlm-skel ma-skel" style={{ width: 58, justifySelf: "end" }} />
                 </div>
               ))
             ) : slowJobsFiltered.length === 0 ? (
-              <div className="ma-empty-box">
+              <div className="vlm-empty ma-empty-box">
                 <span>
                   {selectedNodeName
                     ? `节点 ${selectedNodeName} 在当前通道 Top 12 中无记录。`
@@ -777,16 +779,16 @@ export function MissionAnalyticsTab({
                         {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                       </span>
 
-                      <span className="ma-wf-card" title={`${sj.projectId}:${sj.cardCode}`}>
-                        <span className="ma-wf-proj mono">{sj.projectId}</span>
-                        <code className="ma-wf-code">{middleTruncate(sj.cardCode, 28)}</code>
-                        <span className="ma-wf-state">
+                      <span className="vlm-row vlm-gap-sm" title={`${sj.projectId}:${sj.cardCode}`}>
+                        <span className="vlm-stamp vlm-mono ma-wf-proj">{sj.projectId}</span>
+                        <code className="vlm-trunc ma-wf-code">{middleTruncate(sj.cardCode, 28)}</code>
+                        <span className="vlm-row vlm-gap-xs vlm-shrink-0 ma-wf-state">
                           <span className={`vl-dot dot-${st}`} />
                           {jobStateLabel(st, slowLane === "formal" ? "ACCEPTANCE" : "LEAN")}
                         </span>
                       </span>
 
-                      <code className="ma-wf-node" title={sj.workerNodeName || undefined}>
+                      <code className="vlm-trunc ma-wf-node" title={sj.workerNodeName || undefined}>
                         {sj.workerNodeName || "未记录节点"}
                       </code>
 
@@ -803,30 +805,30 @@ export function MissionAnalyticsTab({
                       </div>
 
                       {bottleneck ? (
-                        <span className={`ma-wf-bottleneck mono is-${bottleneck.key}`}>
+                        <span className={`vlm-stamp vlm-mono ma-wf-bottleneck ${stageToneClass(bottleneck.key)}`}>
                           {bottleneck.label} {bottleneck.pct}%
                         </span>
                       ) : (
-                        <span className="ma-wf-node" style={{ textAlign: "right" }}>—</span>
+                        <span className="vlm-trunc ma-wf-node" style={{ textAlign: "right" }}>—</span>
                       )}
 
-                      <span className="ma-wf-dur mono">{compactDuration(sj.totalSec ?? sj.runSec)}</span>
+                      <span className="vlm-mono ma-wf-dur">{compactDuration(sj.totalSec ?? sj.runSec)}</span>
                     </button>
 
                     {isExpanded && (
-                      <div className="ma-wf-detail">
-                        <div className="ma-wf-detail-head">
-                          <div className="ma-wf-detail-title">
+                      <div className="vlm-stack vlm-gap-md ma-wf-detail">
+                        <div className="vlm-row-wrap vlm-row-between">
+                          <div className="vlm-row-wrap ma-wf-detail-title">
                             <strong>四段耗时瓶颈拆解</strong>
-                            <code className="mono" style={{ color: "var(--ma-muted)" }}>{sj.id.slice(0, 12)}</code>
+                            <code className="vlm-mono" style={{ color: "var(--ma-muted)" }}>{sj.id.slice(0, 12)}</code>
                             {bottleneck && (
-                              <span className={`ma-wf-bottleneck mono is-${bottleneck.key}`}>
+                              <span className={`vlm-stamp vlm-mono ma-wf-bottleneck ${stageToneClass(bottleneck.key)}`}>
                                 主瓶颈：{bottleneck.label} {bottleneck.pct}%
                               </span>
                             )}
-                            {sj.retried && <span className="ma-wf-proj">已断连重排</span>}
+                            {sj.retried && <span className="vlm-stamp ma-wf-proj">已断连重排</span>}
                           </div>
-                          <span className="ma-wf-detail-time mono">
+                          <span className="vlm-mono ma-wf-detail-time">
                             完成于 {clockTime(sj.finishedAt, true)}
                           </span>
                         </div>
@@ -840,7 +842,7 @@ export function MissionAnalyticsTab({
                           scaleMaxSec={detailScale}
                         />
 
-                        <div className="ma-wf-kpis mono">
+                        <div className="vlm-kpi-strip vlm-mono ma-wf-kpis">
                           {([
                             ["端到端总耗时", sj.totalSec ?? sj.runSec],
                             ["排队等待", sj.waitSec],
@@ -856,15 +858,15 @@ export function MissionAnalyticsTab({
                           ))}
                         </div>
 
-                        <div className="ma-wf-meta">
+                        <div className="vlm-row-wrap ma-wf-meta">
                           <span>持有者：<strong>{sj.ownerUsername || "—"}</strong></span>
-                          <span>执行节点：<code className="mono">{sj.workerNodeName || "—"}</code></span>
-                          <span>目标路径：<code className="mono">{sj.targetPath || "(整库构建与公理审计)"}</code></span>
+                          <span>执行节点：<code className="vlm-mono">{sj.workerNodeName || "—"}</code></span>
+                          <span>目标路径：<code className="vlm-mono">{sj.targetPath || "(整库构建与公理审计)"}</code></span>
                           <span>重试：{sj.retried ? "曾触发断连自动重排" : "无重试"}</span>
-                          <span>作业 UUID：<code className="mono">{sj.id}</code></span>
+                          <span>作业 UUID：<code className="vlm-mono">{sj.id}</code></span>
                         </div>
 
-                        <div className="ma-wf-actions">
+                        <div className="vlm-row-wrap">
                           <button
                             type="button"
                             className="vl-btn primary sm"

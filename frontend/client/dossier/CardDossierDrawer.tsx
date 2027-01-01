@@ -170,29 +170,29 @@ function CardLineageRow({
     <div className="cd-lineage-row">
       <div className="cd-lineage-key">
         <span>{label}</span>
-        <span className="cd-lineage-count mono">{items.length}</span>
+        <span className="vlm-num cd-lineage-count mono">{items.length}</span>
       </div>
-      <div className="cd-lineage-main">
+      <div className="vlm-stack">
         {items.length > REF_CHIP_CAP && (
           <div className="cd-lineage-filter">
             <SearchInput value={filter} onChange={setFilter} clearable iconSize={12} paddingLeft={26} placeholder="筛选卡片代号…" />
           </div>
         )}
-        <div className="cd-lineage-chips">
+        <div className="vlm-row-wrap vlm-gap-sm">
           {visible.map(item => (
             <button
               key={item.code}
               type="button"
-              className="cd-ref-chip"
+              className="vlm-btn vlm-btn-sm cd-ref-chip"
               title={item.code}
               onClick={() => onSelectCard(item.code)}
             >
               <span className={`vl-dot dot-${item.status}`} />
-              <code className="mono">{middleTruncate(item.code, 34)}</code>
+              <code className="vlm-trunc mono">{middleTruncate(item.code, 34)}</code>
             </button>
           ))}
           {hiddenCount > 0 && (
-            <button type="button" className="cd-ref-more" onClick={() => setShowAll(true)}>
+            <button type="button" className="vlm-btn vlm-btn-sm cd-ref-more" onClick={() => setShowAll(true)}>
               展开其余 {hiddenCount.toLocaleString()} 张
             </button>
           )}
@@ -473,6 +473,13 @@ export function CardDossierDrawer({
   const invalidCount = detail?.giveUpStats.invalidStatementUnresolved ?? 0;
   const activityCount = detail ? detail.sessions.length : 0;
 
+  const statusTone =
+    detail?.status === "completed" ? "vlm-tone-jade"
+      : detail?.status === "active" ? "vlm-tone-celadon"
+      : detail?.status === "pending_approval" || detail?.status === "needs_human_review" ? "vlm-tone-ochre"
+      : detail?.status === "error" ? "vlm-tone-cinnabar"
+      : "";
+
   return (
     <SlideOverDrawer
       open
@@ -483,43 +490,43 @@ export function CardDossierDrawer({
       onEscape={previousCardCode && onBackCard ? onBackCard : onClose}
       onClose={onClose}
       headerLeft={(
-        <div className="cd-crumbs">
+        <div className="vlm-row-wrap vlm-gap-sm cd-crumbs">
           {previousCardCode && onBackCard && (
             <button
               type="button"
-              className="cd-crumb-btn"
+              className="vlm-btn vlm-btn-ghost cd-crumb-btn"
               onClick={onBackCard}
               title={`返回上一张卡片 ${previousCardCode} (Esc)`}
             >
-              <ArrowLeft size={13} style={{ flexShrink: 0 }} />
-              <code className="cd-crumb-code mono">{previousCardCode}</code>
+              <ArrowLeft size={13} className="vlm-shrink-0" />
+              <code className="vlm-trunc mono">{previousCardCode}</code>
               <kbd className="dossier-back-kbd">Esc</kbd>
             </button>
           )}
           {previousCardCode && onBackCard && detail?.parentCard && (
-            <span className="cd-crumb-sep" aria-hidden="true">/</span>
+            <span className="cd-sep" aria-hidden="true">/</span>
           )}
           {detail?.parentCard ? (
             <button
               type="button"
-              className="cd-crumb-btn"
+              className="vlm-btn vlm-btn-ghost cd-crumb-btn"
               onClick={() => onSelectCard(detail.parentCard!.code)}
               title={`跳转到拆出本卡的父卡档案：${detail.parentCard.code}`}
             >
-              <span style={{ flexShrink: 0 }}>拆自</span>
-              <code className="cd-crumb-code mono">{detail.parentCard.code}</code>
+              <span className="vlm-shrink-0">拆自</span>
+              <code className="vlm-trunc mono">{detail.parentCard.code}</code>
             </button>
           ) : !previousCardCode ? (
-            <span className="cd-crumb-fallback">卡片档案</span>
+            <span className="vlm-eyebrow">卡片档案</span>
           ) : null}
         </div>
       )}
       headerActions={(
-        <div className="cd-head-actions">
+        <div className="vlm-drawer-actions">
           {user && detail?.status === "ready" && onLaunchAgent && (
             <button
               type="button"
-              className="cd-cta-btn"
+              className="vlm-btn vlm-btn-cta"
               onClick={() => onLaunchAgent(projectId, cardCode)}
               title="派发托管云电脑 Agent 自动攻克此卡"
             >
@@ -528,7 +535,7 @@ export function CardDossierDrawer({
           )}
           <button
             type="button"
-            className="cd-action-btn"
+            className="vlm-btn"
             title="定位 3D"
             aria-label="定位 3D"
             onClick={() => {
@@ -547,25 +554,25 @@ export function CardDossierDrawer({
             {detail?.title ? <InlineMathText text={detail.title} /> : "正在加载卡片档案…"}
           </h2>
 
-          <div className="cd-meta-bar">
-            <div className="cd-meta-identity">
+          <div className="vlm-row-wrap vlm-row-between cd-meta-bar">
+            <div className="vlm-row-wrap cd-meta-identity">
               {detail && (
                 <>
-                  <span className={`cd-meta-state is-${detail.status}`}>
+                  <span className={`vlm-row vlm-gap-xs vlm-shrink-0 cd-meta-state${statusTone ? ` ${statusTone}` : ""}`}>
                     <span className={`vl-dot dot-${detail.status}`} />
                     {statusLabel}
                   </span>
-                  <span className="cd-meta-dot" aria-hidden="true">·</span>
+                  <span className="cd-sep" aria-hidden="true">·</span>
                 </>
               )}
               <code className="cd-meta-id mono">{renderBreakableIdent(cardCode)}</code>
               {detail && (
                 <>
-                  <span className="cd-meta-dot" aria-hidden="true">·</span>
+                  <span className="cd-sep" aria-hidden="true">·</span>
                   <span>{CARD_KIND_LABELS[detail.kind] || detail.kind}</span>
-                  <span className="cd-meta-dot" aria-hidden="true">·</span>
+                  <span className="cd-sep" aria-hidden="true">·</span>
                   <span
-                    className="cd-meta-pd mono"
+                    className="vlm-num vlm-shrink-0 cd-meta-pd mono"
                     title={`调度优先级 P${detail.priority} · 拆卡深度 D${detail.splitDepth}`}
                   >
                     P{detail.priority} · D{detail.splitDepth}
@@ -577,24 +584,24 @@ export function CardDossierDrawer({
             {detail && (
               <button
                 type="button"
-                className="cd-meta-tele-btn mono"
+                className="vlm-btn vlm-btn-ghost vlm-num cd-meta-tele-btn mono"
                 onClick={() => setTab("sessions")}
                 title="点击查看全部会话、作业与反馈动态"
               >
                 <span>耗时 <strong>{durationMs(detail.completionDurationMs)}</strong></span>
                 <span>会话 <strong>{detail.giveUpStats.activeSessions}/{detail.giveUpStats.totalSessions}</strong></span>
-                <span>错误 <strong className={invalidCount > 0 ? "is-err" : ""}>{invalidCount}/{detail.giveUpStats.invalidStatementThreshold}</strong></span>
+                <span>错误 <strong className={invalidCount > 0 ? "vlm-tone-cinnabar" : ""}>{invalidCount}/{detail.giveUpStats.invalidStatementThreshold}</strong></span>
               </button>
             )}
           </div>
 
           {detail && (
-            <nav className="cd-tabs" role="tablist" aria-label="卡片档案页签">
+            <nav className="vlm-drawer-tabs cd-tabs" role="tablist" aria-label="卡片档案页签">
               <button
                 type="button"
                 role="tab"
                 aria-selected={tab === "overview"}
-                className={`cd-tab${tab === "overview" ? " is-active" : ""}`}
+                className={`vlm-drawer-tab${tab === "overview" ? " is-active" : ""}`}
                 onClick={() => setTab("overview")}
               >
                 档案与契约
@@ -603,17 +610,17 @@ export function CardDossierDrawer({
                 type="button"
                 role="tab"
                 aria-selected={tab === "sessions"}
-                className={`cd-tab${tab === "sessions" ? " is-active" : ""}`}
+                className={`vlm-drawer-tab${tab === "sessions" ? " is-active" : ""}`}
                 onClick={() => setTab("sessions")}
               >
                 会话与动态
-                <span className="cd-tab-count mono">{activityCount}</span>
+                <span className="vlm-drawer-tab-count mono">{activityCount}</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={tab === "notes"}
-                className={`cd-tab${tab === "notes" ? " is-active" : ""}`}
+                className={`vlm-drawer-tab${tab === "notes" ? " is-active" : ""}`}
                 onClick={() => setTab("notes")}
               >
                 数学笔记
@@ -637,7 +644,7 @@ export function CardDossierDrawer({
         {detail && approvalTarget.length > 0 && tab !== "overview" && (
           <div className="vl-notice" role="status" style={{ marginBottom: 14 }}>
             <span>当前卡片处于待人工审批 / 复核状态，可切回「档案与契约」审阅 TCB 代码并执行操作。</span>
-            <button type="button" className="cd-action-btn" onClick={() => setTab("overview")}>
+            <button type="button" className="vlm-btn" onClick={() => setTab("overview")}>
               前往审批
             </button>
           </div>
@@ -665,8 +672,8 @@ export function CardDossierDrawer({
               </div>
             )}
 
-            <section className="cd-section">
-              <div className="cd-eyebrow">目标描述与范围</div>
+            <section className="vlm-stack vlm-gap-md cd-section">
+              <div className="vlm-eyebrow">目标描述与范围</div>
               <InlineBacktickText
                 text={detail.description || "暂无描述。"}
                 expanded={descExpanded}
@@ -679,9 +686,9 @@ export function CardDossierDrawer({
               )}
             </section>
 
-            <section className="cd-section">
-              <div className="cd-eyebrow">谱系与依赖</div>
-              <div className="cd-lineage">
+            <section className="vlm-stack vlm-gap-md cd-section">
+              <div className="vlm-eyebrow">谱系与依赖</div>
+              <div className="vlm-stack vlm-gap-md">
                 <CardLineageRow label="前置依赖" items={detail.dependsOn} emptyText="无前置依赖" onSelectCard={onSelectCard} />
                 <CardLineageRow label="下游依赖" items={detail.dependents} emptyText="暂无下游依赖" onSelectCard={onSelectCard} />
                 {detail.siblings.length > 0 && (
@@ -691,22 +698,22 @@ export function CardDossierDrawer({
             </section>
 
             {detail.targetPath && approvalTarget.length === 0 && (
-              <section className="cd-section">
-                <div className="cd-eyebrow">锁定目标契约</div>
-                <div className="cd-code-frame">
-                  <div className="cd-code-bar">
-                    <code className="cd-code-path mono" title={detail.targetPath}>{detail.targetPath}</code>
+              <section className="vlm-stack vlm-gap-md cd-section">
+                <div className="vlm-eyebrow">锁定目标契约</div>
+                <div className="vlm-card cd-code-frame">
+                  <div className="vlm-row-wrap vlm-row-between cd-code-bar">
+                    <code className="vlm-trunc cd-code-path mono" title={detail.targetPath}>{detail.targetPath}</code>
                     {targetDoc && (
-                      <div className="cd-code-tools">
+                      <div className="vlm-drawer-actions">
                         <button
                           type="button"
-                          className={`cd-tool-btn${targetWrapLines ? " is-active" : ""}`}
+                          className={`vlm-drawer-tool-btn${targetWrapLines ? " is-active" : ""}`}
                           aria-pressed={targetWrapLines}
                           onClick={() => setTargetWrapLines(v => !v)}
                         >
                           自动换行
                         </button>
-                        <CopyButton text={targetDoc.content} className="cd-tool-btn" iconSize={12} />
+                        <CopyButton text={targetDoc.content} className="vlm-drawer-tool-btn" iconSize={12} />
                       </div>
                     )}
                   </div>
@@ -726,9 +733,9 @@ export function CardDossierDrawer({
             )}
 
             {hasAdminActions && (
-              <div className="cd-admin-strip" role="group" aria-label="管理员状态操作">
-                <div className="cd-admin-group">
-                  <span className="cd-admin-label">管理操作</span>
+              <div className="vlm-row-wrap vlm-row-between cd-admin-strip" role="group" aria-label="管理员状态操作">
+                <div className="vlm-row-wrap vlm-gap-sm">
+                  <span className="vlm-eyebrow cd-admin-label">管理操作</span>
                   {canRepair && onRequestRepairCard && (
                     <button
                       type="button"
@@ -746,7 +753,7 @@ export function CardDossierDrawer({
                   )}
                 </div>
                 {(canMarkTerminalState || canRollbackSplit || canRollbackToGenesis) && (
-                  <div className="cd-admin-danger">
+                  <div className="vlm-row-wrap vlm-gap-sm cd-admin-danger">
                     {canMarkTerminalState && (
                       <>
                         <button type="button" className="vl-btn sm vl-btn-danger-subtle" disabled={actionBusy} onClick={() => void handleMarkStatus("ERROR")}>
@@ -789,38 +796,38 @@ export function CardDossierDrawer({
         {/* TAB 2: Unified Runtime Telemetry, Sessions/Jobs & Feedback Timeline */}
         {detail && tab === "sessions" && (
           <>
-            <div className="cd-ledger">
-              <div className="cd-ledger-item">
-                <span>完成耗时</span>
-                <strong className="mono">{durationMs(detail.completionDurationMs)}</strong>
+            <div className="vlm-kpi-strip cd-ledger">
+              <div className="vlm-kpi-cell cd-ledger-item">
+                <span className="vlm-kpi-label vlm-trunc">完成耗时</span>
+                <strong className="vlm-kpi-val cd-ledger-val mono">{durationMs(detail.completionDurationMs)}</strong>
               </div>
-              <div className="cd-ledger-item">
-                <span>会话 (活跃 / 总计)</span>
-                <strong className="mono">
+              <div className="vlm-kpi-cell cd-ledger-item">
+                <span className="vlm-kpi-label vlm-trunc">会话 (活跃 / 总计)</span>
+                <strong className="vlm-kpi-val cd-ledger-val mono">
                   {detail.giveUpStats.activeSessions} / {detail.giveUpStats.totalSessions}
                 </strong>
               </div>
-              <div className="cd-ledger-item">
-                <span>命题错误（回滚阈值）</span>
-                <strong className={`mono${invalidCount > 0 ? " is-err" : ""}`}>
+              <div className="vlm-kpi-cell cd-ledger-item">
+                <span className="vlm-kpi-label vlm-trunc">命题错误（回滚阈值）</span>
+                <strong className={`vlm-kpi-val cd-ledger-val mono${invalidCount > 0 ? " vlm-tone-cinnabar" : ""}`}>
                   {invalidCount} / {detail.giveUpStats.invalidStatementThreshold}
                 </strong>
               </div>
-              <div className="cd-ledger-item">
-                <span>未完成会话</span>
-                <strong className="mono">{detail.giveUpStats.abortedSessions}</strong>
+              <div className="vlm-kpi-cell cd-ledger-item">
+                <span className="vlm-kpi-label vlm-trunc">未完成会话</span>
+                <strong className="vlm-kpi-val cd-ledger-val mono">{detail.giveUpStats.abortedSessions}</strong>
               </div>
             </div>
 
-            <section className="cd-section">
-              <div className="cd-section-head">
-                <span className="cd-eyebrow">会话与作业流水线 ({detail.sessions.length})</span>
+            <section className="vlm-stack vlm-gap-md cd-section">
+              <div className="vlm-row-wrap vlm-row-between">
+                <span className="vlm-eyebrow">会话与作业流水线 ({detail.sessions.length})</span>
               </div>
 
               {detail.sessions.length === 0 ? (
                 <p className="cd-empty-note">该卡片尚无历史或活跃会话记录。</p>
               ) : (
-                <div className="cd-sessions-list">
+                <div className="vlm-stack cd-flat-list">
                   {detail.sessions.map(s => {
                     const sessState = s.state.toLowerCase();
                     const lastJobSt = (s.lastJobState || "").toLowerCase();
@@ -852,21 +859,21 @@ export function CardDossierDrawer({
 
                     return (
                       <div key={s.id} className="cd-session-item">
-                        <div className="cd-session-head-row">
+                        <div className="vlm-row">
                           <button
                             type="button"
-                            className="cd-session-toggle"
+                            className="vlm-flex-1 cd-session-toggle"
                             onClick={() => void toggleSession(s.id)}
                             aria-expanded={isOpen}
                           >
-                            <span className="cd-session-chevron">
+                            <span className="vlm-shrink-0 cd-session-chevron">
                               {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                             </span>
-                            <span className={`vl-dot lg cd-session-dot ${dotClass}`} />
-                            <span className="cd-session-content">
-                              <span className="cd-session-top">
+                            <span className={`vl-dot lg vlm-shrink-0 cd-session-dot ${dotClass}`} />
+                            <span className="vlm-stack vlm-flex-1 cd-session-content">
+                              <span className="vlm-row-wrap vlm-gap-sm">
                                 <span className="cd-session-user">{s.displayName || s.username || "未知用户"}</span>
-                                <code className="cd-session-id mono">{s.id.slice(0, 12)}</code>
+                                <code className="cd-muted-xs mono">{s.id.slice(0, 12)}</code>
                                 {isInvalidStatement ? (
                                   <>
                                     <span className="vl-badge tone-danger">命题错误</span>
@@ -891,7 +898,7 @@ export function CardDossierDrawer({
                                   </span>
                                 )}
                               </span>
-                              <span className="cd-session-meta mono">
+                              <span className="vlm-num cd-muted-xs mono">
                                 创建 {formatDateTime(s.createdAt)} · 耗时 {durationMs(s.durationMs)} · 作业 {s.jobCount}
                                 {s.lastJobKind ? ` · 最近 ${s.lastJobKind} (${jobStateLabel(lastJobSt, s.lastJobKind)})` : ""}
                               </span>
@@ -901,9 +908,8 @@ export function CardDossierDrawer({
                           {isActive && canManage && (
                             <button
                               type="button"
-                              className="vl-btn sm vl-btn-danger-subtle"
+                              className="vl-btn sm vl-btn-danger-subtle vlm-shrink-0"
                               disabled={actionBusy}
-                              style={{ flexShrink: 0 }}
                               onClick={() => void handleForceCloseSession(s.id)}
                             >
                               <XCircle size={12} /> 强制释放
@@ -912,13 +918,13 @@ export function CardDossierDrawer({
                         </div>
 
                         {s.failureReason && (
-                          <div className={`cd-session-reason${reasonTone}`}>
+                          <div className={`vlm-card cd-session-reason${reasonTone}`}>
                             <ExpandableText text={s.failureReason} />
                           </div>
                         )}
 
                         {isOpen && (
-                          <div className="cd-session-jobs">
+                          <div className="vlm-stack cd-session-jobs">
                             {isSessLoading ? (
                               <div className="muted" style={{ fontSize: 12.5, padding: "6px 0" }}>正在加载会话全部作业流水线…</div>
                             ) : !sessDetail || sessDetail.jobs.length === 0 ? (
@@ -947,16 +953,16 @@ export function CardDossierDrawer({
             </section>
 
             {detail.feedbacks.length > 0 && (
-              <section className="cd-section">
-                <div className="cd-eyebrow">反馈与状态变更日志 ({detail.feedbacks.length})</div>
-                <div className="cd-feedback-list">
+              <section className="vlm-stack vlm-gap-md cd-section">
+                <div className="vlm-eyebrow">反馈与状态变更日志 ({detail.feedbacks.length})</div>
+                <div className="vlm-stack cd-flat-list">
                   {detail.feedbacks.map(fb => {
                     const kindTone = feedbackKindTone(fb.kind, fb.reason);
                     const reasonTone = fb.reason ? feedbackReasonTone(fb.reason) : "neutral";
                     return (
-                      <div key={fb.id} className="cd-feedback-item">
-                        <div className="cd-feedback-head">
-                          <div className="cd-feedback-tags">
+                      <div key={fb.id} className="vlm-stack vlm-gap-xs cd-feedback-item">
+                        <div className="vlm-row-wrap vlm-row-between">
+                          <div className="vlm-row-wrap vlm-gap-sm">
                             <span className={badgeToneClass(kindTone)}>
                               {FEEDBACK_KIND_LABELS[fb.kind] || fb.kind}
                             </span>
@@ -970,7 +976,7 @@ export function CardDossierDrawer({
                             )}
                             <span className="muted">{fb.byUsername || "system"}</span>
                           </div>
-                          <span className="cd-feedback-time mono">
+                          <span className="vlm-num cd-muted-xs mono">
                             {formatDateTime(fb.createdAt)}
                           </span>
                         </div>
@@ -986,7 +992,7 @@ export function CardDossierDrawer({
 
         {/* TAB 3: Math Notes (KaTeX) */}
         {detail && tab === "notes" && (
-          <div className="cd-notes-wrap">
+          <div className="vlm-stack vlm-gap-md">
             <div className="cd-notes-path mono">数学笔记 · {notePath || "无"}</div>
             {noteDoc && renderedNote ? (
               <RenderedMathView

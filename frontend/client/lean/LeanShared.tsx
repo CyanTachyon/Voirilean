@@ -112,7 +112,7 @@ export function LeanLayerFilterTabs({ value, onChange, layerCounts, hasDocsLayer
     ...(hasDocsLayer ? [{ value: "docs" as const, name: "Docs", dot: layerColor("docs", theme) }] : []),
   ];
   return (
-    <div className="la-utabs" role="tablist" aria-label="按模块层级筛选">
+    <div className="vlm-utabs la-utabs" role="tablist" aria-label="按模块层级筛选">
       {items.map(item => {
         const active = value === item.value;
         return (
@@ -121,13 +121,13 @@ export function LeanLayerFilterTabs({ value, onChange, layerCounts, hasDocsLayer
             type="button"
             role="tab"
             aria-selected={active}
-            className={`la-utab${active ? " is-active" : ""}`}
+            className={`vlm-utab la-utab${active ? " is-active" : ""}`}
             onClick={() => onChange(item.value)}
           >
             {item.dot && <span className="vl-dot" style={{ background: item.dot }} aria-hidden="true" />}
             <span>{item.name}</span>
             {!hideCounts && (
-              <span className="la-utab-count mono">{layerCounts[item.value].toLocaleString()}</span>
+              <span className="vlm-num la-utab-count mono">{layerCounts[item.value].toLocaleString()}</span>
             )}
           </button>
         );
@@ -303,7 +303,7 @@ export function ModuleInspectorAside({
   const layer = classifyModuleLayer(module);
   return (
     <aside
-      className={isHud ? "lean-3d-hud vl-glass" : "la-inspector-aside"}
+      className={isHud ? "lean-3d-hud vl-glass" : "vlm-stack la-inspector-aside"}
       aria-label={isHud ? "模块声明大纲" : "模块声明详情"}
     >
       <div className="lean-panel-head" style={{ minWidth: 0 }}>

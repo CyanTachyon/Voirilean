@@ -1,102 +1,15 @@
-/* === Job Detail Drawer (作业详情): Guofeng Mineral Palette & Zero-Box Hairline Stepper === */
-.jd-drawer {
-  color: var(--vl-m-ink);
-}
-
-/* === Three-Tier Restrained Header === */
-.jd-drawer .dossier-head {
-  gap: 6px;
-}
-.jd-top-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 8px;
-  font-size: 12px;
-  color: var(--vl-m-muted);
-  min-width: 0;
-}
-.jd-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 500;
-  color: var(--vl-m-ink-2);
-  white-space: nowrap;
-}
-.jd-state.is-passed { color: var(--vl-m-jade); }
-.jd-state.is-running,
-.jd-state.is-dispatching { color: var(--vl-m-celadon); }
-.jd-state.is-queued { color: var(--vl-m-ochre); }
-.jd-state.is-failed,
-.jd-state.is-resource_failed { color: var(--vl-m-cinnabar); }
-.jd-meta-sep {
-  opacity: 0.35;
-  user-select: none;
-}
-.jd-meta-kind {
-  font-size: 11.5px;
-  color: var(--vl-m-ink-2);
-}
-.jd-copy-id {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  margin-left: -2px;
-  border-radius: 5px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--vl-m-muted);
-  font-size: 11.5px;
-  font-family: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, monospace;
-  font-variant-numeric: tabular-nums;
-  transition-property: background-color, border-color, color;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-}
-.jd-copy-id:hover {
-  background: var(--vl-m-wash);
-  border-color: var(--vl-m-line);
-  color: var(--vl-m-ink);
-}
-/* .jd-head-actions & .jd-action-btn consolidated in styles.css */
-.jd-action-btn.is-danger {
-  color: var(--vl-m-cinnabar);
-  border-color: rgba(217, 107, 90, 0.34);
-}
-.jd-action-btn.is-danger:hover:not(:disabled) {
-  background: var(--vl-m-cinnabar-bg);
-}
-
-.jd-title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
-  min-width: 0;
-}
-.jd-card-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 16.5px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.32;
-  color: var(--vl-m-ink);
-  text-align: left;
-  min-width: 0;
-  max-width: 100%;
-  overflow-wrap: break-word;
-  word-break: normal;
-  transition-property: color;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-}
-.jd-card-link:hover {
-  color: var(--vl-m-celadon);
-}
+/* === Job Detail Drawer (作业详情): Page-Specific Deltas over .vlm-* === */
+.jd-drawer { color: var(--vl-m-ink); }
+.jd-drawer .dossier-head { padding: 14px 24px 0; border-bottom: 1px solid var(--vl-m-line); gap: 6px; }
+.jd-drawer.maximized .dossier-head,
+.jd-drawer.maximized .dossier-body { padding-inline: 28px; }
+.jd-drawer .dossier-head-top { align-items: center; gap: 8px 12px; }
+.jd-top-meta { font-size: 12px; color: var(--vl-m-muted); }
+.jd-state { font-weight: 500; color: var(--_t, var(--vl-m-ink-2)); white-space: nowrap; }
+.jd-meta-sep { opacity: 0.35; user-select: none; }
+.jd-meta-kind { font-size: 11.5px; color: var(--vl-m-ink-2); }
+.jd-copy-id { height: auto; padding: 1px 6px; margin-left: -2px; color: var(--vl-m-muted); }
+.jd-card-link,
 .jd-card-static {
   margin: 0;
   font-size: 16.5px;
@@ -105,95 +18,35 @@
   line-height: 1.32;
   color: var(--vl-m-ink);
   overflow-wrap: break-word;
+  word-break: normal;
 }
-.jd-path-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
-  font-size: 12px;
-  color: var(--vl-m-muted);
-  overflow-wrap: anywhere;
-  line-height: 1.4;
-}
-.jd-path-file {
-  color: var(--vl-m-ink-2);
-  font-weight: 500;
-}
-.jd-rev-tag {
-  font-size: 11.5px;
-  color: var(--vl-m-jade);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.jd-tabs {
-  margin-top: 4px;
-}
-
-/* === Open Hairline Body === */
-.jd-body {
-  padding: 18px 24px 36px;
-  gap: 0;
-}
-
-/* Timing Hero (replaces 4 KPI boxes + meta card box) */
-.jd-timing-hero {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--vl-m-line);
-}
-.jd-timing-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px 16px;
-}
-.jd-duration-main {
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
-  color: var(--vl-m-ink);
-  font-variant-numeric: tabular-nums;
-}
-.jd-duration-main small {
-  margin-left: 8px;
-  font-size: 12px;
-  font-weight: 400;
-  letter-spacing: 0;
-  color: var(--vl-m-muted);
-}
-.jd-meta-strip {
-  display: flex;
-  flex-wrap: wrap;
+.jd-card-link {
+  display: inline-flex;
   align-items: center;
-  gap: 5px 12px;
-  font-size: 12px;
-  color: var(--vl-m-muted);
-  font-variant-numeric: tabular-nums;
+  gap: 6px;
+  text-align: left;
+  min-width: 0;
+  max-width: 100%;
+  transition: color 140ms ease;
 }
-.jd-meta-strip strong {
-  color: var(--vl-m-ink-2);
-  font-weight: 500;
-}
-.jd-drawer .gantt-wrap {
-  gap: 7px;
-}
-.jd-drawer .gantt-bar {
-  height: 4px;
-}
-.jd-drawer .gantt-legend {
-  gap: 6px 14px;
-  font-size: 11.5px;
-  color: var(--vl-m-muted);
-}
+.jd-card-link:hover { color: var(--vl-m-celadon); }
+.jd-path-row { font-size: 12px; color: var(--vl-m-muted); overflow-wrap: anywhere; line-height: 1.4; }
+.jd-path-file { color: var(--vl-m-ink-2); font-weight: 500; }
+.jd-tabs { margin-top: 4px; }
 
-/* Flat Failure Notice */
+/* Open Hairline Body */
+.jd-body { padding: 18px 24px 36px; gap: 0; }
+.jd-timing-hero { padding-bottom: 18px; border-bottom: 1px solid var(--vl-m-line); }
+.jd-timing-top { align-items: baseline; gap: 8px 16px; }
+.jd-duration-main { font-size: 22px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.2; color: var(--vl-m-ink); }
+.jd-duration-main small { margin-left: 8px; font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--vl-m-muted); }
+.jd-meta-strip { gap: 5px 12px; font-size: 12px; color: var(--vl-m-muted); }
+.jd-meta-strip strong { color: var(--vl-m-ink-2); font-weight: 500; }
+.jd-drawer .gantt-wrap { gap: 7px; }
+.jd-drawer .gantt-bar { height: 4px; }
+.jd-drawer .gantt-legend { gap: 6px 14px; font-size: 11.5px; color: var(--vl-m-muted); }
+
+/* Failure Notice */
 .jd-failure-notice {
   margin-top: 16px;
   padding: 11px 14px;
@@ -202,199 +55,42 @@
   border: 1px solid rgba(217, 107, 90, 0.28);
   color: var(--vl-m-cinnabar);
 }
-.jd-failure-notice strong {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-.jd-failure-text {
-  font-size: 12px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
+.jd-failure-notice strong { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+.jd-failure-text { font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 
-/* === De-Boxed Attempts & Vertical Stepper === */
-.jd-attempts {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding-top: 18px;
-}
-.jd-attempts-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-.jd-attempts-left {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
+/* De-Boxed Attempts & Vertical Stepper */
+.jd-attempts { padding-top: 18px; }
+.jd-att-tab { height: 26px; padding: 0 9px; border-color: var(--vl-m-line); color: var(--vl-m-muted); }
+.jd-att-tab.is-active { background: var(--vl-m-wash-2); border-color: var(--vl-m-line-strong); color: var(--vl-m-ink); }
+.jd-att-meta { gap: 6px 10px; font-size: 11.5px; color: var(--vl-m-muted); }
 
-.jd-att-tabs {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.jd-att-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--vl-m-line);
-  background: transparent;
-  color: var(--vl-m-muted);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition-property: background-color, border-color, color;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-}
-.jd-att-tab:hover {
-  background: var(--vl-m-wash);
-  color: var(--vl-m-ink);
-}
-.jd-att-tab.is-active {
-  background: var(--vl-m-wash-2);
-  border-color: var(--vl-m-line-strong);
-  color: var(--vl-m-ink);
-}
-.jd-att-meta {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  font-size: 11.5px;
-  color: var(--vl-m-muted);
-  font-variant-numeric: tabular-nums;
-}
+/* Stepper Restraint Overrides */
+.jd-drawer .job-stepper { padding-top: 2px; }
+.jd-drawer .job-step-node { width: 19px; height: 19px; border-width: 1.5px; background: transparent; }
+.jd-drawer .job-step-node.is-passed { border-color: rgba(79, 168, 147, 0.55); background: var(--vl-m-jade-bg); color: var(--vl-m-jade); }
+[data-theme="light"] .jd-drawer .job-step-node.is-passed { border-color: rgba(47, 125, 109, 0.5); }
+.jd-drawer .job-step-node.is-running { border-color: var(--vl-m-celadon); background: var(--vl-m-celadon-bg); color: var(--vl-m-celadon); box-shadow: 0 0 0 3px var(--vl-m-celadon-bg); }
+.jd-drawer .job-step-rail { width: 1px; margin: 4px 0; background: var(--vl-m-line); }
+.jd-drawer .job-step-rail.is-passed { background: rgba(79, 168, 147, 0.34); }
+.jd-drawer .job-step-rail.is-running { background: rgba(126, 166, 194, 0.42); }
+.jd-drawer .job-step-content { gap: 4px; padding: 0 0 15px; }
+.jd-drawer .job-step-row.is-passed .job-step-label { font-weight: 500; color: var(--vl-m-ink-2); }
+.jd-drawer .job-step-row.is-running .job-step-label { font-weight: 600; color: var(--vl-m-ink); }
+.jd-drawer .job-step-row.is-running .job-step-count { color: var(--vl-m-celadon); }
+.jd-drawer .job-step-detail { color: var(--vl-m-muted); }
+.jd-drawer .job-step-progress-track { height: 3px; margin-top: 3px; background: var(--vl-m-wash-2); }
+.jd-drawer .job-step-progress-fill { background: var(--vl-m-celadon); }
 
-/* Restraint Overrides for Stepper inside .jd-drawer */
-.jd-drawer .job-stepper {
-  padding-top: 2px;
-}
-.jd-drawer .job-step-node {
-  width: 19px;
-  height: 19px;
-  border-width: 1.5px;
-  background: transparent;
-}
-.jd-drawer .job-step-node.is-passed {
-  border-color: rgba(79, 168, 147, 0.55);
-  background: var(--vl-m-jade-bg);
-  color: var(--vl-m-jade);
-}
-[data-theme="light"] .jd-drawer .job-step-node.is-passed {
-  border-color: rgba(47, 125, 109, 0.5);
-}
-.jd-drawer .job-step-node.is-running {
-  border-color: var(--vl-m-celadon);
-  background: var(--vl-m-celadon-bg);
-  color: var(--vl-m-celadon);
-  box-shadow: 0 0 0 3px var(--vl-m-celadon-bg);
-}
-.jd-drawer .job-step-rail {
-  width: 1px;
-  margin: 4px 0;
-  background: var(--vl-m-line);
-}
-.jd-drawer .job-step-rail.is-passed {
-  background: rgba(79, 168, 147, 0.34);
-}
-.jd-drawer .job-step-rail.is-running {
-  background: rgba(126, 166, 194, 0.42);
-}
-.jd-drawer .job-step-content {
-  gap: 4px;
-  padding: 0 0 15px;
-}
-.jd-drawer .job-step-row.is-passed .job-step-label {
-  font-weight: 500;
-  color: var(--vl-m-ink-2);
-}
-.jd-drawer .job-step-row.is-running .job-step-label {
-  font-weight: 600;
-  color: var(--vl-m-ink);
-}
-.jd-drawer .job-step-row.is-running .job-step-count {
-  color: var(--vl-m-celadon);
-}
-.jd-drawer .job-step-detail {
-  color: var(--vl-m-muted);
-}
-.jd-drawer .job-step-progress-track {
-  height: 3px;
-  margin-top: 3px;
-  background: var(--vl-m-wash-2);
-}
-.jd-drawer .job-step-progress-fill {
-  background: var(--vl-m-celadon);
-}
+/* Streaming Log Terminal Toolbar */
+.jd-log-toolbar,
+.jd-log-scope { padding: 9px 24px; border-bottom: 1px solid var(--vl-m-line); }
+.jd-log-scope { padding-block: 8px; }
+.jd-drawer .mission-terminal-pre { padding-inline: 24px; }
 
-/* === Streaming Log Terminal Toolbar === */
-.jd-log-toolbar {
-  padding: 9px 24px;
-  border-bottom: 1px solid var(--vl-m-line);
-  background: transparent;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.jd-log-scope {
-  padding: 8px 24px;
-  border-bottom: 1px solid var(--vl-m-line);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.jd-tool-btn {
-  height: 26px;
-  padding: 0 9px;
-}
-.jd-tool-btn:hover:not(:disabled) {
-  background: var(--vl-m-wash);
-  color: var(--vl-m-ink);
-}
-.jd-tool-btn.is-active {
-  background: var(--vl-m-celadon-bg);
-  border-color: var(--vl-m-celadon);
-  color: var(--vl-m-ink);
-}
-.jd-drawer .mission-terminal-pre {
-  padding-inline: 24px;
-}
-
-/* === Responsive Mobile === */
 @media (max-width: 640px) {
-  .jd-drawer .dossier-head {
-    padding: 12px 14px 0;
-  }
-  .jd-body {
-    padding: 14px 14px 28px;
-  }
-  .jd-card-link,
-  .jd-card-static {
-    font-size: 15px;
-  }
-  .jd-duration-main {
-    font-size: 19px;
-  }
-  .jd-log-toolbar,
-  .jd-log-scope,
-  .jd-drawer .mission-terminal-pre {
-    padding-inline: 14px;
-  }
+  .jd-drawer .dossier-head { padding: 12px 14px 0; }
+  .jd-body { padding: 14px 14px 28px; }
+  .jd-card-link, .jd-card-static { font-size: 15px; }
+  .jd-duration-main { font-size: 19px; }
+  .jd-log-toolbar, .jd-log-scope, .jd-drawer .mission-terminal-pre { padding-inline: 14px; }
 }

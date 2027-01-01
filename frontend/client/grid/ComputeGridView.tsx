@@ -213,12 +213,12 @@ function MetricCurveCard({
 
   return (
     <div
-      className="grid-tele-col"
+      className="vlm-stack grid-tele-col"
       title={`采样区间 ${clockTime(effStart, false)}–${clockTime(effEnd, false)}`}
     >
-      <div className="grid-tele-head">
+      <div className="vlm-row-between grid-tele-head">
         <span className="grid-tele-label">{title}</span>
-        <span className={`grid-tele-val mono${secondaryKey ? " is-net" : ""}${isHot ? " is-hot" : ""}`}>
+        <span className={`vlm-mono vlm-trunc grid-tele-val${secondaryKey ? " is-net" : ""}${isHot ? " is-hot" : ""}`}>
           {hoverPt
             ? secondaryKey
               ? `↓${formatVal(hoverPt[primaryKey])} ↑${formatVal(hoverPt[secondaryKey])}`
@@ -229,7 +229,7 @@ function MetricCurveCard({
 
       <div className={`grid-metric-plot${hasData ? "" : " is-empty"}`}>
         {hasData && (
-          <div className="grid-metric-yaxis mono" aria-hidden="true">
+          <div className="grid-metric-yaxis vlm-mono" aria-hidden="true">
             <span>{maxLabel}</span>
             <span>0</span>
           </div>
@@ -272,7 +272,7 @@ function MetricCurveCard({
         </svg>
       </div>
 
-      <div className="grid-tele-foot mono">
+      <div className="vlm-row-wrap vlm-row-between vlm-mono grid-tele-foot">
         <span>{hoverPt ? clockTime(hoverPt.t, false) : subLabel || "实时采样"}</span>
         {hoverPt ? (
           subLabel ? <span>{subLabel}</span> : null
@@ -304,7 +304,7 @@ function SlotTicks({
   const filledTotal = Math.min(tickCount, total > maxTicks ? Math.round(busy * scale) : busy);
   const ochreTicks = tone === "cel" ? Math.min(filledTotal, total > maxTicks ? Math.round(ochreCount * scale) : ochreCount) : 0;
   return (
-    <span className="grid-ticks" aria-hidden="true">
+    <span className="vlm-row grid-ticks" aria-hidden="true">
       {Array.from({ length: tickCount }, (_, i) => {
         const cls =
           i < ochreTicks
@@ -618,23 +618,23 @@ export function ComputeGridView({
   };
 
   return (
-    <section className="vl-main-workspace grid-workspace" aria-label="算力网监控与节点控制">
+    <section className="vl-main-workspace vlm-page grid-workspace" aria-label="算力网监控与节点控制">
       {/* Layer 0: Box-free Editorial Masthead */}
-      <header className="grid-masthead">
-        <div className="grid-masthead-title">
-          <h1>算力网</h1>
-          <span className="grid-masthead-sub mono">
+      <header className="vlm-row-wrap vlm-row-between grid-masthead">
+        <div className="vlm-row-wrap grid-masthead-title">
+          <h1 className="vlm-masthead-title">算力网</h1>
+          <span className="grid-masthead-sub vlm-mono">
             {!monitor && !monitorError
               ? "COMPUTE GRID · 正在加载节点状态…"
               : `COMPUTE GRID · 采样 ${clockTime(startSec, false)}–${clockTime(nowSec, false)}`}
           </span>
         </div>
 
-        <div className="grid-masthead-actions">
+        <div className="vlm-row vlm-shrink-0">
           {user && (
             <button
               type="button"
-              className="vl-btn sm primary grid-cta-btn"
+              className="vlm-btn vlm-btn-cta grid-cta-btn"
               title="前往个人中心「算力节点」页签配置并下载一键部署包"
               onClick={onOpenWorkerBundle}
             >
@@ -643,7 +643,7 @@ export function ComputeGridView({
           )}
           <button
             type="button"
-            className="grid-refresh-btn"
+            className="vlm-btn vlm-btn-icon grid-refresh-btn"
             onClick={() => void refreshGrid(true)}
             title="立即刷新"
             aria-label="立即刷新"
@@ -654,23 +654,23 @@ export function ComputeGridView({
       </header>
 
       {/* Layer 0: Open Hairline Cluster Ledger & Borderless Inline Controls */}
-      <div className="grid-ledger">
-        <div className="grid-ledger-stats">
+      <div className="vlm-row-wrap vlm-row-between grid-ledger">
+        <div className="vlm-row-wrap grid-ledger-stats">
           {!monitor && !monitorError ? (
             [0, 1, 2].map(i => (
-              <div key={i} className="grid-stat-item">
+              <div key={i} className="vlm-stack grid-stat-item">
                 <span className="vl-inline-skel" style={{ width: 56, height: 11 }} />
                 <span className="vl-inline-skel" style={{ width: 74, height: 19, marginTop: 2 }} />
               </div>
             ))
           ) : (
             <>
-              <div className="grid-stat-item">
-                <span className="grid-stat-k">
+              <div className="vlm-stack grid-stat-item">
+                <span className="vlm-row vlm-gap-sm grid-stat-k">
                   在线节点
-                  {offlineCount > 0 && <span className="grid-stat-warn mono">{offlineCount} 离线</span>}
+                  {offlineCount > 0 && <span className="grid-stat-warn vlm-mono">{offlineCount} 离线</span>}
                 </span>
-                <span className="grid-stat-v mono">
+                <span className="vlm-kpi-val vlm-mono grid-stat-v">
                   {onlineCount}
                   <span className="grid-stat-unit">/ {displayNodes.length} 台</span>
                 </span>
@@ -679,19 +679,19 @@ export function ComputeGridView({
                 </span>
               </div>
 
-              <div className="grid-stat-item">
-                <span className="grid-stat-k">
+              <div className="vlm-stack grid-stat-item">
+                <span className="vlm-row vlm-gap-sm grid-stat-k">
                   Lean 编译槽
                   {hasQueued && monitor && (
                     <span
-                      className="grid-stamp is-ochre mono"
+                      className="vlm-stamp vlm-tone-ochre vlm-mono grid-stamp"
                       title={`当前排队：正式验收 ${monitor.queuedAcceptanceCount} / 普通诊断 ${monitor.queuedDiagnosticCount}`}
                     >
                       排队 {monitor.queuedAcceptanceCount}/{monitor.queuedDiagnosticCount}
                     </span>
                   )}
                 </span>
-                <span className="grid-stat-v mono">
+                <span className="vlm-kpi-val vlm-mono grid-stat-v">
                   {leanBusyTotal}
                   <span className="grid-stat-unit">/ {leanSlotsTotal} 槽</span>
                 </span>
@@ -700,9 +700,9 @@ export function ComputeGridView({
                 </span>
               </div>
 
-              <div className="grid-stat-item">
-                <span className="grid-stat-k">Agent 沙箱</span>
-                <span className="grid-stat-v mono">
+              <div className="vlm-stack grid-stat-item">
+                <span className="vlm-row vlm-gap-sm grid-stat-k">Agent 沙箱</span>
+                <span className="vlm-kpi-val vlm-mono grid-stat-v">
                   {sandboxBusyTotal}
                   <span className="grid-stat-unit">/ {sandboxSlotsTotal} 槽</span>
                 </span>
@@ -714,7 +714,7 @@ export function ComputeGridView({
           )}
         </div>
 
-        <div className="grid-ledger-controls">
+        <div className="vlm-row-wrap grid-ledger-controls">
           {user && projects.length > 0 && (
             <>
               <VlSelect
@@ -728,23 +728,23 @@ export function ComputeGridView({
                 ]}
                 onChange={setProjectFilter}
               />
-              <span className="grid-ctrl-sep" aria-hidden="true" />
+              <span className="vlm-masthead-sep grid-ctrl-sep" aria-hidden="true" />
             </>
           )}
 
           {user && (
             <>
               <VlCheckbox checked={onlyMine} onChange={setOnlyMine} label="仅我的节点" />
-              <span className="grid-ctrl-sep" aria-hidden="true" />
+              <span className="vlm-masthead-sep grid-ctrl-sep" aria-hidden="true" />
             </>
           )}
 
-          <div className="grid-range-tabs" role="group" aria-label="监控采样时间窗">
+          <div className="vlm-utabs grid-range-tabs" role="group" aria-label="监控采样时间窗">
             {(["1h", "6h", "24h", "3d"] as const).map(r => (
               <button
                 key={r}
                 type="button"
-                className={`grid-range-tab mono${range === r ? " is-active" : ""}`}
+                className={`vlm-utab vlm-mono grid-range-tab${range === r ? " is-active" : ""}`}
                 aria-pressed={range === r}
                 onClick={() => setRange(r)}
               >
@@ -766,20 +766,20 @@ export function ComputeGridView({
 
       {/* Layer 1: Single-Layer Hairline-Divided Node Panels */}
       {!monitor ? (
-        <div className="grid-node-list" role="status" aria-label="正在加载算力集群遥测">
+        <div className="vlm-stack grid-node-list" role="status" aria-label="正在加载算力集群遥测">
           {[1, 2].map(i => (
-            <div key={i} className="grid-node-card">
-              <div className="grid-node-head">
+            <div key={i} className="vlm-card vlm-stack grid-node-card">
+              <div className="vlm-row-wrap vlm-row-between grid-node-head">
                 <SkeletonLines widths={[[180, 16], [280, 11]]} gap={8} />
                 <span className="vl-inline-skel" style={{ width: 168, height: 28 }} />
               </div>
               <div className="grid-lanes">
-                <SkeletonLines className="grid-lane" widths={[[130, 12], ["64%", 16]]} gap={8} />
-                <SkeletonLines className="grid-lane" widths={[[130, 12], ["58%", 16]]} gap={8} />
+                <SkeletonLines className="vlm-stack grid-lane" widths={[[130, 12], ["64%", 16]]} gap={8} />
+                <SkeletonLines className="vlm-stack grid-lane" widths={[[130, 12], ["58%", 16]]} gap={8} />
               </div>
               <div className="grid-tele-grid">
                 {[1, 2, 3, 4].map(k => (
-                  <SkeletonLines key={k} className="grid-tele-col" widths={[[72, 12], ["100%", 48], [96, 10]]} gap={7} />
+                  <SkeletonLines key={k} className="vlm-stack grid-tele-col" widths={[[72, 12], ["100%", 48], [96, 10]]} gap={7} />
                 ))}
               </div>
             </div>
@@ -788,7 +788,7 @@ export function ComputeGridView({
       ) : displayNodes.length === 0 ? (
         <div className="vl-loading">{onlyMine ? "暂无归属于您的算力节点。" : "暂无已注册算力节点。"}</div>
       ) : (
-        <div className="grid-node-list">
+        <div className="vlm-stack grid-node-list">
           {displayNodes.map((node: MonitorNode) => {
             const isManaging = managingNodeId === node.id;
             const idleSlots = Math.max(0, node.configuredSlots - node.activeJobs.length);
@@ -841,40 +841,40 @@ export function ComputeGridView({
             return (
               <article
                 key={node.id}
-                className={`grid-node-card${!node.online ? " is-offline" : ""}`}
+                className={`vlm-card vlm-stack grid-node-card${!node.online ? " is-offline" : ""}`}
               >
                 {/* Band 1: Node Identity & Actions */}
-                <div className="grid-node-head">
-                  <div className="grid-node-identity">
-                    <div className="grid-node-id">
+                <div className="vlm-row-wrap vlm-row-between grid-node-head">
+                  <div className="vlm-stack grid-node-identity">
+                    <div className="vlm-row-wrap">
                       <span
-                        className={`grid-status-dot ${node.online ? "is-online" : "is-offline"}`}
+                        className={`vlm-dot grid-status-dot ${node.online ? "vlm-tone-jade" : "vlm-tone-cinnabar"}`}
                         title={node.online ? "节点在线" : "节点离线"}
                       />
                       <strong className="grid-node-name">{node.label || node.nodeName}</strong>
                       {node.label && node.label !== node.nodeName && (
-                        <code className="grid-node-raw mono">{node.nodeName}</code>
+                        <code className="grid-node-raw vlm-mono">{node.nodeName}</code>
                       )}
-                      {node.isBuiltinCentral && <span className="grid-stamp is-ink">中央内置</span>}
-                      {node.trusted && !node.isBuiltinCentral && <span className="grid-stamp is-jade">受信任</span>}
+                      {node.isBuiltinCentral && <span className="vlm-stamp vlm-tone-muted grid-stamp">中央内置</span>}
+                      {node.trusted && !node.isBuiltinCentral && <span className="vlm-stamp vlm-tone-jade grid-stamp">受信任</span>}
                       {projectFilter && (
-                        <span className={`grid-stamp ${node.runtimeMatched ? "is-jade" : "is-ochre"}`}>
+                        <span className={`vlm-stamp grid-stamp ${node.runtimeMatched ? "vlm-tone-jade" : "vlm-tone-ochre"}`}>
                           {node.runtimeMatched ? "目标项目就绪" : "缺少项目工具链"}
                         </span>
                       )}
                     </div>
 
-                    <div className="grid-node-meta mono">
+                    <div className="vlm-row-wrap vlm-mono grid-node-meta">
                       <span className="grid-node-roles">角色：{roleLabels}</span>
                       {node.osPlatform && (
-                        <span className="grid-meta-item" title="操作系统与架构">
+                        <span className="vlm-row vlm-gap-xs grid-meta-item" title="操作系统与架构">
                           <Monitor size={12} />
                           {node.osPlatform}
                         </span>
                       )}
                       {!node.isBuiltinCentral && (node.ownerDisplayName || node.ownerUsername) && (
                         <span
-                          className="grid-meta-item"
+                          className="vlm-row vlm-gap-xs grid-meta-item"
                           title={
                             node.ownerUsername
                               ? `所属用户：${node.ownerDisplayName || node.ownerUsername} (@${node.ownerUsername})`
@@ -885,19 +885,19 @@ export function ComputeGridView({
                           {node.ownerDisplayName || node.ownerUsername}
                         </span>
                       )}
-                      <span className="grid-meta-item">
+                      <span className="vlm-row vlm-gap-xs grid-meta-item">
                         <Cpu size={12} />
                         {node.capacity.cpus || "—"} 核
                       </span>
                       {node.ip && (
                         isLoopbackIp(node.ip) ? (
-                          <span className="grid-meta-item" title="本地回环地址">
+                          <span className="vlm-row vlm-gap-xs grid-meta-item" title="本地回环地址">
                             {node.ip}
                           </span>
                         ) : (
                           <button
                             type="button"
-                            className="grid-ip-btn mono"
+                            className="vlm-row vlm-gap-xs vlm-mono grid-ip-btn"
                             onClick={() => setShowIps(v => !v)}
                             title={showIps ? "点击隐藏节点 IP" : "点击显示完整节点 IP"}
                           >
@@ -910,10 +910,10 @@ export function ComputeGridView({
                   </div>
 
                   {(node.canEditSlots || node.canEditRoles) && (
-                    <div className="grid-node-actions">
+                    <div className="vlm-row vlm-gap-sm vlm-shrink-0">
                       <button
                         type="button"
-                        className="grid-action-btn"
+                        className="vlm-btn grid-action-btn"
                         disabled={busyId === node.id || !node.online}
                         onClick={() => void provisionWorker(node)}
                         title="触发 Lean 工具链与 Mathlib 缓存预热"
@@ -922,7 +922,7 @@ export function ComputeGridView({
                       </button>
                       <button
                         type="button"
-                        className={`grid-action-btn${isManaging ? " is-active" : ""}`}
+                        className={`vlm-btn grid-action-btn${isManaging ? " is-active" : ""}`}
                         onClick={() => openConfigModal(node)}
                       >
                         <Settings2 size={13} /> 节点配置
@@ -930,7 +930,7 @@ export function ComputeGridView({
                       {!node.online && !node.isBuiltinCentral && node.canEditSlots && (
                         <button
                           type="button"
-                          className="grid-action-btn is-icon is-danger"
+                          className="vlm-btn vlm-btn-icon is-danger grid-action-btn"
                           disabled={busyId === node.id}
                           onClick={() => void removeWorker(node)}
                           title="删除离线节点"
@@ -947,11 +947,11 @@ export function ComputeGridView({
                 {showLanes && (
                   <div className="grid-lanes">
                     {leanDisabled ? (
-                      <div className="grid-lane is-empty" aria-hidden="true" />
+                      <div className="vlm-stack grid-lane is-empty" aria-hidden="true" />
                     ) : (
-                      <div className="grid-lane" aria-label={`${node.nodeName} Lean 编译并发槽位`}>
-                        <div className="grid-lane-top">
-                          <div className="grid-lane-heading">
+                      <div className="vlm-stack grid-lane" aria-label={`${node.nodeName} Lean 编译并发槽位`}>
+                        <div className="vlm-row-wrap vlm-row-between grid-lane-top">
+                          <div className="vlm-row-wrap grid-lane-heading">
                             <span
                               className="grid-lane-title"
                               title="Lean 编译与正式验收并发槽位（独立于云电脑沙箱槽位）"
@@ -959,12 +959,12 @@ export function ComputeGridView({
                               Lean 编译槽
                             </span>
                             {hasEnvs && (
-                              <span className="grid-env-list">
+                              <span className="vlm-row-wrap grid-env-list">
                                 {node.readyEnvs.map(env => {
                                   const ver = node.envVersions[env] || env.slice(0, 10);
                                   return (
-                                    <span key={env} className="grid-env-tag is-ready mono" title={ver}>
-                                      <i aria-hidden="true" />
+                                    <span key={env} className="vlm-row vlm-tone-jade vlm-mono grid-env-tag" title={ver}>
+                                      <i className="vlm-dot" aria-hidden="true" />
                                       {ver}
                                     </span>
                                   );
@@ -972,8 +972,8 @@ export function ComputeGridView({
                                 {node.preparingEnvs.map(env => {
                                   const ver = node.envVersions[env] || env.slice(0, 8);
                                   return (
-                                    <span key={env} className="grid-env-tag is-prep mono" title={`预热中 ${ver}`}>
-                                      <i aria-hidden="true" />
+                                    <span key={env} className="vlm-row vlm-tone-ochre vlm-mono grid-env-tag" title={`预热中 ${ver}`}>
+                                      <i className="vlm-dot" aria-hidden="true" />
                                       预热中 {ver}
                                     </span>
                                   );
@@ -981,8 +981,8 @@ export function ComputeGridView({
                                 {Object.entries(node.failedEnvs).map(([env, reason]) => {
                                   const ver = node.envVersions[env] || env.slice(0, 8);
                                   return (
-                                    <span key={env} className="grid-env-tag is-fail mono" title={reason}>
-                                      <i aria-hidden="true" />
+                                    <span key={env} className="vlm-row vlm-tone-cinnabar vlm-mono grid-env-tag" title={reason}>
+                                      <i className="vlm-dot" aria-hidden="true" />
                                       失败 {ver}
                                     </span>
                                   );
@@ -991,7 +991,7 @@ export function ComputeGridView({
                             )}
                           </div>
 
-                          <div className="grid-lane-stat mono">
+                          <div className="vlm-row vlm-shrink-0 vlm-mono grid-lane-stat">
                             {!node.online ? (
                               <span className="is-offline">离线</span>
                             ) : (
@@ -1008,7 +1008,7 @@ export function ComputeGridView({
                           </div>
                         </div>
 
-                        <div className="grid-lane-body">
+                        <div className="vlm-stack vlm-gap-sm">
                           {node.activeJobs.map((job, jobIdx) => {
                             const phaseKey = job.phase.toLowerCase();
                             const phaseText = JOB_PHASE_LABELS[phaseKey] || job.phase;
@@ -1018,16 +1018,16 @@ export function ComputeGridView({
                               <button
                                 key={job.id}
                                 type="button"
-                                className={`grid-job-row${job.kind === "ACCEPTANCE" ? " is-ochre" : ""}`}
+                                className={`vlm-row-between grid-job-row${job.kind === "ACCEPTANCE" ? " is-ochre" : ""}`}
                                 style={jobIdx > 0 ? ({ "--grid-surge-delay": `${jobIdx * -0.65}s` } as CSSProperties) : undefined}
                                 title={`${jobLabel} · ${job.kind} (${phaseText}) · 点击查看步骤详情与日志`}
                                 onClick={() => onOpenJobDetail(job.id)}
                               >
-                                <span className="grid-job-main">
+                                <span className="vlm-row grid-job-main">
                                   <span className="grid-job-kind">{kindShort}</span>
-                                  <span className="grid-job-code mono">{jobLabel}</span>
+                                  <span className="vlm-trunc vlm-mono grid-job-code">{jobLabel}</span>
                                 </span>
-                                <span className="grid-job-go">
+                                <span className="vlm-row vlm-shrink-0 grid-job-go">
                                   <span>{phaseText}</span>
                                   <ArrowUpRight size={12} />
                                 </span>
@@ -1036,11 +1036,11 @@ export function ComputeGridView({
                           })}
 
                           {!node.online && node.activeJobs.length === 0 ? (
-                            <div className="grid-lane-note">
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
                               <span className="is-offline">节点离线，暂停编译派发</span>
                             </div>
                           ) : idleSlots > 0 ? (
-                            <div className="grid-lane-note">
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
                               <span title={`${idleSlots} 个空闲 Lean 编译槽位`}>
                                 {node.activeJobs.length > 0 ? `余 ${idleSlots} 槽空闲待命` : `${idleSlots} 个编译槽全部空闲`}
                               </span>
@@ -1051,11 +1051,11 @@ export function ComputeGridView({
                     )}
 
                     {sandboxDisabled ? (
-                      <div className="grid-lane is-empty" aria-hidden="true" />
+                      <div className="vlm-stack grid-lane is-empty" aria-hidden="true" />
                     ) : (
-                      <div className="grid-lane" aria-label={`${node.nodeName} Agent 沙箱容器并发槽位`}>
-                        <div className="grid-lane-top">
-                          <div className="grid-lane-heading">
+                      <div className="vlm-stack grid-lane" aria-label={`${node.nodeName} Agent 沙箱容器并发槽位`}>
+                        <div className="vlm-row-wrap vlm-row-between grid-lane-top">
+                          <div className="vlm-row-wrap grid-lane-heading">
                             <span
                               className="grid-lane-title"
                               title={`托管 Agent 云电脑沙箱并发槽位 · ${quotaTip}`}
@@ -1063,13 +1063,13 @@ export function ComputeGridView({
                               Agent 沙箱容器
                             </span>
                             {hasDocker && (
-                              <span className="grid-lane-spec mono" title={quotaTip}>
+                              <span className="grid-lane-spec vlm-mono" title={quotaTip}>
                                 {formatSandboxMemMb(node.agentSandboxMemoryMb)} · {node.agentSandboxCpuCores} 核
                               </span>
                             )}
                           </div>
 
-                          <div className="grid-lane-stat mono">
+                          <div className="vlm-row vlm-shrink-0 vlm-mono grid-lane-stat">
                             {!node.online ? (
                               <span className="is-offline">离线</span>
                             ) : !hasDocker ? (
@@ -1087,13 +1087,13 @@ export function ComputeGridView({
                           </div>
                         </div>
 
-                        <div className="grid-lane-body">
+                        <div className="vlm-stack vlm-gap-sm">
                           {!node.online && activeSandboxes.length === 0 ? (
-                            <div className="grid-lane-note">
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
                               <span className="is-offline">节点离线</span>
                             </div>
                           ) : !hasDocker ? (
-                            <div className="grid-lane-note">
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
                               <span className="is-fail">已开启沙箱，但未检测到可用 Docker</span>
                             </div>
                           ) : (
@@ -1101,22 +1101,22 @@ export function ComputeGridView({
                               {activeSandboxes.map((sid, sbIdx) => (
                                 <div
                                   key={sid}
-                                  className="grid-job-row is-sandbox"
+                                  className="vlm-row-between grid-job-row is-sandbox"
                                   style={sbIdx > 0 ? ({ "--grid-surge-delay": `${sbIdx * -0.65}s` } as CSSProperties) : undefined}
                                   title={`运行中的 Agent 沙箱容器 ${sid} · ${quotaTip}`}
                                 >
-                                  <span className="grid-job-main">
+                                  <span className="vlm-row grid-job-main">
                                     <span className="grid-job-kind">运行中</span>
-                                    <span className="grid-job-code mono">{sid.slice(0, 12)}</span>
+                                    <span className="vlm-trunc vlm-mono grid-job-code">{sid.slice(0, 12)}</span>
                                   </span>
-                                  <span className="grid-job-go mono">{formatSandboxMemMb(node.agentSandboxMemoryMb)}</span>
+                                  <span className="vlm-row vlm-shrink-0 vlm-mono grid-job-go">{formatSandboxMemMb(node.agentSandboxMemoryMb)}</span>
                                 </div>
                               ))}
                               {!node.sandbox?.imageReady && (
-                                <div className="grid-lane-note is-prep">正在构建云电脑沙箱镜像…</div>
+                                <div className="vlm-row-wrap vlm-row-between grid-lane-note is-prep">正在构建云电脑沙箱镜像…</div>
                               )}
                               {sandboxIdleSlots > 0 && (
-                                <div className="grid-lane-note">
+                                <div className="vlm-row-wrap vlm-row-between grid-lane-note">
                                   <span title={`${sandboxIdleSlots} 个空闲 Agent 沙箱容器槽位 · ${quotaTip}`}>
                                     {activeSandboxes.length > 0
                                       ? `余 ${sandboxIdleSlots} 个沙箱槽空闲`

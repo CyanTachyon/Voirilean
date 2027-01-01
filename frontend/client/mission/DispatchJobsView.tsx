@@ -28,6 +28,7 @@ import {
   formatCompactElapsed,
   JobStageBar,
   resolveExecutionBandTone,
+  vlmToneClass,
 } from "./DispatchCardIcons";
 import "./dispatchJobs.css";
 
@@ -36,7 +37,6 @@ const COLUMN_HISTORY_PAGE_SIZE = 20;
 
 type QuickFilter = "all" | "running" | "queued" | "history" | "domino";
 type HistoryResultFilter = "all" | "succeeded" | "failed" | "cancelled";
-type RightColumnLane = "typecheck" | "diagnostic";
 
 export interface DispatchJobsViewProps {
   activeJobs: OpsJobRow[];
@@ -120,15 +120,15 @@ function useColumnJobHistory({
 
 function JobsColumnSkeleton() {
   return (
-    <div className="dj-col-list" aria-hidden="true">
+    <div className="vlm-stack dj-col-list" aria-hidden="true">
       {[1, 2, 3].map(i => (
-        <div key={i} className="dj-card">
-          <div className="dj-r1">
+        <div key={i} className="vlm-card vlm-stack vlm-gap-sm dj-card">
+          <div className="vlm-row-between">
             <span className="vl-inline-skel" style={{ width: "48%", height: 14 }} />
             <span className="vl-inline-skel" style={{ width: 46, height: 12 }} />
           </div>
           <span className="vl-inline-skel" style={{ width: "74%", height: 15 }} />
-          <div className="dj-r3">
+          <div className="vlm-row-between">
             <span className="vl-inline-skel" style={{ width: 102, height: 20, borderRadius: 4 }} />
             <span className="vl-inline-skel" style={{ width: 32, height: 12 }} />
           </div>
@@ -159,7 +159,6 @@ export function DispatchJobsView({
 }: DispatchJobsViewProps) {
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const [resultFilter, setResultFilter] = useState<HistoryResultFilter>("all");
-  const [rightLane, setRightLane] = useState<RightColumnLane>("typecheck");
 
   const showActive = quickFilter !== "history";
   const showHistory = quickFilter === "all" || quickFilter === "history" || quickFilter === "domino";
@@ -176,19 +175,9 @@ export function DispatchJobsView({
     authVersion,
   });
 
-  const typecheckHistory = useColumnJobHistory({
-    enabled: showHistory && rightLane === "typecheck",
-    lane: "typecheck",
-    projectId: projectFilter,
-    stateFilter: historyStateParam,
-    domino: historyDominoParam,
-    q: debouncedQuery,
-    authVersion,
-  });
-
-  const diagnosticHistory = useColumnJobHistory({
-    enabled: showHistory && rightLane === "diagnostic",
-    lane: "diagnostic",
+  const otherHistory = useColumnJobHistory({
+    enabled: showHistory,
+    lane: "other",
     projectId: projectFilter,
     stateFilter: historyStateParam,
     domino: historyDominoParam,
@@ -206,12 +195,11 @@ export function DispatchJobsView({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const { acceptanceJobs, typecheckJobs, diagnosticJobs } = useMemo(() => {
+  const { acceptanceJobs, otherJobs } = useMemo(() => {
     if (!showActive) {
       return {
         acceptanceJobs: [] as OpsJobRow[],
-        typecheckJobs: [] as OpsJobRow[],
-        diagnosticJobs: [] as OpsJobRow[],
+        otherJobs: [] as OpsJobRow[],
       };
     }
     const filtered = activeJobs.filter(j => {
@@ -235,18 +223,14 @@ export function DispatchJobsView({
     });
 
     const acc: OpsJobRow[] = [];
-    const tc: OpsJobRow[] = [];
-    const diag: OpsJobRow[] = [];
+    const oth: OpsJobRow[] = [];
     for (const j of filtered) {
-      const lane = jobHistoryLane(j.kind);
-      if (lane === "acceptance") acc.push(j);
-      else if (lane === "typecheck") tc.push(j);
-      else diag.push(j);
+      if (jobHistoryLane(j.kind) === "acceptance") acc.push(j);
+      else oth.push(j);
     }
     return {
       acceptanceJobs: sortColumnJobs(acc),
-      typecheckJobs: sortColumnJobs(tc),
-      diagnosticJobs: sortColumnJobs(diag),
+      otherJobs: sortColumnJobs(oth),
     };
   }, [activeJobs, projectFilter, quickFilter, normalizedQuery, showActive]);
 
@@ -278,31 +262,31 @@ export function DispatchJobsView({
     return (
       <article
         key={j.id}
-        className={`dj-card tone-${tone}${queued ? " is-queued" : ""}${selected ? " is-selected" : ""}`}
+        className={`vlm-card vlm-stack vlm-gap-sm dj-card ${vlmToneClass(tone)}${queued ? " is-queued" : ""}${selected ? " is-selected" : ""}`}
       >
-        <div className="dj-r1">
-          <div className="dj-r1-l">
-            <span className="dj-proj mono" title={j.projectId}>
+        <div className="vlm-row-between">
+          <div className="vlm-row vlm-gap-xs">
+            <span className="vlm-trunc vlm-mono dj-proj" title={j.projectId}>
               {j.projectId}
             </span>
-            <span className={`dj-stamp tone-${typeTone}`} title={j.kind}>
+            <span className={`vlm-stamp dj-stamp ${vlmToneClass(typeTone)}`} title={j.kind}>
               {jobKindShortLabel(j.kind)}
             </span>
-            {j.autoDomino && <span className="dj-stamp tone-ochre">多米诺</span>}
+            {j.autoDomino && <span className="vlm-stamp dj-stamp vlm-tone-ochre">多米诺</span>}
             {j.attempt > 1 && (
-              <span className="dj-stamp tone-ochre mono" title={`第 ${j.attempt} 次尝试`}>
+              <span className="vlm-stamp dj-stamp vlm-tone-ochre vlm-mono" title={`第 ${j.attempt} 次尝试`}>
                 ×{j.attempt}
               </span>
             )}
           </div>
 
-          <div className="dj-r1-r">
+          <div className="vlm-row vlm-gap-sm vlm-shrink-0">
             {(canOpenCard || allowCancel) && (
-              <span className="dj-hover-ops" onClick={e => e.stopPropagation()}>
+              <span className="vlm-row vlm-gap-xs dj-hover-ops" onClick={e => e.stopPropagation()}>
                 {canOpenCard && (
                   <button
                     type="button"
-                    className="dj-op-btn"
+                    className="vlm-btn vlm-btn-ghost dj-op-btn"
                     aria-label="打开卡片档案"
                     title="打开卡片档案"
                     onClick={() => onOpenCardDossier(j.cardCode, j.projectId)}
@@ -313,7 +297,7 @@ export function DispatchJobsView({
                 {allowCancel && (
                   <button
                     type="button"
-                    className="dj-op-btn is-danger"
+                    className="vlm-btn vlm-btn-ghost dj-op-btn is-danger"
                     aria-label="取消作业"
                     title="取消作业"
                     disabled={busyOpsKey === `job:${j.id}`}
@@ -324,7 +308,7 @@ export function DispatchJobsView({
                 )}
               </span>
             )}
-            <span className="dj-total mono" title={`作业总耗时 ${formatCompactElapsed(totalSec)}`}>
+            <span className="vlm-row vlm-gap-xs vlm-mono vlm-shrink-0 dj-total" title={`作业总耗时 ${formatCompactElapsed(totalSec)}`}>
               <Clock size={11} />
               <span>{formatCompactElapsed(totalSec)}</span>
             </span>
@@ -333,20 +317,20 @@ export function DispatchJobsView({
 
         <button
           type="button"
-          className="vl-card-title-btn vl-stretched-trigger dj-code mono"
+          className="vl-card-title-btn vl-stretched-trigger dj-code vlm-mono"
           onClick={() => onOpenJobDetail(j.id, j)}
         >
           <span title={`${j.projectId}:${j.cardCode || j.kind}`}>{j.cardCode || j.kind}</span>
         </button>
 
-        <div className="dj-r3">
-          <span className="dj-stage-pill" title={stageTitle}>
-            <span className="dj-stage-label">{stage.label}</span>
+        <div className="vlm-row-between">
+          <span className="vlm-stamp dj-stage-pill" title={stageTitle}>
+            <span className="vlm-trunc">{stage.label}</span>
             <i className="dj-stage-sep" aria-hidden="true" />
-            <span className="dj-stage-time mono">{formatCompactElapsed(stageSec)}</span>
+            <span className="vlm-mono vlm-shrink-0 dj-stage-time">{formatCompactElapsed(stageSec)}</span>
           </span>
           {stage.pct != null && (
-            <span className="dj-pct mono" title={stage.countText || undefined}>
+            <span className="vlm-mono vlm-shrink-0 dj-pct" title={stage.countText || undefined}>
               {formatProgressPercent(stage.pct)}
             </span>
           )}
@@ -388,30 +372,30 @@ export function DispatchJobsView({
     return (
       <article
         key={j.id}
-        className={`dj-card is-finished${selected ? " is-selected" : ""}`}
+        className={`vlm-card vlm-stack vlm-gap-sm dj-card is-finished${selected ? " is-selected" : ""}`}
       >
-        <div className="dj-r1">
-          <div className="dj-r1-l">
-            <span className="dj-proj mono" title={j.projectId}>
+        <div className="vlm-row-between">
+          <div className="vlm-row vlm-gap-xs">
+            <span className="vlm-trunc vlm-mono dj-proj" title={j.projectId}>
               {j.projectId}
             </span>
-            <span className={`dj-stamp tone-${typeTone}`} title={j.kind}>
+            <span className={`vlm-stamp dj-stamp ${vlmToneClass(typeTone)}`} title={j.kind}>
               {jobKindShortLabel(j.kind)}
             </span>
-            {j.autoDomino && <span className="dj-stamp tone-ochre">多米诺</span>}
+            {j.autoDomino && <span className="vlm-stamp dj-stamp vlm-tone-ochre">多米诺</span>}
             {j.attempt > 1 && (
-              <span className="dj-stamp tone-ochre mono" title={`第 ${j.attempt} 次尝试`}>
+              <span className="vlm-stamp dj-stamp vlm-tone-ochre vlm-mono" title={`第 ${j.attempt} 次尝试`}>
                 ×{j.attempt}
               </span>
             )}
           </div>
 
-          <div className="dj-r1-r">
+          <div className="vlm-row vlm-gap-sm vlm-shrink-0">
             {canOpenCard && (
-              <span className="dj-hover-ops" onClick={e => e.stopPropagation()}>
+              <span className="vlm-row vlm-gap-xs dj-hover-ops" onClick={e => e.stopPropagation()}>
                 <button
                   type="button"
-                  className="dj-op-btn"
+                  className="vlm-btn vlm-btn-ghost dj-op-btn"
                   aria-label="打开卡片档案"
                   title="打开卡片档案"
                   onClick={() => onOpenCardDossier(j.cardCode, j.projectId)}
@@ -420,7 +404,7 @@ export function DispatchJobsView({
                 </button>
               </span>
             )}
-            <span className="dj-total mono" title={metaTitle || undefined}>
+            <span className="vlm-row vlm-gap-xs vlm-mono vlm-shrink-0 dj-total" title={metaTitle || undefined}>
               <Clock size={11} />
               <span>{durationMs(totalDurMs)}</span>
               {j.finishedAt != null && <span className="dj-clock">· {clockTime(j.finishedAt, false)}</span>}
@@ -430,23 +414,23 @@ export function DispatchJobsView({
 
         <button
           type="button"
-          className="vl-card-title-btn vl-stretched-trigger dj-code mono"
+          className="vl-card-title-btn vl-stretched-trigger dj-code vlm-mono"
           onClick={() => onOpenJobDetail(j.id, j)}
         >
           <span title={`${j.projectId}:${j.cardCode || j.kind}`}>{j.cardCode || j.kind}</span>
         </button>
 
-        <div className="dj-r3">
-          <span className={`dj-result-pill ${resTone}`}>
-            <i className="dj-res-dot" aria-hidden="true" />
+        <div className="vlm-row-between">
+          <span className={`vlm-stamp dj-result-pill ${vlmToneClass(resTone)}`}>
+            <i className="vlm-dot" aria-hidden="true" />
             <span>{stateText}</span>
           </span>
           {j.failureReason ? (
-            <span className="dj-err-inline mono" title={j.failureReason}>
+            <span className="vlm-trunc vlm-mono vlm-tone-cinnabar dj-err-inline" title={j.failureReason}>
               {j.failureReason}
             </span>
           ) : timing.metaParts.length > 0 ? (
-            <span className="dj-fin-meta mono" title={metaTitle || undefined}>
+            <span className="vlm-trunc vlm-mono dj-fin-meta" title={metaTitle || undefined}>
               {timing.metaParts.join(" · ")}
             </span>
           ) : null}
@@ -468,7 +452,6 @@ export function DispatchJobsView({
     activeRows: OpsJobRow[],
     history: ReturnType<typeof useColumnJobHistory>,
     emptyText: string,
-    headOverride?: React.ReactNode,
   ) => {
     const showDivider =
       showActive &&
@@ -481,25 +464,21 @@ export function DispatchJobsView({
       (!showHistory || (!history.initialLoading && !history.error && history.items.length === 0));
 
     return (
-      <section className="dj-col" aria-label={`${title}作业`}>
-        <div className="dj-col-head">
-          {headOverride ?? (
-            <>
-              <span className="dj-col-title">{title}</span>
-              <span className={`dj-count tone-${badgeTone} mono`}>{headCount.toLocaleString()}</span>
-            </>
-          )}
+      <section className="vlm-stack vlm-gap-md dj-col" aria-label={`${title}作业`}>
+        <div className="vlm-row dj-col-head">
+          <span className="dj-col-title">{title}</span>
+          <span className={`vlm-stamp vlm-mono dj-count ${vlmToneClass(badgeTone)}`}>{headCount.toLocaleString()}</span>
           {showHistory && quickFilter !== "history" && history.totalSize != null && (
-            <span className="dj-col-hist-cnt mono">历史 {history.totalSize.toLocaleString()}</span>
+            <span className="vlm-mono dj-col-hist-cnt">历史 {history.totalSize.toLocaleString()}</span>
           )}
         </div>
 
         {(showActive && loading) || (quickFilter === "history" && history.initialLoading && history.items.length === 0) ? (
           <JobsColumnSkeleton />
         ) : isCompletelyEmpty ? (
-          <div className="dj-empty">{emptyText}</div>
+          <div className="vlm-empty dj-empty">{emptyText}</div>
         ) : (
-          <div className="dj-col-list">
+          <div className="vlm-stack dj-col-list">
             {showActive && activeRows.map(renderActiveJobCard)}
 
             {showDivider && <div className="dj-divider">已结束</div>}
@@ -509,11 +488,11 @@ export function DispatchJobsView({
                 {history.initialLoading && history.items.length === 0 && <JobsColumnSkeleton />}
                 {history.items.map(renderFinishedJobCard)}
                 {(history.hasMore || history.loadingMore || history.error) && (
-                  <div className="dj-col-more mono">
+                  <div className="vlm-row-between vlm-mono dj-col-more">
                     {history.error ? (
                       <>
-                        <span className="dj-err-inline">{history.error}</span>
-                        <button type="button" className="dj-more-btn" onClick={history.retry}>
+                        <span className="vlm-trunc vlm-mono vlm-tone-cinnabar dj-err-inline">{history.error}</span>
+                        <button type="button" className="vlm-btn vlm-btn-sm" onClick={history.retry}>
                           重试
                         </button>
                       </>
@@ -525,7 +504,7 @@ export function DispatchJobsView({
                         </span>
                         <button
                           type="button"
-                          className="dj-more-btn"
+                          className="vlm-btn vlm-btn-sm"
                           disabled={history.loadingMore}
                           onClick={() => void history.loadMore()}
                         >
@@ -544,11 +523,11 @@ export function DispatchJobsView({
   };
 
   return (
-    <div className="dj-view">
-      <div className="dj-filters">
-        <div className="dj-filter-left">
+    <div className="vlm-stack vlm-gap-lg">
+      <div className="vlm-row-wrap vlm-row-between dj-filters">
+        <div className="vlm-row dj-filter-left">
           {projects.length > 0 && (
-            <div className="dj-filter-proj">
+            <div className="vlm-shrink-0 dj-filter-proj">
               <VlSelect
                 size="sm"
                 ariaLabel="按项目筛选作业"
@@ -569,7 +548,7 @@ export function DispatchJobsView({
           />
         </div>
 
-        <div className="dj-utabs" role="tablist" aria-label="作业状态筛选">
+        <div className="vlm-utabs vlm-shrink-0" role="tablist" aria-label="作业状态筛选">
           {([
             ["all", "全部"],
             ["running", "运行"],
@@ -582,7 +561,7 @@ export function DispatchJobsView({
               type="button"
               role="tab"
               aria-selected={quickFilter === val}
-              className={`dj-utab${quickFilter === val ? " is-active" : ""}`}
+              className={`vlm-utab${quickFilter === val ? " is-active" : ""}`}
               onClick={() => setQuickFilter(val)}
             >
               {label}
@@ -592,7 +571,7 @@ export function DispatchJobsView({
       </div>
 
       {quickFilter === "history" && (
-        <div className="dj-state-row" role="group" aria-label="历史结果筛选">
+        <div className="vlm-row-wrap vlm-gap-sm" role="group" aria-label="历史结果筛选">
           {([
             ["all", "全部结果"],
             ["succeeded", "已通过"],
@@ -602,7 +581,7 @@ export function DispatchJobsView({
             <button
               key={val}
               type="button"
-              className={`dj-state-pill${resultFilter === val ? " is-active" : ""}`}
+              className={`vlm-btn vlm-btn-sm${resultFilter === val ? " is-active" : ""}`}
               onClick={() => setResultFilter(val)}
             >
               {label}
@@ -619,43 +598,13 @@ export function DispatchJobsView({
           acceptanceHistory,
           quickFilter === "history" ? "暂无验收历史作业" : "暂无验收作业",
         )}
-        {(() => {
-          const isTypecheck = rightLane === "typecheck";
-          const rightActive = isTypecheck ? typecheckJobs : diagnosticJobs;
-          const rightHistory = isTypecheck ? typecheckHistory : diagnosticHistory;
-          const rightTitle = isTypecheck ? "类型检查" : "诊断";
-          const tcCount = quickFilter === "history" ? typecheckHistory.totalSize : typecheckJobs.length;
-          const diagCount = quickFilter === "history" ? diagnosticHistory.totalSize : diagnosticJobs.length;
-          return renderColumn(
-            rightTitle,
-            "celadon",
-            rightActive,
-            rightHistory,
-            quickFilter === "history" ? `暂无${rightTitle}历史作业` : `暂无${rightTitle}作业`,
-            <div className="dj-lane-switch" role="tablist" aria-label="右侧作业轨道切换">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={isTypecheck}
-                className={`dj-lane-tab${isTypecheck ? " is-active" : ""}`}
-                onClick={() => setRightLane("typecheck")}
-              >
-                <span>类型检查</span>
-                {tcCount != null && <span className="dj-lane-cnt mono">{tcCount.toLocaleString()}</span>}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!isTypecheck}
-                className={`dj-lane-tab${!isTypecheck ? " is-active" : ""}`}
-                onClick={() => setRightLane("diagnostic")}
-              >
-                <span>诊断</span>
-                {diagCount != null && <span className="dj-lane-cnt mono">{diagCount.toLocaleString()}</span>}
-              </button>
-            </div>,
-          );
-        })()}
+        {renderColumn(
+          "诊断与检查",
+          "celadon",
+          otherJobs,
+          otherHistory,
+          quickFilter === "history" ? "暂无诊断与检查历史作业" : "暂无诊断与检查作业",
+        )}
       </div>
     </div>
   );

@@ -1434,9 +1434,9 @@ export function LeanSpectralGraph2D({
   }, [animateToCam, matchedLayoutItems, matchStepIdx, onSelectModId]);
 
   return (
-    <div className="la-graph-wrap">
-      <div className="la-filter-strip">
-        <div className="la-filter-left">
+    <div className="vlm-stack la-graph-wrap">
+      <div className="vlm-row-wrap vlm-row-between la-filter-strip">
+        <div className="vlm-row-wrap la-filter-group">
           <LeanLayerFilterTabs
             theme={theme}
             value={layerFilter}
@@ -1446,7 +1446,7 @@ export function LeanSpectralGraph2D({
             hideCounts={modules.length === 0 && loading}
           />
           {searchMatchedIds && (
-            <span className="la-match-chip mono">
+            <span className="vlm-stamp vlm-tone-celadon la-match-chip mono">
               <span>
                 {searchQuery.trim() ? `“${searchQuery.trim()}” · ` : ""}匹配 {matchedLayoutItems.length.toLocaleString()}
               </span>
@@ -1458,35 +1458,35 @@ export function LeanSpectralGraph2D({
             </span>
           )}
         </div>
-        <div className="la-filter-right">
+        <div className="vlm-row-wrap la-filter-group">
           {focusedCluster && (
             <>
-              <button type="button" className="la-inline-link" onClick={triggerDrillOutToMacro}>
+              <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link" onClick={triggerDrillOutToMacro}>
                 ← 返回宏观聚类
               </button>
-              <span className="la-match-chip mono">
+              <span className="vlm-stamp vlm-tone-celadon la-match-chip mono">
                 {focusedCluster.label} · {activeModules.length.toLocaleString()}
               </span>
             </>
           )}
           {searchMatchedIds && matchedLayoutItems.length > 0 && (
-            <button type="button" className="la-inline-link" onClick={focusMatchedModules}>
+            <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link" onClick={focusMatchedModules}>
               {matchedLayoutItems.length > 1
                 ? `聚焦匹配 (${(matchStepIdx % matchedLayoutItems.length) + 1}/${matchedLayoutItems.length})`
                 : "聚焦匹配"}
             </button>
           )}
           {selectedModId && (
-            <button type="button" className="la-inline-link" onClick={() => onSelectModId(null)}>
+            <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link" onClick={() => onSelectModId(null)}>
               清除高亮
             </button>
           )}
           {macroClusterData && !focusedCluster && !searchMatchedIds && (
-            <div className="la-seg" role="group" aria-label="图谱聚合粒度">
+            <div className="vlm-seg la-seg" role="group" aria-label="图谱聚合粒度">
               <button
                 type="button"
                 aria-pressed={showMacroClusters}
-                className={`la-seg-btn${showMacroClusters ? " is-active" : ""}`}
+                className={`vlm-seg-btn la-seg-btn${showMacroClusters ? " is-active" : ""}`}
                 onClick={() => { if (!showMacroClusters) triggerDrillOutToMacro(); }}
               >
                 宏观聚类
@@ -1494,7 +1494,7 @@ export function LeanSpectralGraph2D({
               <button
                 type="button"
                 aria-pressed={!showMacroClusters}
-                className={`la-seg-btn${!showMacroClusters ? " is-active" : ""}`}
+                className={`vlm-seg-btn la-seg-btn${!showMacroClusters ? " is-active" : ""}`}
                 onClick={() => { if (showMacroClusters) triggerDrillIntoCluster(null); }}
               >
                 微观模块
@@ -1505,9 +1505,9 @@ export function LeanSpectralGraph2D({
       </div>
 
       {onSwitchTreemap && (
-        <div className="la-graph-mobile-hint">
+        <div className="vlm-row-between la-graph-mobile-hint">
           <span>小屏浏览大量模块建议使用「模块分布」视图</span>
-          <button type="button" className="la-inline-link" onClick={onSwitchTreemap}>
+          <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link" onClick={onSwitchTreemap}>
             切换模块分布 →
           </button>
         </div>

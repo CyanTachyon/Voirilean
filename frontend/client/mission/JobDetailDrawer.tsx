@@ -431,6 +431,16 @@ export function JobDetailDrawer({
     );
 
   const stateText = jobDisplayStateLabel(effectiveState, job?.kind, effectivePhase);
+  const stateTone =
+    effectiveState === "passed"
+      ? " is-jade"
+      : effectiveState === "running" || effectiveState === "dispatching"
+        ? " is-celadon"
+        : effectiveState === "queued"
+          ? " is-ochre"
+          : effectiveState === "failed" || effectiveState === "resource_failed"
+            ? " is-cinnabar"
+            : "";
   const primaryPath = targetPaths[0] || "";
   const splitPath = primaryPath ? splitPathParts(primaryPath) : null;
   const activeAttempt =
@@ -459,13 +469,13 @@ export function JobDetailDrawer({
       onClose={onClose}
       onEscape={onBackToCard || onBackToSession || onClose}
       headerLeft={(
-        <div className="jd-top-meta">
-          <span className={`jd-state is-${effectiveState}`}>
+        <div className="vlm-row-wrap vlm-gap-sm jd-top-meta">
+          <span className={`vlm-row vlm-gap-sm jd-state${stateTone}`}>
             <span className={`vl-dot dot-${effectiveState}`} />
             {stateText}
           </span>
           <span className="jd-meta-sep" aria-hidden="true">·</span>
-          <span className="jd-meta-kind mono">{kind}</span>
+          <span className="jd-meta-kind vlm-mono">{kind}</span>
           {job?.autoDomino && (
             <>
               <span className="jd-meta-sep" aria-hidden="true">·</span>
@@ -477,26 +487,26 @@ export function JobDetailDrawer({
             text={jobId}
             label={jobId.slice(0, 8)}
             copiedLabel="已复制 UUID"
-            className="jd-copy-id"
+            className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-mono jd-copy-id"
             showIcon={false}
           />
         </div>
       )}
       headerActions={(
-        <div className="jd-head-actions">
+        <div className="vlm-drawer-actions">
           {onBackToSession ? (
-            <button type="button" className="jd-action-btn" onClick={onBackToSession}>
+            <button type="button" className="vlm-btn" onClick={onBackToSession}>
               <ArrowLeft size={13} /> 会话作业
             </button>
           ) : onBackToCard ? (
-            <button type="button" className="jd-action-btn" onClick={onBackToCard}>
+            <button type="button" className="vlm-btn" onClick={onBackToCard}>
               <ArrowLeft size={13} /> 返回卡片
             </button>
           ) : null}
           {canCancel && (
             <button
               type="button"
-              className="jd-action-btn is-danger"
+              className="vlm-btn is-danger"
               disabled={busyCancel}
               onClick={() => void handleCancel()}
             >
@@ -507,11 +517,11 @@ export function JobDetailDrawer({
       )}
       headerExtra={(
         <>
-          <div className="jd-title-row">
+          <div className="vlm-row-wrap vlm-row-between">
             {isCardBacked ? (
               <button
                 type="button"
-                className="jd-card-link mono"
+                className="jd-card-link vlm-mono"
                 onClick={() => {
                   onClose();
                   onOpenCardDossier(cardCode, projectId, {
@@ -525,14 +535,14 @@ export function JobDetailDrawer({
                 <ExternalLink size={13} style={{ flexShrink: 0, opacity: 0.65 }} />
               </button>
             ) : (
-              <h2 className="jd-card-static mono">
+              <h2 className="jd-card-static vlm-mono">
                 {projectId}:{cardCode || "JOB"}
               </h2>
             )}
           </div>
 
-          <div className="jd-path-row">
-            <span className="mono" style={{ minWidth: 0 }}>
+          <div className="vlm-row-wrap vlm-row-between jd-path-row">
+            <span className="vlm-mono" style={{ minWidth: 0 }}>
               {splitPath ? (
                 <>
                   {splitPath.dir}
@@ -544,26 +554,26 @@ export function JobDetailDrawer({
               )}
             </span>
             {job?.publishedRevisionSeq != null && (
-              <span className="jd-rev-tag mono">产出 Rev #{job.publishedRevisionSeq}</span>
+              <span className="vlm-mono vlm-tone-jade vlm-shrink-0" style={{ fontSize: 11.5, fontWeight: 500 }}>产出 Rev #{job.publishedRevisionSeq}</span>
             )}
           </div>
 
-          <nav className="jd-tabs" role="tablist" aria-label="作业详情页签">
+          <nav className="vlm-drawer-tabs jd-tabs" role="tablist" aria-label="作业详情页签">
             <button
               type="button"
               role="tab"
               aria-selected={view === "overview"}
-              className={`jd-tab${view === "overview" ? " is-active" : ""}`}
+              className={`vlm-drawer-tab${view === "overview" ? " is-active" : ""}`}
               onClick={() => setView("overview")}
             >
               执行步骤
-              {attempts.length > 1 && <span className="jd-tab-count mono">{attempts.length}</span>}
+              {attempts.length > 1 && <span className="vlm-drawer-tab-count vlm-mono">{attempts.length}</span>}
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={view === "log"}
-              className={`jd-tab${view === "log" ? " is-active" : ""}`}
+              className={`vlm-drawer-tab${view === "log" ? " is-active" : ""}`}
               onClick={() => openLogForAttempt(null)}
             >
               查看日志
@@ -577,15 +587,15 @@ export function JobDetailDrawer({
         <div className="dossier-body jd-body">
           {error && <p className="vl-error" style={{ margin: "0 0 14px" }}>{error}</p>}
 
-          <div className="jd-timing-hero">
-            <div className="jd-timing-top">
-              <div className="jd-duration-main mono">
+          <div className="vlm-stack vlm-gap-md jd-timing-hero">
+            <div className="vlm-row-wrap vlm-row-between jd-timing-top">
+              <div className="jd-duration-main vlm-mono">
                 {jobIsActive
                   ? liveDuration(createdAt > 0 ? Math.max(0, liveNowSec - createdAt) : null)
                   : durationMs(totalElapsedMs)}
                 <small>{jobIsActive ? "已运行" : "总耗时"}</small>
               </div>
-              <div className="jd-meta-strip mono">
+              <div className="vlm-row-wrap vlm-mono jd-meta-strip">
                 <span>
                   节点{" "}
                   <strong title={job?.workerNodeName || undefined}>
@@ -621,22 +631,22 @@ export function JobDetailDrawer({
           {job?.failureReason && !jobIsActive && (
             <div className="jd-failure-notice">
               <strong>{effectiveState === "cancelled" ? "取消原因" : "失败原因"}</strong>
-              <div className="jd-failure-text mono">{job.failureReason}</div>
+              <div className="jd-failure-text vlm-mono">{job.failureReason}</div>
             </div>
           )}
 
-          <div className="jd-attempts">
-            <div className="jd-attempts-bar">
-              <div className="jd-attempts-left">
+          <div className="vlm-stack vlm-gap-lg jd-attempts">
+            <div className="vlm-row-wrap vlm-row-between">
+              <div className="vlm-row-wrap">
                 {attempts.length > 1 ? (
-                  <div className="jd-att-tabs" role="group" aria-label="切换执行尝试">
+                  <div className="vlm-row-wrap vlm-gap-sm" role="group" aria-label="切换执行尝试">
                     {attempts.map(att => {
                       const isSel = activeAttempt?.attempt === att.attempt;
                       return (
                         <button
                           key={att.attempt}
                           type="button"
-                          className={`jd-att-tab mono${isSel ? " is-active" : ""}`}
+                          className={`vlm-btn vlm-btn-sm vlm-mono jd-att-tab${isSel ? " is-active" : ""}`}
                           onClick={() => setSelectedAttemptNo(att.attempt)}
                         >
                           <span className={`vl-dot dot-${att.state.toLowerCase()}`} />
@@ -646,7 +656,7 @@ export function JobDetailDrawer({
                     })}
                   </div>
                 ) : (
-                  <span className="jd-eyebrow mono">
+                  <span className="vlm-eyebrow vlm-mono">
                     执行步骤{activeAttempt ? ` · 第 ${activeAttempt.attempt} 次` : ""}
                     {activeAttempt?.workerNodeName ? ` · ${activeAttempt.workerNodeName}` : ""}
                   </span>
@@ -654,7 +664,7 @@ export function JobDetailDrawer({
               </div>
 
               {activeAttempt && (
-                <div className="jd-att-meta mono">
+                <div className="vlm-row-wrap vlm-mono jd-att-meta">
                   {activeAttempt.startedAt != null ? (
                     <span>开始 {clockTime(activeAttempt.startedAt, true)}</span>
                   ) : activeAttempt.createdAt > 0 ? (
@@ -664,7 +674,7 @@ export function JobDetailDrawer({
                   {attempts.length > 1 && (
                     <button
                       type="button"
-                      className="jd-tool-btn"
+                      className="vlm-drawer-tool-btn"
                       title={`查看第 ${activeAttempt.attempt} 次尝试日志`}
                       onClick={() => openLogForAttempt(activeAttempt)}
                     >
@@ -783,11 +793,11 @@ export function JobDetailDrawer({
       {view === "log" && (
         <div className="job-drawer-terminal">
           {attempts.length > 1 && (
-            <div className="jd-log-scope">
-              <span className="jd-eyebrow mono" style={{ marginRight: 2 }}>日志范围</span>
+            <div className="vlm-row-wrap vlm-gap-sm jd-log-scope">
+              <span className="vlm-eyebrow vlm-mono" style={{ marginRight: 2 }}>日志范围</span>
               <button
                 type="button"
-                className={`jd-tool-btn${logAttemptScope === null ? " is-active" : ""}`}
+                className={`vlm-drawer-tool-btn${logAttemptScope === null ? " is-active" : ""}`}
                 onClick={() => openLogForAttempt(null)}
               >
                 全部日志
@@ -796,7 +806,7 @@ export function JobDetailDrawer({
                 <button
                   key={att.attempt}
                   type="button"
-                  className={`jd-tool-btn${logAttemptScope === att.attempt ? " is-active" : ""}`}
+                  className={`vlm-drawer-tool-btn${logAttemptScope === att.attempt ? " is-active" : ""}`}
                   onClick={() => openLogForAttempt(att)}
                 >
                   第 {att.attempt} 次{att.workerNodeName ? ` (${att.workerNodeName})` : ""}
@@ -805,7 +815,7 @@ export function JobDetailDrawer({
             </div>
           )}
 
-          <div className="jd-log-toolbar">
+          <div className="vlm-row-wrap vlm-row-between jd-log-toolbar">
             <div className="mission-terminal-toolbar-left">
               <SearchInput
                 className="mission-log-search"
@@ -818,7 +828,7 @@ export function JobDetailDrawer({
               />
               <button
                 type="button"
-                className={`jd-tool-btn${onlyErrors ? " is-active" : ""}`}
+                className={`vlm-drawer-tool-btn${onlyErrors ? " is-active" : ""}`}
                 onClick={() => setOnlyErrors(v => !v)}
               >
                 <Filter size={12} /> 仅告警/错误
@@ -832,17 +842,17 @@ export function JobDetailDrawer({
               </span>
               <button
                 type="button"
-                className={`jd-tool-btn${autoFollow && (jobIsActive || !logEof) ? " is-active" : ""}`}
+                className={`vlm-drawer-tool-btn${autoFollow && (jobIsActive || !logEof) ? " is-active" : ""}`}
                 disabled={!jobIsActive && logEof}
                 onClick={() => setAutoFollow(v => !v)}
                 title={!jobIsActive && logEof ? "日志已结束，无需实时追尾" : "自动滚动到底部"}
               >
                 {autoFollow && (jobIsActive || !logEof) ? <Pin size={12} /> : <PinOff size={12} />} 追尾
               </button>
-              <CopyButton text={logText} className="jd-tool-btn" iconSize={12} disabled={!logText} />
+              <CopyButton text={logText} className="vlm-drawer-tool-btn" iconSize={12} disabled={!logText} />
               <button
                 type="button"
-                className="jd-tool-btn"
+                className="vlm-drawer-tool-btn"
                 disabled={!logText}
                 onClick={() => {
                   triggerBlobDownload(

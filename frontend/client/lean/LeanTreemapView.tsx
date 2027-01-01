@@ -329,9 +329,9 @@ export function LeanTreemapView({
   }
 
   return (
-    <div className="la-tm-wrap">
-      <div className="la-filter-strip">
-        <div className="la-filter-left">
+    <div className="vlm-stack vlm-gap-md">
+      <div className="vlm-row-wrap vlm-row-between la-filter-strip">
+        <div className="vlm-row-wrap la-filter-group">
           <LeanLayerFilterTabs
             theme={theme}
             value={layerFilter}
@@ -340,7 +340,7 @@ export function LeanTreemapView({
             hasDocsLayer={hasDocsLayer}
           />
           {searchMatchedIds && (
-            <span className="la-match-chip mono">
+            <span className="vlm-stamp vlm-tone-celadon la-match-chip mono">
               <span>“{searchQuery.trim()}” · 匹配 {layerCounts.all.toLocaleString()}</span>
               {onClearSearch && (
                 <button type="button" onClick={onClearSearch} aria-label="清空模块检索" title="清空检索">
@@ -350,12 +350,12 @@ export function LeanTreemapView({
             </span>
           )}
         </div>
-        <div className="la-filter-right">
-          <div className="la-seg" role="group" aria-label="模块分布展示方式">
+        <div className="vlm-row-wrap la-filter-group">
+          <div className="vlm-seg la-seg" role="group" aria-label="模块分布展示方式">
             <button
               type="button"
               aria-pressed={viewMode === "treemap"}
-              className={`la-seg-btn${viewMode === "treemap" ? " is-active" : ""}`}
+              className={`vlm-seg-btn la-seg-btn${viewMode === "treemap" ? " is-active" : ""}`}
               onClick={() => setViewMode("treemap")}
             >
               <Grid2x2 size={12} /> {isCompact ? "占比分布" : "矩形树图"}
@@ -363,7 +363,7 @@ export function LeanTreemapView({
             <button
               type="button"
               aria-pressed={viewMode === "list"}
-              className={`la-seg-btn${viewMode === "list" ? " is-active" : ""}`}
+              className={`vlm-seg-btn la-seg-btn${viewMode === "list" ? " is-active" : ""}`}
               onClick={() => setViewMode("list")}
             >
               <List size={12} /> 密度列表
@@ -376,12 +376,12 @@ export function LeanTreemapView({
         <div className="mission-empty-inline">没有匹配当前筛选条件的 Lean 模块。</div>
       ) : viewMode === "treemap" ? (
         <>
-          <div className="la-tm-crumb">
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, minWidth: 0 }}>
+          <div className="vlm-row-wrap vlm-row-between la-tm-crumb">
+            <div className="vlm-row-wrap vlm-gap-xs">
               {breadcrumbs.length > 0 && (
                 <button
                   type="button"
-                  className="la-inline-link"
+                  className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon la-inline-link"
                   style={{ marginRight: 4 }}
                   onClick={() => setDrillPath(p => p.slice(0, -1))}
                 >
@@ -390,17 +390,17 @@ export function LeanTreemapView({
               )}
               <button
                 type="button"
-                className={`la-tm-crumb-btn${breadcrumbs.length === 0 ? " active" : ""}`}
+                className={`vlm-btn vlm-btn-sm vlm-btn-ghost la-tm-crumb-btn${breadcrumbs.length === 0 ? " active" : ""}`}
                 onClick={() => setDrillPath([])}
               >
                 {layerFilter === "all" ? "全部模块" : layerLabel(layerFilter).split(" ")[0]}
               </button>
               {breadcrumbs.map((c, idx) => (
                 <Fragment key={c.key}>
-                  <ChevronRight size={12} style={{ color: "var(--la-muted)", flexShrink: 0 }} />
+                  <ChevronRight size={12} style={{ color: "var(--vl-m-muted)", flexShrink: 0 }} />
                   <button
                     type="button"
-                    className={`la-tm-crumb-btn mono${idx === breadcrumbs.length - 1 ? " active" : ""}`}
+                    className={`vlm-btn vlm-btn-sm vlm-btn-ghost la-tm-crumb-btn mono${idx === breadcrumbs.length - 1 ? " active" : ""}`}
                     onClick={() => setDrillPath(p => p.slice(0, c.depth))}
                   >
                     {c.label}
@@ -408,7 +408,7 @@ export function LeanTreemapView({
                 </Fragment>
               ))}
             </div>
-            <span className="mono" style={{ fontSize: 11.5, color: "var(--la-muted)" }}>
+            <span className="mono" style={{ fontSize: 11.5, color: "var(--vl-m-muted)" }}>
               {hoveredTip
                 ? hoveredTip
                 : isCompact
@@ -418,15 +418,15 @@ export function LeanTreemapView({
           </div>
 
           {isCompact ? (
-            <div className="la-sq-mobile-list" role="region" aria-label="Lean 模块声明体量占比列表">
+            <div className="vlm-stack la-sq-mobile-list" role="region" aria-label="Lean 模块声明体量占比列表">
               {currentItems.map(item => {
                 const pct = Math.max(0.1, (item.weight / Math.max(1, currentNode.weight)) * 100);
-                const dotBg = item.layer === "more" ? "var(--la-muted)" : layerColor(item.layer, theme);
+                const dotBg = item.layer === "more" ? "var(--vl-m-muted)" : layerColor(item.layer, theme);
                 return (
                   <button
                     key={item.key}
                     type="button"
-                    className="la-sq-mobile-row"
+                    className="vlm-stack vlm-gap-sm la-sq-mobile-row"
                     aria-label={`${item.label}，占 ${pct.toFixed(1)}%，${item.isFolder || item.isOverflow ? `${item.moduleCount} 个模块，` : ""}${item.declCount} 个声明`}
                     onClick={() => {
                       if (item.isOverflow) setViewMode("list");
@@ -434,21 +434,21 @@ export function LeanTreemapView({
                       else if (item.mod) onOpenReader(item.mod.id);
                     }}
                   >
-                    <div className="la-sq-mobile-top">
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                        <span className="vl-dot" style={{ background: dotBg, flexShrink: 0 }} />
-                        {item.isFolder && <Folder size={13} style={{ color: "var(--la-muted)", flexShrink: 0 }} />}
-                        <span className="la-sq-title mono">{item.label}</span>
+                    <div className="vlm-row-between">
+                      <span className="vlm-row vlm-gap-sm">
+                        <span className="vl-dot vlm-shrink-0" style={{ background: dotBg }} />
+                        {item.isFolder && <Folder size={13} className="vlm-shrink-0" style={{ color: "var(--vl-m-muted)" }} />}
+                        <span className="vlm-trunc la-sq-title mono">{item.label}</span>
                       </span>
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                      <span className="vlm-row vlm-gap-xs vlm-shrink-0">
                         <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>{pct.toFixed(1)}%</span>
-                        {(item.isFolder || item.isOverflow) && <ChevronRight size={14} style={{ color: "var(--la-muted)" }} />}
+                        {(item.isFolder || item.isOverflow) && <ChevronRight size={14} style={{ color: "var(--vl-m-muted)" }} />}
                       </span>
                     </div>
                     <div className="la-sq-mobile-bar" aria-hidden="true">
                       <span style={{ width: `${Math.max(2, Math.min(100, pct))}%`, background: dotBg }} />
                     </div>
-                    <div className="la-sq-mobile-meta mono">
+                    <div className="vlm-row-between vlm-num la-sq-mobile-meta mono">
                       <span>{item.isFolder || item.isOverflow ? `${item.moduleCount.toLocaleString()} 模块` : layerLabel(item.layer === "more" ? "impl" : item.layer).split(" ")[0]}</span>
                       <span>{item.declCount.toLocaleString()} 声明</span>
                     </div>
@@ -457,7 +457,7 @@ export function LeanTreemapView({
               })}
             </div>
           ) : (
-            <div key={drillPath.join("/")} className="la-sq-stage" role="region" aria-label="Lean 模块声明体量矩形树图">
+            <div key={drillPath.join("/")} className="vlm-card la-sq-stage" role="region" aria-label="Lean 模块声明体量矩形树图">
               {sqRects.map(({ item, x, y, w, h }) => {
                 const canNest = Boolean(item.isFolder && item.node && item.node.children.size >= 2 && w >= 20 && h >= 28);
                 if (canNest && item.node) {
@@ -470,20 +470,20 @@ export function LeanTreemapView({
                       className="la-sq-cell"
                       style={{ left: `${x.toFixed(3)}%`, top: `${y.toFixed(3)}%`, width: `${w.toFixed(3)}%`, height: `${h.toFixed(3)}%` }}
                     >
-                      <div className="la-sq-group">
+                      <div className="vlm-stack la-sq-group">
                         <button
                           type="button"
-                          className="la-sq-group-head"
+                          className="vlm-row-between la-sq-group-head"
                           aria-label={`进入目录 ${item.label}，${item.moduleCount} 个模块，${item.declCount} 个声明`}
                           title={`进入目录 ${item.label}/ · ${item.moduleCount.toLocaleString()} 模块 · ${item.declCount.toLocaleString()} 声明`}
                           onClick={() => setDrillPath(p => [...p, item.key])}
                         >
-                          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-                            <span className="vl-dot" style={{ background: item.layer === "more" ? "var(--la-muted)" : layerColor(item.layer, theme), flexShrink: 0 }} />
-                            <Folder size={11} style={{ color: "var(--la-muted)", flexShrink: 0 }} />
-                            <span className="la-sq-title mono">{item.label}</span>
+                          <span className="vlm-row vlm-gap-xs">
+                            <span className="vl-dot vlm-shrink-0" style={{ background: item.layer === "more" ? "var(--vl-m-muted)" : layerColor(item.layer, theme) }} />
+                            <Folder size={11} className="vlm-shrink-0" style={{ color: "var(--vl-m-muted)" }} />
+                            <span className="vlm-trunc la-sq-title mono">{item.label}</span>
                           </span>
-                          <span className="la-sq-meta mono" style={{ flexShrink: 0 }}>
+                          <span className="vlm-trunc vlm-num vlm-shrink-0 la-sq-meta mono">
                             {item.moduleCount.toLocaleString()} 模块 · {item.declCount.toLocaleString()} 声明
                           </span>
                         </button>
@@ -532,10 +532,10 @@ export function LeanTreemapView({
                                   }}
                                 >
                                   {showSubTitle && (
-                                    <span className="la-sq-title mono" style={{ fontSize: effW < 6.8 ? 10 : isTight ? 10.5 : 11, lineHeight: 1.2 }}>{sub.label}</span>
+                                    <span className="vlm-trunc la-sq-title mono" style={{ fontSize: effW < 6.8 ? 10 : isTight ? 10.5 : 11, lineHeight: 1.2 }}>{sub.label}</span>
                                   )}
                                   {showSubMeta && (
-                                    <span className="la-sq-meta mono">
+                                    <span className="vlm-trunc vlm-num la-sq-meta mono">
                                       {sub.isFolder && effW >= 14.5 && effH >= 10.5
                                         ? `${sub.moduleCount.toLocaleString()} 模块 · ${sub.declCount.toLocaleString()} 声明`
                                         : `${sub.declCount.toLocaleString()} 声明`}
@@ -590,16 +590,16 @@ export function LeanTreemapView({
                     >
                       {showTitle ? (
                         <>
-                          <div className="la-sq-head">
+                          <div className="vlm-row vlm-gap-xs la-sq-head">
                             <span
-                              className="vl-dot"
-                              style={{ background: item.layer === "more" ? "var(--la-muted)" : layerColor(item.layer, theme), flexShrink: 0 }}
+                              className="vl-dot vlm-shrink-0"
+                              style={{ background: item.layer === "more" ? "var(--vl-m-muted)" : layerColor(item.layer, theme) }}
                             />
-                            {item.isFolder && w >= 12 && <Folder size={11} style={{ color: "var(--la-muted)", flexShrink: 0 }} />}
-                            <span className="la-sq-title mono">{item.label}</span>
+                            {item.isFolder && w >= 12 && <Folder size={11} className="vlm-shrink-0" style={{ color: "var(--vl-m-muted)" }} />}
+                            <span className="vlm-trunc la-sq-title mono">{item.label}</span>
                           </div>
                           {showMeta && (
-                            <span className="la-sq-meta mono">
+                            <span className="vlm-trunc vlm-num la-sq-meta mono">
                               {item.isOverflow
                                 ? `${item.declCount.toLocaleString()} 声明 · 切至列表 →`
                                 : item.isFolder
@@ -613,7 +613,7 @@ export function LeanTreemapView({
                       ) : (
                         <span
                           className="vl-dot"
-                          style={{ background: item.layer === "more" ? "var(--la-muted)" : layerColor(item.layer, theme), margin: "auto" }}
+                          style={{ background: item.layer === "more" ? "var(--vl-m-muted)" : layerColor(item.layer, theme), margin: "auto" }}
                         />
                       )}
                     </button>
@@ -625,8 +625,8 @@ export function LeanTreemapView({
         </>
       ) : (
         <>
-          <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 2 }}>
-            <span className="mono" style={{ fontSize: 11.5, color: "var(--la-muted)" }}>
+          <div className="vlm-row-end" style={{ paddingTop: 2 }}>
+            <span className="mono" style={{ fontSize: 11.5, color: "var(--vl-m-muted)" }}>
               按声明密度降序 · 最高 {maxDecls.toLocaleString()} 声明/模块
             </span>
           </div>
@@ -653,24 +653,24 @@ export function LeanTreemapView({
                 <button
                   key={mod.id}
                   type="button"
-                  className="la-density-card"
+                  className="vlm-card is-interactive vlm-stack la-density-card"
                   title={`${mod.id} · ${mod.path}`}
                   onClick={() => onOpenReader(mod.id)}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  <div className="vlm-row-between">
+                    <span className="vlm-row vlm-gap-sm">
                       <span className="vl-dot" style={{ background: layerColor(layer, theme) }} />
-                      <span className="mono" style={{ fontSize: 11, color: "var(--la-muted)" }}>{layerLabel(layer).split(" ")[0]}</span>
+                      <span className="mono" style={{ fontSize: 11, color: "var(--vl-m-muted)" }}>{layerLabel(layer).split(" ")[0]}</span>
                     </span>
-                    <span className="mono" style={{ fontSize: 11.5, color: "var(--la-ink-2)", whiteSpace: "nowrap" }}>
+                    <span className="mono vlm-shrink-0" style={{ fontSize: 11.5, color: "var(--vl-m-ink-2)" }}>
                       {mod.declarationCount.toLocaleString()} 声明
                     </span>
                   </div>
-                  <code style={{ fontSize: 12.5, fontWeight: 600, color: "var(--la-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{displayTitle}</code>
+                  <code className="vlm-trunc" style={{ fontSize: 12.5, fontWeight: 600, color: "var(--vl-m-ink)" }}>{displayTitle}</code>
                   <span
-                    className="mono"
+                    className="vlm-trunc mono"
                     title={subNs}
-                    style={{ fontSize: 11, color: "var(--la-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                    style={{ fontSize: 11, color: "var(--vl-m-muted)" }}
                   >
                     {middleTruncate(subNs, 36)}
                   </span>
@@ -678,9 +678,9 @@ export function LeanTreemapView({
                     <span style={{ width: `${Math.round(ratio * 100)}%`, background: layerColor(layer, theme), opacity: 0.4 + ratio * 0.6 }} />
                   </div>
                   {mod.taskIds.length > 0 && (
-                    <div className="la-density-tasks mono">
+                    <div className="vlm-row-wrap la-density-tasks mono">
                       {mod.taskIds.slice(0, 2).map(tid => (
-                        <span key={tid} style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={tid}>{tid}</span>
+                        <span key={tid} className="vlm-trunc" style={{ maxWidth: "100%" }} title={tid}>{tid}</span>
                       ))}
                       {mod.taskIds.length > 2 && (
                         <span title={mod.taskIds.slice(2).join(", ")}>+{mod.taskIds.length - 2}</span>

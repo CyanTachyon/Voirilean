@@ -109,14 +109,14 @@ export function LeanAtlasView({
 
   return (
     <section
-      className={`vl-main-workspace full-bleed has-mode-rail la-workspace${mode === "spectral" ? " is-dag-view" : ""}`}
+      className={`vl-main-workspace full-bleed has-mode-rail vlm-page la-workspace${mode === "spectral" ? " is-dag-view" : ""}`}
       aria-label="Lean 代码光谱图谱"
     >
-      <div className="la-masthead">
-        <div className="la-masthead-left">
-          <h1>{mode === "spectral" ? "2D 模块依赖图谱" : "模块分布与密度索引"}</h1>
-          <span className="la-masthead-sep" aria-hidden="true" />
-          <span className="la-masthead-meta mono">
+      <div className="vlm-masthead-top la-masthead">
+        <div className="vlm-row la-masthead-left">
+          <h1 className="vlm-masthead-title">{mode === "spectral" ? "2D 模块依赖图谱" : "模块分布与密度索引"}</h1>
+          <span className="vlm-masthead-sep la-masthead-sep" aria-hidden="true" />
+          <span className="vlm-masthead-meta la-masthead-meta mono">
             <span className="la-masthead-context">Lean 形式化图谱 ·</span>
             {modules.length === 0 && loading ? (
               "正在加载…"
@@ -133,7 +133,7 @@ export function LeanAtlasView({
           </span>
         </div>
 
-        <div className="la-masthead-right">
+        <div className="vlm-row vlm-shrink-0 la-masthead-right">
           <div className="la-search-wrap">
             <SearchInput
               value={searchQuery}

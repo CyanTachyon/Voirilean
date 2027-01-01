@@ -67,10 +67,10 @@ const sortCards = (a: ProgressNode, b: ProgressNode) =>
   cardStatusRank(a) - cardStatusRank(b) || a.splitDepth - b.splitDepth || b.priority - a.priority || a.id.localeCompare(b.id);
 
 function kindToneClass(kind: string): string {
-  if (kind === "TERMINAL" || kind === "GENESIS") return " is-terminal";
-  if (kind === "MILESTONE") return " is-milestone";
-  if (kind === "SPEC") return " is-spec";
-  return "";
+  if (kind === "TERMINAL" || kind === "GENESIS") return " vlm-tone-ochre";
+  if (kind === "MILESTONE") return " vlm-tone-celadon";
+  if (kind === "SPEC") return " vlm-tone-jade";
+  return " vlm-tone-muted";
 }
 
 export function CardPracticalViews({
@@ -250,16 +250,16 @@ export function CardPracticalViews({
 
   return (
     <section
-      className={`vl-main-workspace full-bleed has-mode-rail ca-workspace${mode === "dag" ? " is-dag-view" : ""}`}
+      className={`vl-main-workspace full-bleed has-mode-rail vlm-page ca-workspace${mode === "dag" ? " is-dag-view" : ""}`}
       aria-label="卡片工程实用视图"
     >
       {/* Layer 0: Single-row balanced editorial masthead */}
-      <div className="ca-masthead">
-        <div className="ca-masthead-left">
-          <h1>{mode === "dag" ? "2D 卡片依赖拓扑" : "卡片结构化清单"}</h1>
-          <span className="ca-masthead-sep" aria-hidden="true" />
+      <div className="vlm-masthead-top ca-masthead">
+        <div className="vlm-row ca-masthead-left">
+          <h1 className="vlm-masthead-title">{mode === "dag" ? "2D 卡片依赖拓扑" : "卡片结构化清单"}</h1>
+          <span className="vlm-masthead-sep ca-masthead-sep" aria-hidden="true" />
           <span
-            className="ca-masthead-meta mono"
+            className="vlm-masthead-meta ca-masthead-meta mono"
             title={
               liveTotal < nodes.length
                 ? `有效卡片 = 不含已取消及拆卡回滚错误卡；当前共 ${nodes.length.toLocaleString()} 张，其中 ${(nodes.length - liveTotal).toLocaleString()} 张已取消/回滚`
@@ -291,7 +291,7 @@ export function CardPracticalViews({
         </div>
 
         {!isCompact && (
-          <div className="ca-masthead-right">
+          <div className="vlm-row vlm-shrink-0 ca-masthead-right">
             <div className="ca-search-wrap" onKeyDown={onSearchKeyDown}>
               <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
             </div>
@@ -301,7 +301,7 @@ export function CardPracticalViews({
 
       {/* Layer 1: Borderless hairline filter strip */}
       {mode === "dag" && isTouchLike && (
-        <div className="ca-mobile-bar">
+        <div className="vlm-row-between ca-mobile-bar">
           <button
             type="button"
             className={`vl-btn sm${mobileFilterOpen || filterActive ? " primary" : ""}`}
@@ -318,7 +318,7 @@ export function CardPracticalViews({
 
       {(!(mode === "dag" && isTouchLike) || mobileFilterOpen) && (
         isCompact ? (
-          <div className="ca-mobile-filters">
+          <div className="vlm-stack ca-mobile-filters">
             <div className="ca-search-wrap" onKeyDown={onSearchKeyDown}>
               <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
             </div>
@@ -371,19 +371,19 @@ export function CardPracticalViews({
               <div style={{ marginLeft: "auto" }}>{debrisCheck}</div>
             </div>
             {filterActive && (
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <div className="vlm-row-between">
                 <span className="mono muted" style={{ fontSize: 11.5 }}>
                   已筛选 {mode === "table" ? filteredTableNodes.length.toLocaleString() : matchedNodes.length.toLocaleString()} 张
                 </span>
-                <button type="button" className="ca-clear-btn" onClick={() => { setQuery(""); setStatusFilter("all"); }}>
+                <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon ca-clear-btn" onClick={() => { setQuery(""); setStatusFilter("all"); }}>
                   清空筛选 ({activeFilterCount})
                 </button>
               </div>
             )}
           </div>
         ) : (
-          <div className="ca-filter-strip">
-            <div className="ca-utabs" role="tablist" aria-label="按卡片状态筛选">
+          <div className="vlm-row-between ca-filter-strip">
+            <div className="vlm-utabs" role="tablist" aria-label="按卡片状态筛选">
               {visibleStatuses.map(item => {
                 const count = statusCounts[item.value] || 0;
                 const active = statusFilter === item.value;
@@ -393,12 +393,12 @@ export function CardPracticalViews({
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    className={`ca-utab${active ? " is-active" : ""}`}
+                    className={`vlm-utab ca-utab${active ? " is-active" : ""}`}
                     onClick={() => handleSelectStatus(item.value)}
                   >
                     {item.value !== "all" && <span className={`vl-dot dot-${item.value}`} aria-hidden="true" />}
                     <span>{item.label}</span>
-                    <span className={`ca-utab-count mono${count === 0 ? " is-zero" : ""}`}>
+                    <span className={`vlm-num ca-utab-count mono${count === 0 ? " is-zero" : ""}`}>
                       {count.toLocaleString()}
                     </span>
                   </button>
@@ -406,11 +406,11 @@ export function CardPracticalViews({
               })}
             </div>
 
-            <div className="ca-filter-actions">
+            <div className="vlm-row vlm-shrink-0 ca-filter-actions">
               {filterActive && (
                 <button
                   type="button"
-                  className="ca-clear-btn"
+                  className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon ca-clear-btn"
                   onClick={() => { setQuery(""); setStatusFilter("all"); }}
                   title="清除当前搜索与状态筛选"
                 >
@@ -427,32 +427,32 @@ export function CardPracticalViews({
         <div className="vl-loading">正在加载项目卡片视图…</div>
       ) : mode === "dag" ? (
         <div className={`ca-dag-stage-wrap${isTouchLike ? " is-mobile-dag" : ""}`}>
-          <div className="ca-dag-float-bar">
-            <div className="ca-dag-float-group">
+          <div className="vlm-row-wrap vlm-row-between ca-dag-float-bar">
+            <div className="vlm-row-wrap ca-dag-float-group">
               {filterActive ? (
                 <>
-                  <span className="ca-dag-whisper mono">
+                  <span className="vlm-row ca-dag-whisper mono">
                     匹配 <b>{matchedNodes.length.toLocaleString()}</b> 张
                     {filterScope === "subgraph" && matchedNodes.length > 0 && contextIds.size > 0 && (
                       <span> · 含 {contextIds.size.toLocaleString()} 上下游</span>
                     )}
                   </span>
                   {matchedNodes.length > 0 && (
-                    <div className="ca-match-nav" role="group" aria-label="匹配结果快速跳转">
-                      <button type="button" className="ca-match-btn" onClick={() => stepMatch(-1)} disabled={matchedNodes.length <= 1} title="上一张匹配卡片" aria-label="上一张匹配卡片">
+                    <div className="vlm-row ca-match-nav" role="group" aria-label="匹配结果快速跳转">
+                      <button type="button" className="vlm-btn vlm-btn-ghost ca-match-btn" onClick={() => stepMatch(-1)} disabled={matchedNodes.length <= 1} title="上一张匹配卡片" aria-label="上一张匹配卡片">
                         <ChevronLeft size={14} />
                       </button>
                       <button
                         type="button"
-                        className="ca-match-pill mono"
+                        className="vlm-btn vlm-btn-ghost ca-match-pill mono"
                         onClick={() => { if (focusedMatch) canvasRef.current?.flyToCard(focusedMatch.id, true); }}
                         title={`定位到 ${focusedMatch?.id || ""}`}
                       >
                         {focusedMatch && <span className={`vl-dot dot-${focusedMatch.status}`} aria-hidden="true" />}
-                        <span className="ca-match-code">{focusedMatch?.id}</span>
-                        <span className="ca-match-idx">{safeCursor + 1}/{matchedNodes.length}</span>
+                        <span className="vlm-trunc ca-match-code">{focusedMatch?.id}</span>
+                        <span className="vlm-num ca-match-idx">{safeCursor + 1}/{matchedNodes.length}</span>
                       </button>
-                      <button type="button" className="ca-match-btn" onClick={() => stepMatch(1)} disabled={matchedNodes.length <= 1} title="下一张匹配卡片" aria-label="下一张匹配卡片">
+                      <button type="button" className="vlm-btn vlm-btn-ghost ca-match-btn" onClick={() => stepMatch(1)} disabled={matchedNodes.length <= 1} title="下一张匹配卡片" aria-label="下一张匹配卡片">
                         <ChevronRight size={14} />
                       </button>
                     </div>
@@ -460,8 +460,8 @@ export function CardPracticalViews({
                   {focusedMatch && (
                     <button
                       type="button"
-                      className="ca-dag-whisper"
-                      style={{ cursor: "pointer", color: "var(--ca-celadon)" }}
+                      className="vlm-row vlm-tone-celadon ca-dag-whisper"
+                      style={{ cursor: "pointer" }}
                       onClick={() => onOpenDossier(focusedMatch.id)}
                       title={`打开 ${focusedMatch.id} 卡片档案`}
                     >
@@ -470,29 +470,29 @@ export function CardPracticalViews({
                   )}
                 </>
               ) : hoveredId ? (
-                <span className="ca-dag-whisper">
-                  <span className="ca-edge-key"><span className="is-up" aria-hidden="true">→</span>前置</span>
-                  <span className="ca-edge-key"><span className="is-down" aria-hidden="true">→</span>下游</span>
+                <span className="vlm-row ca-dag-whisper">
+                  <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-celadon" aria-hidden="true">→</span>前置</span>
+                  <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-jade" aria-hidden="true">→</span>下游</span>
                   <code className="mono">{hoveredId}</code>
                 </span>
               ) : !isTouchLike ? (
-                <span className="ca-dag-whisper">
-                  <span className="ca-edge-key"><span className="is-up" aria-hidden="true">→</span>前置</span>
-                  <span className="ca-edge-key"><span className="is-down" aria-hidden="true">→</span>下游</span>
+                <span className="vlm-row ca-dag-whisper">
+                  <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-celadon" aria-hidden="true">→</span>前置</span>
+                  <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-jade" aria-hidden="true">→</span>下游</span>
                   {effectiveShowDebris && <span style={{ opacity: 0.78 }}>· 虚线=取消/回滚</span>}
                 </span>
               ) : null}
             </div>
 
             {filterActive && (
-              <div className="ca-dag-float-group">
-                <div className="ca-seg" role="group" aria-label="筛选展示方式">
+              <div className="vlm-row-wrap ca-dag-float-group">
+                <div className="vlm-seg ca-seg" role="group" aria-label="筛选展示方式">
                   {FILTER_SCOPE_ITEMS.map(item => (
                     <button
                       key={item.value}
                       type="button"
                       aria-pressed={filterScope === item.value}
-                      className={`ca-seg-btn${filterScope === item.value ? " is-active" : ""}`}
+                      className={`vlm-seg-btn ca-seg-btn${filterScope === item.value ? " is-active" : ""}`}
                       onClick={() => setFilterScope(item.value)}
                     >
                       {item.label}
@@ -528,7 +528,7 @@ export function CardPracticalViews({
         </div>
       ) : (
         <>
-        <div className="ca-ledger-wrap">
+        <div className="vlm-card ca-ledger-wrap">
           {isCompact && filteredTableNodes.length > TABLE_PAGE_SIZE && (
             <PaginationBar
               page={safeTablePage}
@@ -539,7 +539,7 @@ export function CardPracticalViews({
               style={{ marginBottom: 8 }}
             />
           )}
-          <table className="ca-ledger-table vl-resp-table">
+          <table className="vlm-table ca-ledger-table vl-resp-table">
             <thead>
               <tr>
                 <th aria-sort={thAriaSort("id")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("id")}>卡号{sortArrow("id")}</button></th>
@@ -571,37 +571,37 @@ export function CardPracticalViews({
                       </button>
                     </td>
                     <td data-label="类型">
-                      <span className={`ca-kind-stamp${kindToneClass(n.cardKind)}`}>
+                      <span className={`vlm-stamp ca-kind-stamp${kindToneClass(n.cardKind)}`}>
                         {CARD_KIND_LABELS[n.cardKind] || n.cardKind}
                       </span>
                     </td>
                     <td data-label="状态">
-                      <span className={`ca-status-inline${isMutedRow ? " is-muted" : ""}`}>
+                      <span className={`vlm-row vlm-gap-sm ca-status-inline${isMutedRow ? " is-muted" : ""}`}>
                         <span className={`vl-dot dot-${n.status}`} />
                         {CARD_STATUS_META[n.status]?.label || n.status}
                       </span>
                     </td>
                     <td className="vl-resp-stack" data-label="标题">
-                      <div className="ca-title-stack">
+                      <div className="vlm-stack ca-title-stack">
                         <button type="button" className="ca-title-clamp" title={n.title} onClick={() => onOpenDossier(n.id)}>
                           {n.title}
                         </button>
                         {n.parentCardCode && (
-                          <div className="ca-parent-line" title={`拆自 ${n.parentCardCode}`}>
+                          <div className="vlm-trunc ca-parent-line" title={`拆自 ${n.parentCardCode}`}>
                             拆自 <code>{middleTruncate(n.parentCardCode, 28)}</code>
                           </div>
                         )}
                       </div>
                     </td>
-                    <td className="ca-num-cell mono" data-label="深度">D{n.splitDepth}</td>
-                    <td className={`ca-num-cell mono${upCount === 0 ? " is-zero" : ""}`} data-label="前置">
+                    <td className="vlm-num ca-num-cell mono" data-label="深度">D{n.splitDepth}</td>
+                    <td className={`vlm-num ca-num-cell mono${upCount === 0 ? " is-zero" : ""}`} data-label="前置">
                       {upCount === 0 ? "—" : upCount}
                     </td>
-                    <td className={`ca-num-cell mono${downCount === 0 ? " is-zero" : ""}`} data-label="下游">
+                    <td className={`vlm-num ca-num-cell mono${downCount === 0 ? " is-zero" : ""}`} data-label="下游">
                       {downCount === 0 ? "—" : downCount}
                     </td>
                     <td className="vl-resp-actions" data-label="">
-                      <button type="button" className="ca-locate-btn" onClick={() => onLocateIn3D(n.id)}>
+                      <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon ca-locate-btn" onClick={() => onLocateIn3D(n.id)}>
                         定位 3D ↗
                       </button>
                     </td>
