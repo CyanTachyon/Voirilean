@@ -3,7 +3,9 @@ import type { GlobalPulseResponse, ProgressNode, ProjectSummary } from "../clien
 import { buildCardHierarchy, SYNTHETIC_TERMINAL_ID } from "../client/spatial/cardHierarchy";
 import { buildTopographyLayout, focusView, type TopoProjectLayout, type XZ } from "../client/topography/topographyLayout";
 import {
+  computeMarkerWorldScale,
   computeMistFocusMix,
+  computeOrthographicReanchor,
   computeUniverseLabelAlpha,
   computeZoomThresholds,
   createFlight,
@@ -177,13 +179,6 @@ function verify(graph: UniverseCardGraph, p: TopoProjectLayout) {
   assert.equal(p.routes.length, 1);
   assert.deepEqual(p.routes[0].points[0], { x: 0, z: 0 });
   assert.deepEqual(p.routes[0].points[3], p.entry);
-  assert(p.brooks.length <= 8);
-  const paths = new Set(p.brooks.map(b => JSON.stringify([b.source, b.target])));
-  assert.equal(paths.size, p.brooks.length);
-  for (const { source, target } of p.brooks) {
-    assert(distance(source, target) >= 0.20);
-    assert(p.brooks.filter(b => distance(b.target, target) === 0).length <= 2);
-  }
   return sites;
 }
 
@@ -205,11 +200,6 @@ function stage(done: number, upstream: string[] = []) {
   return buildTopographyLayout([project(graph)], { "PNT+": graph }, null, null).projects[0];
 }
 const [draft, early, middle, late, pending, complete] = [0, 2, 9, 17, 19, 20].map(done => stage(done));
-assert.deepEqual(middle.brooks.map(b => [b.source, b.target]), [[middle.cardSites.get("T"), middle.cardSites.get("B")]]);
-const fed = stage(9, ["B", "absent", "10", "4", "2", "2", "3"]);
-assert.deepEqual(fed.brooks.map(b => [b.source, b.target]),
-  ["2", "3"].map(id => [fed.cardSites.get(id), fed.cardSites.get("B")]));
-assert.equal(complete.brooks.length, 0);
 assert(draft.ridges.every(r => r.height >= 0.30 * r.fullHeight && r.maturity === 0));
 assert.equal(draft.milestones.length, 2);
 assert(draft.milestones.every(m => !m.completed));
@@ -265,9 +255,6 @@ const portrait = buildTopographyLayout(Object.values(graphs).slice(0, 3).map(pro
 assert.deepEqual(portrait.projects.map(p => p.centre), [{ x: -1.85, z: -11.2 }, { x: 1.95, z: -1.6 }, { x: -1.35, z: 10.4 }]);
 const pinCount = (p: TopoProjectLayout, type: "active" | "blocked") => p.pins.filter(pin => pin.type === type).length;
 assert.equal(pinCount(focused, "active"), 8);
-assert.equal(focused.brooks.length, 8);
-assert(focused.pins.filter(pin => pin.type === "active").every(pin =>
-  focused.brooks.some(b => distance(b.target, pin) === 0)));
 assert.equal(pinCount(focused, "blocked"), 5);
 assert.equal(focused.specs.length, 5);
 assert.deepEqual(overview.projects.map(p => pinCount(p, "active")), [8, 8, 8, 8, 8, 8]);
@@ -361,5 +348,38 @@ assert(evaluateFlight(arcFlight, 440, false).span > 6 * 1.5, "cross-project flig
 const reducedPose = evaluateFlight(wrapFlight, 10, true);
 assert.equal(reducedPose.done, true);
 assert.equal(reducedPose.span, 16);
+
+// Marker world-space clamping prevents shrinking into invisibility or inflating on close-up slopes.
+assert(Math.abs(computeMarkerWorldScale(0.002, 5.5, 11, 0.032) - 0.022) < 1e-9);
+assert(Math.abs(computeMarkerWorldScale(0.0005, 5.5, 11, 0.032) - 0.0055) < 1e-9);
+assert(Math.abs(computeMarkerWorldScale(0.02, 5.5, 11, 0.032) - 0.11) < 1e-9);
+
+// Orthographic pivot re-anchor moves camera & target along the view ray with zero projected drift.
+{
+  const camPos: [number, number, number] = [4, 12, 18];
+  const oldTarget: [number, number, number] = [1, 0.8, -2];
+  const fx = oldTarget[0] - camPos[0], fy = oldTarget[1] - camPos[1], fz = oldTarget[2] - camPos[2];
+  const len = Math.hypot(fx, fy, fz);
+  const fwd: [number, number, number] = [fx / len, fy / len, fz / len];
+  // Point sitting directly on the optical axis ahead of oldTarget (e.g. a sloped hillside).
+  const hit: [number, number, number] = [oldTarget[0] - fwd[0] * 3.2, oldTarget[1] - fwd[1] * 3.2, oldTarget[2] - fwd[2] * 3.2];
+  const orbitDist = 19;
+  const re = computeOrthographicReanchor(camPos, oldTarget, hit, orbitDist);
+  assert.deepEqual(re.target, hit);
+  const actualDist = Math.hypot(re.cameraPos[0] - re.target[0], re.cameraPos[1] - re.target[1], re.cameraPos[2] - re.target[2]);
+  assert(Math.abs(actualDist - orbitDist) < 1e-9, `expected orbitDist ${orbitDist}, got ${actualDist}`);
+  // Verify screen-plane projection (dot with camera right & up basis) is unchanged for any 3D sample.
+  const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const norm = (v: number[]) => { const m = Math.hypot(v[0], v[1], v[2]); return [v[0] / m, v[1] / m, v[2] / m]; };
+  const right = norm(cross(fwd, [0, 1, 0]));
+  const up = cross(right, fwd);
+  const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const sample of [[0, 0, 0], [3.5, 2.2, -1.7], [-2.1, 1.4, 4.3]]) {
+    const oldRel = [sample[0] - oldTarget[0], sample[1] - oldTarget[1], sample[2] - oldTarget[2]];
+    const newRel = [sample[0] - re.target[0], sample[1] - re.target[1], sample[2] - re.target[2]];
+    assert(Math.abs(dot(oldRel, right) - dot(newRel, right)) < 1e-9);
+    assert(Math.abs(dot(oldRel, up) - dot(newRel, up)) < 1e-9);
+  }
+}
 
 console.log(`Topography PASS (1, 314, 1,282 cards + transitions; 1,282-card layout ${ms.toFixed(2)} ms)`);

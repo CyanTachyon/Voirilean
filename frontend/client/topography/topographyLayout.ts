@@ -270,7 +270,7 @@ export function buildTopographyLayout(
   for (const [slot, { project, graph }] of inputs.entries()) {
     const activity = pulses.get(project.id);
     const { mass, basinRadius, centre } = basins[slot];
-    const { activeTerminal: terminal, genesis, liveStars, genesisHubs, liveParentOf, byId, liveCount, completedCount } =
+    const { activeTerminal: terminal, genesis, liveStars, genesisHubs, liveParentOf, liveCount, completedCount } =
       buildCardHierarchy(graph?.nodes ?? [], graph?.edges ?? []);
     const terminalState = !terminal ? "missing" : terminal.status === "completed" ? "completed" : "pending";
     const summit = offset(centre, -0.08 * mass, -0.10 * mass);

@@ -5,7 +5,9 @@ import type { SpatialSceneProps } from "../spatial/SpatialSceneAdapter";
 import type { ProgressNode } from "../schema";
 import { focusView, type TopoLayoutResult, type TopoProjectLayout, type TopoRidge, type TopoStreamRoute, type XZ } from "./topographyLayout";
 import {
+  computeMarkerWorldScale,
   computeMistFocusMix,
+  computeOrthographicReanchor,
   computeUniverseLabelAlpha,
   computeZoomThresholds,
   createFlight,
@@ -736,7 +738,7 @@ class FocusField extends HeightField {
     const i = clamp(Math.floor(gx), 0, GRID - 2), j = clamp(Math.floor(gz), 0, GRID - 2);
     const a = this.box.min.x + i * pitch, b = this.box.min.z + j * pitch;
     const u = gx - i, v = gz - j;
-    const vertex = (x: number, z: number) => this.sample(x, z, relief) + this.terrain.moundAt(x, z, 1);
+    const vertex = (x: number, z: number) => this.sample(x, z, relief);
     const right = vertex(a + pitch, b), bottom = vertex(a, b + pitch);
     if (u + v <= 1) return (1 - u - v) * vertex(a, b) + u * right + v * bottom;
     return (u + v - 1) * vertex(a + pitch, b + pitch) + (1 - v) * right + (1 - u) * bottom;
@@ -786,8 +788,6 @@ class Terrain extends HeightField {
     uFocusBox: { value: new V3(0, 0, 1) }, uReliefMix: { value: 0 }, uZoomScale: { value: 1 },
     uCursorXZ: { value: new V2() }, uCursorActive: { value: 0 }, uLensRadius: { value: 1 },
     uHoverSdfTex: { value: this.texture }, uHasHoverSdf: { value: 0 },
-    uPulseCenters: { value: Array.from({ length: 8 }, () => new V2()) },
-    uPulseWeights: { value: new Float32Array(8) },
     uStep: { value: 1 }, uTime: { value: 0 }, uDpr: { value: 1 },
     uFocusMix: { value: 0 }, uSpringFade: { value: 1 }, uSlot: { value: -1 },
     uLabels: { value: Array.from({ length: MAX_LABELS }, () => new V2(-500, -500)) },
@@ -821,20 +821,6 @@ class Terrain extends HeightField {
     u.uPrevFocusMaturityTex.value = f.prevMaturityTex ?? f.maturityTex;
   }
 
-  // Mirror the displaced stone vertices for markers and ray intersections.
-  moundAt(x: number, z: number, mix: number) {
-    const { uPulseCenters, uPulseWeights, uTime } = this.uniforms;
-    let height = 0;
-    for (let i = 0; i < 8 && uPulseWeights.value[i]; i++) {
-      const c = uPulseCenters.value[i];
-      const d2 = (x - c.x) ** 2 + (z - c.y) ** 2;
-      if (d2 > 1) continue;
-      const breathe = uTime.value ? 0.85 + 0.15 * Math.sin(uTime.value * 1.428 + i * 1.7) : 0.94;
-      height += uPulseWeights.value[i] * Math.exp(-d2 / 0.056) * breathe;
-    }
-    return 0.072 * lerp(0.40, 1, mix) * height;
-  }
-
   baseHeight(p: XZ, mix = this.uniforms.uFocusMix.value, full = false) {
     const growth = full ? 1 : this.growth.value;
     if (!this.focus || mix <= 0 || !this.focus.containsXZ(p.x, p.z)) {
@@ -845,7 +831,22 @@ class Terrain extends HeightField {
   }
 
   height(p: XZ, mix = this.uniforms.uFocusMix.value) {
-    return this.baseHeight(p, mix) + this.moundAt(p.x, p.z, mix);
+    return this.baseHeight(p, mix);
+  }
+
+  normal(p: XZ, out: THREE.Vector3, mix = this.uniforms.uFocusMix.value) {
+    const useFocus = mix > 0.5 && this.focus && this.focus.containsXZ(p.x, p.z);
+    const d = useFocus ? this.focus!.step : this.step;
+    const sampleH = (x: number, z: number) => {
+      const growth = this.growth.value;
+      if (useFocus) return this.focus!.sample(x, z, this.uniforms.uReliefMix.value, growth, false);
+      return this.sample(x, z, 0, growth, false);
+    };
+    const hl = sampleH(p.x - d, p.z);
+    const hr = sampleH(p.x + d, p.z);
+    const ht = sampleH(p.x, p.z - d);
+    const hb = sampleH(p.x, p.z + d);
+    return out.set(hl - hr, 2 * d, ht - hb).normalize();
   }
 
   // The first visible contour is at 0.14. Include the skirt below it and the suspended canopy.
@@ -872,7 +873,7 @@ class Terrain extends HeightField {
     for (const p of projects) {
       include(p.entry.x, height(p.entry), p.entry.z, 0.24);
       include(p.summit.x, height(p.summit) + p.terminalHoverHeight * CANOPY_BRIM + 0.16, p.summit.z, 0.34);
-      for (const m of p.milestones) include(m.x, height(m) + (m.completed ? INNER_LIFT : INCOMPLETE_LIFT), m.z, 0.10);
+      for (const m of p.milestones) include(m.x, height(m) + INCOMPLETE_LIFT, m.z, 0.10);
       for (const site of [...p.pins, ...p.specs]) {
         include(site.x, height(site), site.z, 0.16);
       }
@@ -918,34 +919,6 @@ const field = sampling + /* glsl */ `
     if(uFocusMix<=0.) return overview(p).r;
     if(uFocusMix>=1.) return localHeight(p);
     return mix(overview(p).r,localHeight(p),uFocusMix);
-  }
-`;
-
-const pulseUniforms = /* glsl */ `
-  uniform vec2 uPulseCenters[8];
-  uniform float uPulseWeights[8];
-`;
-const pulseHeights = pulseUniforms + /* glsl */ `
-  float pulseHeight(int i,float time) {
-    float breathe=time>0. ? .85+.15*sin(time*1.428+float(i)*1.7) : .94;
-    return .072*uPulseWeights[i]*breathe;
-  }
-`;
-const microKnolls = pulseHeights + /* glsl */ `
-  float moundAt(vec2 p,float scale,float pitch,inout vec4 sides) {
-    float rise=0.;
-    for(int i=0;i<8;i++) {
-      if(uPulseWeights[i]<=0.) break;
-      vec2 d=p-uPulseCenters[i];
-      float d2=dot(d,d);
-      if(d2>1.) continue;
-      float amplitude=scale*pulseHeight(i,uTime);
-      rise+=amplitude*exp(-d2/.056);
-      // Squared distances at the four texel neighbours share the centre term.
-      vec4 ds=vec4(d2+pitch*pitch)+2.*pitch*vec4(-d.x,d.x,-d.y,d.y);
-      sides+=amplitude*exp(-ds/.056);
-    }
-    return rise;
   }
 `;
 
@@ -999,8 +972,8 @@ const porcelain = /* glsl */ `
     vec2 stroke=1.-smoothstep(vec2(0.),aa*1.45,abs(d));
     vec2 inside=1.-smoothstep(-aa,aa,d);
     float mask=smoothstep(.055,.16,vHeight);
-    rim=max(.68*stroke.r,.34*stroke.g)*mask;
-    color=mix(color,celadon,dot(inside,vec2(.09,.04))*mask);
+    rim=max(.78*stroke.r,.36*stroke.g)*mask;
+    color=mix(color,celadon,dot(inside,vec2(.14,.05))*mask);
     float hoverFadeOut=(1.-lens)*(1.-max(inside.r,inside.g));
     return mix(1.,.72,hoverFadeOut);
   }
@@ -1015,7 +988,7 @@ function stone(terrain: Terrain, focus = false) {
     polygonOffset: focus,
     polygonOffsetFactor: focus ? -2 : 0,
     polygonOffsetUnits: focus ? -2 : 0,
-    vertexShader: field + microKnolls + `
+    vertexShader: field + `
       varying vec2 vXZ;
       varying vec3 vN;
       varying float vHeight,vShade,vContourRelax,vDepth,vRidge;
@@ -1029,7 +1002,6 @@ function stone(terrain: Terrain, focus = false) {
           vec2 t=localField(vXZ-d.yx).rg,b=localField(vXZ+d.yx).rg;
           vec4 macro=vec4(l.x,r.x,t.x,b.x);
           vec4 sides=macro+uReliefMix*vec4(l.y,r.y,t.y,b.y);
-          vHeight+=moundAt(vXZ,1.,d.x,sides);
           vec4 eye=modelViewMatrix*vec4(position.x,vHeight+0.0025*uFocusMix,position.z,1.);
         #else
           vXZ=position.xz*(511.*uStep);
@@ -1038,7 +1010,6 @@ function stone(terrain: Terrain, focus = false) {
           vec2 d=vec2(uStep,0.);
           vec4 macro=vec4(overview(vXZ-d).r,overview(vXZ+d).r,overview(vXZ-d.yx).r,overview(vXZ+d.yx).r);
           vec4 sides=macro;
-          vHeight+=moundAt(vXZ,.40,d.x,sides);
           vec4 eye=modelViewMatrix*vec4(position.x,vHeight,position.z,1.);
         #endif
         vN=normalize(vec3(sides.x-sides.y,2.*d.x,sides.z-sides.w));
@@ -1050,7 +1021,7 @@ function stone(terrain: Terrain, focus = false) {
         gl_Position=projectionMatrix*eye;
       }
     `,
-    fragmentShader: sampling + pulseUniforms + `
+    fragmentShader: sampling + `
       uniform float uTime,uDpr,uStep,uSpringFade,uZoomFactor,uFocusMix,uZoomScale;
       uniform sampler2D uMaturityTex,uPrevMaturityTex,uFocusMaturityTex,uPrevFocusMaturityTex;
       uniform vec2 uLabels[MAX_LABELS],uViewport;
@@ -1063,37 +1034,6 @@ function stone(terrain: Terrain, focus = false) {
       float contour(float level,float footprint,float width) {
         float px=abs(fract(level+0.5)-0.5)/footprint;
         return 1.-smoothstep(0.,width*uDpr+0.35,px);
-      }
-      void reverseRipples(inout vec3 color) {
-        float rOuter=mix(.22,.165,uFocusMix), rInner=mix(.012,.007,uFocusMix);
-        float pinR=mix(.020,.012,uFocusMix);
-        for(int i=0;i<8;i++) {
-          float w=uPulseWeights[i];
-          if(w<=0.) break;
-          float d=length(vXZ-uPulseCenters[i]);
-          float footprint=fwidth(d);
-          float wLine=max(.0026,footprint*1.45);
-          float wHalo=wLine*2.2;
-          if(d>rOuter+wHalo) continue;
-          for(int k=0;k<2;k++) {
-            float r,env;
-            if(uTime>0.) {
-              float p=fract(uTime/4.8+float(k)*.5+float(i)*.23);
-              r=mix(rOuter,rInner,pow(max(p,1e-5),.78));
-              env=smoothstep(0.,.22,p)*(1.-smoothstep(.84,1.,p));
-            } else {
-              r=rOuter*(float(k)+1.)/3.;
-              env=.62;
-            }
-            float halo=1.-smoothstep(0.,wHalo,abs(d-r));
-            color=mix(color,vec3(248.,250.,252.)/255.,halo*.42*w*env);
-            float ring=1.-smoothstep(0.,wLine,abs(d-r));
-            color=mix(color,vec3(154.,101.,61.)/255.,ring*w*env*mix(.62,.80,uFocusMix));
-          }
-          float pinch=1.-smoothstep(pinR*.55,pinR+max(.002,footprint*1.1),d);
-          float breath=uTime>0. ? .55+.30*(.5+.5*sin(uTime*1.31+float(i)*1.7)) : .72;
-          color=mix(color,vec3(124.,71.,36.)/255.,pinch*w*breath);
-        }
       }
       void main() {
         vec3 n=normalize(vN);
@@ -1146,26 +1086,23 @@ function stone(terrain: Terrain, focus = false) {
         float minor=contour(vHeight/0.14,minorFootprint,.54*thin*zoomThin)*minorFade*mix(.46,1.,mat);
         float major=contour(vHeight/0.42,majorFootprint,1.0*thin*zoomThin)*majorFade*mix(.54,1.,mat);
         #if FOCUS
-          float level=vHeight/.0466667;
-          float footprint=max(fwidth(level),1e-4);
-          float fine=contour(level,footprint,.39)*(1.-smoothstep(.15,.35,footprint))*mix(.46,1.,mat);
-          color=mix(color,vec3(.66,.70,.76),fine*relief*.47*smoothstep(1.65,3.2,uZoomScale));
+          float minorZoomFade=mix(1.,0.58,smoothstep(1.8,4.5,uZoomScale));
+          color=mix(color,vec3(138.,148.,163.)/255.,minor*relief*.82*minorZoomFade*mix(1.,.42,uZoomFactor));
+        #else
+          color=mix(color,vec3(138.,148.,163.)/255.,minor*relief*.88*mix(1.,.42,uZoomFactor));
         #endif
-        color=mix(color,vec3(138.,148.,163.)/255.,minor*relief*.88*mix(1.,.42,uZoomFactor));
         color=mix(color,ink,major*relief*.86*mix(1.,.66,uZoomFactor));
         float fog=1.-exp(-pow(clamp(vDepth,0.,24.)*.022,2.));
         #if FOCUS
-          color=mix(color,ink,focusRim);
+          color=mix(color,celadon,focusRim);
           vec2 edge=abs(vXZ-uFocusBox.xy)/uFocusBox.z;
           float boxMask=1.-smoothstep(.39,.50,max(edge.x,edge.y));
           float footMask=smoothstep(.004,.055,vHeight);
           float alpha=uFocusMix*boxMask*footMask;
           if(alpha<0.004) discard;
-          reverseRipples(color);
           gl_FragColor=vec4(mix(color,mist,fog),alpha);
         #else
           float rim=smoothstep(.39,.5,max(abs(vXZ.x),abs(vXZ.y))/(511.*uStep));
-          reverseRipples(color);
           gl_FragColor=vec4(mix(color,mist,mix(fog,1.,rim)),1.);
         #endif
       }
@@ -1299,85 +1236,9 @@ function ribbonGeometry(points: THREE.Vector3[], closed: boolean, dynamic = fals
   return { geometry, update };
 }
 
-function buildDependencyBrooks(projects: TopoProjectLayout[], terrain: Terrain, group: THREE.Group) {
-  const { uViewport, uDpr, uTime, uFocusMix, uZoomScale, uHasHoverSdf, uReliefMix, uGrowthMix } = terrain.uniforms;
-  const { uPulseCenters, uPulseWeights } = terrain.uniforms;
-  const uSampleTime = { value: 0 };
-  const streams = projects.flatMap(({ slot, brooks }) => brooks.map(({ source, target, seed }) => {
-    const dx = target.x - source.x, dz = target.z - source.z;
-    const dist = Math.hypot(dx, dz), side = seed > 0.5 ? 1 : -1;
-    const points = Array.from({ length: 49 }, (_, i) => {
-      const t = i / 48;
-      const offset = 0.075 * dist * Math.sin(Math.PI * t) * side + 0.025 * dist * Math.sin(2 * Math.PI * t);
-      return new V3(source.x + t * dx - offset * dz / dist, 0, source.z + t * dz + offset * dx / dist);
-    });
-    const ribbon = ribbonGeometry(points, false, true);
-    const mesh = new THREE.Mesh(ribbon.geometry, new THREE.ShaderMaterial({
-      ...porcelainMatte,
-      uniforms: { uViewport, uDpr, uTime, uFocusMix, uZoomScale, uHasHoverSdf,
-        uPulseCenters, uPulseWeights, uSampleTime, uPhase: { value: seed } },
-      vertexShader: screenRibbon + pulseHeights + `
-        uniform float uTime,uSampleTime,uFocusMix;
-        void main() {
-          stroke(.78);
-          // Follow the breathing slope relative to the cached terrain samples.
-          float lift=0.;
-          for(int i=0;i<8;i++) {
-            if(uPulseWeights[i]<=0.) break;
-            vec2 d=position.xz-uPulseCenters[i];
-            float d2=dot(d,d);
-            if(d2<=1.) lift+=(pulseHeight(i,uTime)-pulseHeight(i,uSampleTime))*exp(-d2/.056);
-          }
-          gl_Position+=projectionMatrix*modelViewMatrix*vec4(0.,lift*mix(.40,1.,uFocusMix),0.,0.);
-        }
-      `,
-      fragmentShader: ribbonEdge + `
-        uniform float uTime,uPhase,uFocusMix,uZoomScale,uHasHoverSdf;
-        void main() {
-          float taper=smoothstep(0.,.14,vStrip.x)*(1.-smoothstep(.86,1.,vStrip.x));
-          float wave=0.;
-          if(uTime>0.) {
-            float u=fract(uTime/5.6+uPhase);
-            float delta=fract(u-vStrip.x);
-            wave=smoothstep(0.,.06,delta)*exp(-delta*6.5);
-          }
-          vec3 ink=mix(vec3(88.,121.,144.),vec3(53.,91.,117.),wave)/255.;
-          float alpha=uTime>0. ? .24+.50*wave : .30;
-          float fade=uFocusMix*(1.-smoothstep(3.2,4.8,uZoomScale))*mix(1.,.42,uHasHoverSdf);
-          gl_FragColor=vec4(ink,alpha*taper*fade*feather());
-        }
-      `,
-    }));
-    mesh.frustumCulled = false;
-    mesh.renderOrder = 2;
-    group.add(mesh);
-    return { slot, mesh, points, ribbon };
-  }));
-
-  let lastSurface = "", lastRelief = 0;
-  return (focused?: TopoProjectLayout) => {
-    const slot = uFocusMix.value > 0.02 && uZoomScale.value < 4.8 ? focused?.slot : undefined;
-    for (const stream of streams) stream.mesh.visible = stream.slot === slot;
-    if (slot === undefined) return;
-    // The shaders animate the wave and the slope without uploading ribbon attributes.
-    const mixOn = uFocusMix.value > 0.02 ? 1 : 0;
-    const surface = [slot, terrain.texture.version, terrain.focus?.texture.version,
-      mixOn, Math.round(uGrowthMix.value * 20), uTime.value === 0].join("/");
-    if (surface === lastSurface && Math.abs(uReliefMix.value - lastRelief) <= 0.01) return;
-    lastSurface = surface;
-    lastRelief = uReliefMix.value;
-    uSampleTime.value = uTime.value;
-    for (const stream of streams) {
-      if (!stream.mesh.visible) continue;
-      for (const q of stream.points) q.y = terrain.height(q, mixOn) + 0.011;
-      stream.ribbon.update();
-    }
-  };
-}
-
 const CANOPY_BRIM = 0.96, CANOPY_MID = 0.78;
-const OUTER_RADIUS = 0.078, MIDDLE_LIFT = 0.048, INNER_LIFT = 0.070, INCOMPLETE_LIFT = 0.022;
-const PIN_LIFT = 0.045;
+const INCOMPLETE_LIFT = 0.022;
+const UP_VEC = new V3(0, 1, 0);
 const canopyRadius = (u: number) => 0.032 + Math.pow(u, 0.72) * 0.215;
 const canopyTiers = (p: TopoProjectLayout) => p.terminalState === "completed" ? 9 : p.summitMaturity <= 0.15 ? 4 : 7;
 
@@ -1445,7 +1306,7 @@ function mistWafer(points: THREE.Vector3[], opacity: { value: number }, alpha: n
 // Evaluate clearance once per centreline so both edges share exactly the same lift.
 function silkFilament(terrain: Terrain, group: THREE.Group, peak: THREE.Group, canopy: THREE.Group,
   anchor: THREE.Vector3, opacity: { value: number }, canopyBreath: { value: number },
-  phase: number, density: number, finished: boolean, wisp: boolean) {
+  phase: number, density: number, finished: boolean) {
   const { uViewport, uDpr, uTime, uHasHoverSdf, uFocusMix } = terrain.uniforms;
   const segments = 128;
   const points = Array.from({ length: segments + 1 }, () => new V3());
@@ -1455,33 +1316,32 @@ function silkFilament(terrain: Terrain, group: THREE.Group, peak: THREE.Group, c
     ...porcelainMatte,
     uniforms: { uViewport, uDpr, uTime, uHasHoverSdf, uFocusMix, uOpacity: opacity,
       uLateral, uEndLift: canopyBreath,
-      uDensity: { value: density }, uPhase: { value: phase }, uWisp: { value: wisp }, uFinished: { value: finished } },
+      uDensity: { value: density }, uPhase: { value: phase }, uFinished: { value: finished } },
     vertexShader: screenRibbon + `
       uniform float uTime,uPhase,uFocusMix,uEndLift;
       uniform vec3 uLateral;
-      uniform bool uWisp;
       varying float vMote;
       void main() {
         float wave=.5+.5*cos(6.283185*(uv.x-uTime/7.5+uPhase));
         vMote=uTime>0. ? pow(wave,18.) : 0.;
-        float sway=uTime>0. ? .012*sin(uTime*.45+uPhase*6.283185+3.14159265*uv.x)*pow(sin(3.14159265*uv.x),2.) : 0.;
+        float sway=uTime>0. ? .010*sin(uTime*.45+uPhase*6.283185+3.14159265*uv.x)*pow(sin(3.14159265*uv.x),2.) : 0.;
         vec3 pos=position+uLateral*sway+vec3(0.,uEndLift*uv.x*uv.x,0.);
         float taper=pow(max(0.,sin(3.14159265*uv.x)),.65);
-        float width=uWisp ? mix(.42,.56,uFocusMix) : mix(.64,.96,uFocusMix);
-        strokeAt(pos, width*taper*(1.+.18*vMote));
+        float width=mix(.46,.68,uFocusMix);
+        strokeAt(pos, width*taper*(1.+.16*vMote));
       }
     `,
     fragmentShader: ribbonEdge + `
       uniform float uFocusMix,uOpacity,uHasHoverSdf,uDensity;
-      uniform bool uWisp,uFinished;
+      uniform bool uFinished;
       varying float vMote;
       void main() {
         vec3 ink=mix(vec3(73.,98.,120.),vec3(94.,123.,147.),vStrip.x);
         if(uFinished) ink=mix(ink,vec3(50.,66.,82.),.65);
-        float fade=uOpacity*mix(1.0, 0.35, uHasHoverSdf);
+        float fade=uOpacity*mix(1.0, 0.28, uHasHoverSdf);
         fade*=smoothstep(0.,.06,vStrip.x)*(1.-.32*smoothstep(.86,1.,vStrip.x));
-        float alpha=mix(.11,.44,uFocusMix)*uDensity*(uWisp ? .38 : 1.);
-        gl_FragColor=vec4(mix(ink,vec3(249.,250.,252.),vMote)/255.,alpha*(1.+.55*vMote)*fade*feather());
+        float alpha=mix(.08,.24,uFocusMix)*uDensity;
+        gl_FragColor=vec4(mix(ink,vec3(249.,250.,252.),vMote)/255.,alpha*(1.+.45*vMote)*fade*feather());
       }
     `,
   }));
@@ -1503,19 +1363,19 @@ function silkFilament(terrain: Terrain, group: THREE.Group, peak: THREE.Group, c
     v3.copy(anchor).multiply(canopy.scale).add(canopy.position);
     v3.y -= canopyBreath.value;
     lateral.set(v0.z - v3.z, 0, v3.x - v0.x);
-    const dist = lateral.length(), archLift = 0.10 + 0.06 * dist;
+    const dist = lateral.length(), archLift = 0.07 + 0.045 * dist;
     lateral.normalize();
-    // The first handle follows the exact XZ tangent at the departure point.
-    const reach = side * dist * (0.37 + 0.05 * phase) / OUTER_RADIUS;
-    v1.set(v0.x - peel.z * reach, lerp(v0.y, v3.y, 0.34) + archLift + (wisp ? 0.042 : 0), v0.z + peel.x * reach);
-    const drift = dist * (0.14 + 0.12 * phase);
-    v2.lerpVectors(v0, v3, 0.68).addScaledVector(lateral, -side * (0.44 * drift + (wisp ? 0.05 : 0)));
-    v2.y = v3.y + Math.min(0.07, archLift * 0.20);
+  // Outer tangent scale avoids division by a deleted ring constant.
+  const reach = side * dist * (0.34 + 0.04 * phase) / 0.078;
+    v1.set(v0.x - peel.z * reach, lerp(v0.y, v3.y, 0.34) + archLift, v0.z + peel.x * reach);
+    const drift = dist * (0.12 + 0.10 * phase);
+    v2.lerpVectors(v0, v3, 0.68).addScaledVector(lateral, -side * (0.40 * drift));
+    v2.y = v3.y + Math.min(0.055, archLift * 0.20);
     let lift = 0;
     for (let i = 0; i <= segments; i++) {
       const t = i / segments, q = path.getPoint(t, points[i]);
       // Leave the crest smoothly over the first 1/16, then clear every intervening ridge.
-      if (t >= 1 / 16 && t < 1) lift = Math.max(lift, (terrain.height(q) + 0.11 - q.y) / (3 * t * (1 - t)));
+      if (t >= 1 / 16 && t < 1) lift = Math.max(lift, (terrain.height(q) + 0.095 - q.y) / (3 * t * (1 - t)));
     }
     // Raising both inner controls by h adds 3t(1-t)h and leaves both anchors fixed.
     if (lift > 0) for (let i = 1; i < segments; i++) {
@@ -1526,8 +1386,86 @@ function silkFilament(terrain: Terrain, group: THREE.Group, peak: THREE.Group, c
   };
 }
 
-function buildMonumentSystem(projects: TopoProjectLayout[], terrain: Terrain, group: THREE.Group, targets: Target[]) {
+interface BeaconSharedGeo {
+  ringGeo?: THREE.BufferGeometry;
+  stemGeo?: THREE.BufferGeometry;
+  headGeo?: THREE.BufferGeometry;
+  discGeo?: THREE.BufferGeometry;
+}
+
+function createSurveyBeacon(
+  terrain: Terrain,
+  group: THREE.Group,
+  type: "active" | "blocked",
+  phase: number,
+  shared: BeaconSharedGeo,
+): SurveyBeacon {
+  const ringGeo = shared.ringGeo ??= ribbonGeometry(circleLoop(1, 0), true).geometry;
+  const stemGeo = shared.stemGeo ??= ribbonGeometry([new V3(0, 0, 0), new V3(0, 1, 0)], false).geometry;
+  const headGeo = shared.headGeo ??= new THREE.PlaneGeometry(1, 1);
+  const opacity = { value: 1 };
+  const colorHex = type === "active" ? 0xb87333 : 0xa63d2f;
+  const holder = new THREE.Group();
+  const baseRing = hairline(terrain, opacity, ringGeo, colorHex, type === "active" ? 0.92 : 0.96, type === "active" ? 0.56 : 0.64, 2);
+  const stem = hairline(terrain, opacity, stemGeo, colorHex, 0.95, 0.78, 3);
+  const { uTime } = terrain.uniforms;
+  const headMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+    toneMapped: false,
+    fog: false,
+    uniforms: {
+      uOpacity: opacity,
+      uColor: { value: new THREE.Color().setHex(colorHex, THREE.LinearSRGBColorSpace) },
+      uTime,
+      uPhase: { value: phase },
+      uIsActive: { value: type === "active" ? 1 : 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        vec4 mvCenter = modelViewMatrix * vec4(0., 0., 0., 1.);
+        float scale = length(modelMatrix[0].xyz);
+        mvCenter.xy += position.xy * scale;
+        gl_Position = projectionMatrix * mvCenter;
+      }
+    `,
+    fragmentShader: `
+      uniform float uOpacity, uTime, uPhase, uIsActive;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float manhattan = abs(p.x) + abs(p.y);
+        float circle = length(p);
+        float breath = (uIsActive > 0.5 && uTime > 0.) ? 0.5 + 0.5 * sin(uTime * 1.745 + uPhase * 6.283185) : 0.5;
+        float halo = uIsActive > 0.5
+          ? (1.0 - smoothstep(0.32, 0.96, circle)) * (0.14 + 0.12 * breath)
+          : (1.0 - smoothstep(0.34, 0.76, circle)) * 0.12;
+        float aa = max(fwidth(manhattan), 0.04);
+        float coreFill = 1.0 - smoothstep(0.30 - aa, 0.30 + aa, manhattan);
+        float rimMask = (1.0 - smoothstep(0.44 - aa, 0.44 + aa, manhattan)) * (1.0 - coreFill);
+        vec3 col = mix(uColor, vec3(1.0), rimMask * 0.96);
+        float alpha = clamp(halo + coreFill * 0.98 + rimMask * 0.92, 0.0, 1.0) * uOpacity;
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+  const head = new THREE.Mesh(headGeo, headMat);
+  head.renderOrder = 4;
+  holder.add(baseRing, stem, head);
+  group.add(holder);
+  return { type, group: holder, baseRing, stem, head, opacity, headY: 0.08, ringRadius: 0.03 };
+}
+
+function buildMonumentSystem(projects: TopoProjectLayout[], terrain: Terrain, group: THREE.Group, targets: Target[],
+  beaconShared: BeaconSharedGeo) {
   const uAnchor = 0.78;
+  const ringGeo = beaconShared.ringGeo ??= ribbonGeometry(circleLoop(1, 0), true).geometry;
+  const discGeo = beaconShared.discGeo ??= new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2);
   for (const project of projects) {
     const { summit, slot, terminalHoverHeight } = project;
     const canopy = new THREE.Group(), opacity = { value: 1 }, canopyBreath = { value: 0 };
@@ -1557,81 +1495,82 @@ function buildMonumentSystem(projects: TopoProjectLayout[], terrain: Terrain, gr
 
     const count = project.milestones.filter(m => m.completed).length;
     const density = count <= 5 ? 1 : Math.max(0.55, 5 / count);
+    const nrm = new V3();
     for (const [index, m] of project.milestones.entries()) {
       const peak = new THREE.Group();
+      const activeBeacon = m.active && !m.completed
+        ? createSurveyBeacon(terrain, group, "active", (index * 0.37 + slot * 0.21) % 1, beaconShared)
+        : undefined;
       const monument: Monument = {
         body: peak, opacity: { value: 0 }, active: m.active && !m.completed,
-        anchorY: m.completed ? MIDDLE_LIFT : INCOMPLETE_LIFT,
-        topY: m.completed ? INNER_LIFT : INCOMPLETE_LIFT, radius: 0.085,
+        anchorY: INCOMPLETE_LIFT,
+        topY: INCOMPLETE_LIFT, radius: 0.062,
       };
       group.add(peak);
-      targets.push({ project, site: m, node: m.node, monument });
-      const color = m.completed ? 0x3b4a59 : m.blocked ? 0x9a3412 : m.active ? 0x7c4724 : 0x7c8fa1;
-      const radius = m.completed ? 0.018 : m.blocked ? 0.020 : m.active ? 0.012 : 0.016;
-      const geometry = new THREE.CircleGeometry(radius, 32).rotateX(-Math.PI / 2);
-      const core = new THREE.Mesh(geometry,
-        new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false, toneMapped: false, fog: false }));
-      core.position.y = radius * 0.65;
-      core.renderOrder = 3;
-      peak.add(core);
+      targets.push({ project, site: m, node: m.node, monument, beacon: activeBeacon });
 
-      const sample = new V3();
-      const ground = (p: THREE.Vector3) => terrain.height(sample.addVectors(peak.position, p)) - peak.position.y;
-      const ring = (r: number, baseLift: number, ink: number, width: number, alpha: number) => {
-        const points = circleLoop(r, 0);
-        const rim = hairline(terrain, monument.opacity, ribbonGeometry(points, true).geometry, ink, width, alpha, 1 + baseLift);
-        peak.add(rim);
-        return () => {
-          let maxGround = -Infinity;
-          for (const p of points) maxGround = Math.max(maxGround, ground(p));
-          // Move the entire horizontal ring, leaving its vertices and tangents untouched.
-          rim.position.y = Math.max(baseLift, maxGround + 0.014);
-          return rim.position.y;
-        };
-      };
-      let surface: string | undefined;
-      if (!m.completed) {
-        const single = ring(0.062, INCOMPLETE_LIFT, m.active ? 0x9a653d : color, 0.78, 0.68);
-        monument.updatePeak = key => {
-          core.material.opacity = monument.opacity.value;
-          if (!peak.visible || surface === key) return;
-          surface = key;
-          core.position.y = monument.anchorY = monument.topY = single();
-        };
-        continue;
+      const color = m.completed ? 0x3b4a59 : m.blocked ? 0xa63d2f : m.active ? 0xb87333 : 0x7c8fa1;
+      const ringAlpha = m.completed ? 0.62 : m.blocked ? 0.66 : m.active ? 0.50 : 0.45;
+      const rim = hairline(terrain, monument.opacity, ringGeo, color, m.completed ? 0.90 : 0.78, ringAlpha, 2);
+      peak.add(rim);
+
+      let coreHalo: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | undefined;
+      let coreDot: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | undefined;
+      if (m.completed || m.blocked) {
+        coreHalo = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({
+          color: 0xffffff, transparent: true, depthWrite: false, toneMapped: false, fog: false,
+        }));
+        coreHalo.renderOrder = 3;
+        coreDot = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({
+          color, transparent: true, depthWrite: false, toneMapped: false, fog: false,
+        }));
+        coreDot.renderOrder = 4;
+        peak.add(coreHalo, coreDot);
       }
-      const outer = ring(OUTER_RADIUS, 0.026, 0x3b4a59, 0.90, 0.68);
-      const middle = ring(0.054, MIDDLE_LIFT, 0x496278, 0.78, 0.56);
-      const inner = ring(0.032, INNER_LIFT, 0x496278, 0.70, 0.48);
-      const contact = ring(0.084, 0.008, 0x496278, 0.88, 0.09);
+
       const azimuth = Math.atan2(m.z - summit.z, m.x - summit.x);
-      const anchor = circlePoint(canopyRadius(uAnchor), lerp(yTip, yBrim, uAnchor), azimuth);
       const pulse = (index * 0.61803398875 + slot * 0.37) % 1;
-      const strand = (wisp: boolean) => silkFilament(terrain, group, peak, canopy, anchor, opacity, canopyBreath, pulse, density, finished, wisp);
-      const primary = strand(false), companion = strand(true);
+      const anchor = m.completed ? circlePoint(canopyRadius(uAnchor), lerp(yTip, yBrim, uAnchor), azimuth) : undefined;
+      const primary = m.completed && anchor
+        ? silkFilament(terrain, group, peak, canopy, anchor, opacity, canopyBreath, pulse, density, finished)
+        : undefined;
+      const peelPoint = new V3();
+      const tangentVec = new V3();
       const sign = index % 2 ? -1 : 1;
-      const tangents = [sign, -sign].map(side => [0.40, 0.52].map(delta =>
-        circlePoint(OUTER_RADIUS, 0, azimuth + side * (Math.PI / 2 + delta + pulse * 0.24))));
-      const higherGround = (pair: THREE.Vector3[]) => Math.max(ground(pair[0]), ground(pair[1]));
-      let peel = tangents[0];
+      let surface: string | undefined;
+
       monument.updatePeak = key => {
-        core.material.opacity = monument.opacity.value;
-        let rebuild = false;
-        // In overview the rings disappear, but both strands still need the cleared outer height.
-        if ((peak.visible || canopy.visible) && surface !== key) {
+        const px = terrain.uniforms.uPixelWorld.value;
+        const r = computeMarkerWorldScale(px, 7, 16, 0.056);
+        monument.radius = r;
+        const rebuild = (peak.visible || canopy.visible) && surface !== key;
+        if (rebuild) {
           surface = key;
-          rebuild = true;
-          const ringY = outer();
-          monument.anchorY = middle();
-          monument.topY = Math.max(ringY, monument.anchorY, inner(), contact());
-          if (higherGround(peel) > ringY - 0.026) {
-            peel = higherGround(tangents[0]) <= higherGround(tangents[1]) ? tangents[0] : tangents[1];
+          terrain.normal(m, nrm);
+          rim.quaternion.setFromUnitVectors(UP_VEC, nrm);
+          const edgeClear = Math.max(0, 0.016 * (1 - nrm.y));
+          rim.position.copy(nrm).multiplyScalar(0.014 + edgeClear);
+          if (coreHalo && coreDot) {
+            coreHalo.quaternion.copy(rim.quaternion);
+            coreDot.quaternion.copy(rim.quaternion);
+            coreHalo.position.copy(nrm).multiplyScalar(0.017 + edgeClear);
+            coreDot.position.copy(nrm).multiplyScalar(0.019 + edgeClear);
           }
-          peel[0].y = peel[1].y = ringY;
         }
-        const side = peel === tangents[0] ? sign : -sign;
-        primary(peel[0], side, rebuild);
-        companion(peel[1], side, rebuild);
+        rim.scale.setScalar(r);
+        if (coreHalo && coreDot) {
+          coreHalo.scale.setScalar(r * 0.34);
+          coreDot.scale.setScalar(r * 0.24);
+          coreHalo.material.opacity = monument.opacity.value * 0.92;
+          coreDot.material.opacity = monument.opacity.value;
+        }
+        monument.anchorY = activeBeacon ? activeBeacon.headY : rim.position.y;
+        monument.topY = activeBeacon ? activeBeacon.headY : rim.position.y;
+        if (primary) {
+          tangentVec.set(Math.cos(azimuth), 0, Math.sin(azimuth)).applyQuaternion(rim.quaternion).multiplyScalar(r);
+          peelPoint.copy(rim.position).add(tangentVec);
+          primary(peelPoint, sign, rebuild);
+        }
       };
     }
   }
@@ -1639,10 +1578,6 @@ function buildMonumentSystem(projects: TopoProjectLayout[], terrain: Terrain, gr
 
 function statusPins(project: TopoProjectLayout) {
   return project.pins.filter(({ node }) => node.id !== project.terminalNode?.id && !project.milestones.some(m => m.id === node.id));
-}
-
-function activeMilestones(project: TopoProjectLayout) {
-  return project.milestones.filter(m => m.active && !m.completed);
 }
 
 function buildEntryRings(projects: TopoProjectLayout[], terrain: Terrain, group: THREE.Group) {
@@ -1680,6 +1615,17 @@ function buildEntryRings(projects: TopoProjectLayout[], terrain: Terrain, group:
   group.add(rings);
 }
 
+interface SurveyBeacon {
+  type: "active" | "blocked";
+  group: THREE.Group;
+  baseRing: THREE.Mesh;
+  stem: THREE.Mesh;
+  head: THREE.Mesh;
+  opacity: { value: number };
+  headY: number;
+  ringRadius: number;
+  surfaceKey?: string;
+}
 interface Monument {
   body: THREE.Group;
   active?: boolean;
@@ -1694,12 +1640,7 @@ interface Target {
   project: TopoProjectLayout;
   site: XZ;
   node?: ProgressNode;
-  pin?: { type: "active"; bead?: never } | {
-    type: "blocked";
-    bead: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
-    halo: THREE.Mesh;
-    opacity: { value: number };
-  };
+  beacon?: SurveyBeacon;
   zenith?: THREE.Mesh;
   monument?: Monument;
 }
@@ -1731,20 +1672,11 @@ function disposeTree(root: THREE.Object3D) {
   root.clear();
 }
 
-const blockedLoop = circleLoop(0.054, 0);
-
-function dashedHaloGeometry() {
-  const dashed = ribbonGeometry(blockedLoop, true).geometry;
-  // Eight level dashes, each covering seven of twelve ribbon segments.
-  dashed.setIndex(Array.from(dashed.index!.array).filter((_, i) => i % (12 * 6) < 7 * 6));
-  return dashed;
-}
-
-function surveyMarks(projects: TopoProjectLayout[], terrain: Terrain, group: THREE.Group) {
+function surveyMarks(projects: TopoProjectLayout[], terrain: Terrain, group: THREE.Group,
+  beaconShared: BeaconSharedGeo) {
   const targets: Target[] = [];
   if (!projects.length) return targets;
   const bead = new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2);
-  let dashed: THREE.BufferGeometry | undefined;
   for (const project of projects) {
     const zenith = new THREE.Mesh(bead, new THREE.MeshBasicMaterial({
       color: 0x2b3440, transparent: true, depthWrite: false, toneMapped: false, fog: false,
@@ -1753,20 +1685,10 @@ function surveyMarks(projects: TopoProjectLayout[], terrain: Terrain, group: THR
     group.add(zenith);
     targets.push({ project, site: project.centre }, { project, site: project.summit, zenith });
     for (const site of project.landmarks) targets.push({ project, site, node: site.node });
-    for (const site of statusPins(project)) {
-      if (site.type === "active") {
-        targets.push({ project, site, pin: { type: "active" }, node: site.node });
-        continue;
-      }
-      const opacity = { value: 1 };
-      const tip = new THREE.Mesh(bead, new THREE.MeshBasicMaterial({
-        color: 0x8f3a24,
-        depthTest: true, toneMapped: false, transparent: true, fog: false,
-      }));
-      tip.renderOrder = 2;
-      const halo = hairline(terrain, opacity, dashed ??= dashedHaloGeometry(), 0x8f3a24, 0.68, 0.74, 1);
-      group.add(tip, halo);
-      targets.push({ project, site, pin: { type: "blocked", bead: tip, halo, opacity }, node: site.node });
+    for (const [i, site] of statusPins(project).entries()) {
+      const phase = (i * 0.61803398875 + project.slot * 0.31) % 1;
+      const beacon = createSurveyBeacon(terrain, group, site.type, phase, beaconShared);
+      targets.push({ project, site, beacon, node: site.node });
     }
   }
   return targets;
@@ -1843,16 +1765,21 @@ export class TopographySceneController {
   private focusKey = "";
   private overlayKey = "";
   private threads?: THREE.Mesh;
-  private updateBrooks?: ReturnType<typeof buildDependencyBrooks>;
   private focused?: TopoProjectLayout;
   private targets: Target[] = [];
   private hovered?: Target;
   private selected?: string;
   private pendingCard?: string;
-  private arcCode?: string;
+  private arcKey?: string;
   private command?: number;
   private down?: { x: number; y: number; id: number; dragged: boolean };
   private lastOverviewLabelAlpha = 1;
+  private reanchoring = false;
+  private readonly reanchorRay = new THREE.Raycaster();
+  private readonly reanchorPlane = new THREE.Plane(UP_VEC, 0);
+  private readonly reanchorNdc = new V2(0, 0);
+  private readonly zoomNdc = new V2(0, 0);
+  private readonly beaconNormal = new V3();
 
   constructor(private host: HTMLElement, private projection: Projection) {
     this.canvas.className = "vl-topo-canvas";
@@ -1866,9 +1793,12 @@ export class TopographySceneController {
     this.focusGround.frustumCulled = false;
     this.focusGround.renderOrder = -1;
     this.scene.add(this.ground, this.focusGround, this.overlay, this.arcs);
+    // Capture-phase hook runs before OrbitControls caches spherical coordinates on pointerdown.
+    this.canvas.addEventListener("pointerdown", this.onPointerDownCapture, { capture: true, signal: this.events.signal });
     Object.assign(this.controls, {
       minPolarAngle: degToRad(44), maxPolarAngle: degToRad(72), enableDamping: true,
       dampingFactor: 0.11, rotateSpeed: 0.6, enableZoom: false,
+      screenSpacePanning: false,
       touches: { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.PAN },
     });
     this.controls.addEventListener("start", this.interrupt);
@@ -1886,6 +1816,50 @@ export class TopographySceneController {
     host.appendChild(this.canvas);
     this.observer.observe(host);
     this.resize();
+  }
+
+  private onPointerDownCapture = (e: PointerEvent) => {
+    if (this.props?.landingActive || this.flight) return;
+    if (e.button === 0 && e.pointerType !== "touch") {
+      this.reanchorPivot();
+    } else if (e.pointerType === "touch" && this.pinchTracker.size === 0) {
+      this.reanchorPivot();
+    }
+  };
+
+  private reanchorPivot() {
+    if (this.reportedScope !== "project" || !this.focused || this.flight || this.props?.landingActive) return;
+    this.camera.updateMatrixWorld();
+    this.reanchorRay.setFromCamera(this.reanchorNdc, this.camera);
+    const ray = this.reanchorRay.ray;
+    const hit = this.point;
+    const box = this.focused.focusBox;
+    const ready = this.isFocusReady(this.focused.project.id);
+    let found = false;
+    if (ready && this.terrain.focus) {
+      this.localRay.copy(ray);
+      found = this.terrain.focus.intersect(this.localRay, this.terrain.uniforms.uReliefMix.value, hit);
+    }
+    if (!found) {
+      const refY = this.terrain.height(this.controls.target, ready ? 1 : 0);
+      this.reanchorPlane.constant = -refY;
+      if (!ray.intersectPlane(this.reanchorPlane, hit)) return;
+      hit.y = this.terrain.height(hit, ready ? 1 : 0);
+    }
+    hit.x = clamp(hit.x, box.cx - box.size * 0.48, box.cx + box.size * 0.48);
+    hit.z = clamp(hit.z, box.cz - box.size * 0.48, box.cz + box.size * 0.48);
+    const dist = this.orbitDistance();
+    const { target, cameraPos } = computeOrthographicReanchor(
+      [this.camera.position.x, this.camera.position.y, this.camera.position.z],
+      [this.controls.target.x, this.controls.target.y, this.controls.target.z],
+      [hit.x, hit.y, hit.z],
+      dist,
+    );
+    // Keep damping untouched so residual angular velocity never flushes into a single-frame snap.
+    this.reanchoring = true;
+    this.controls.target.set(target[0], target[1], target[2]);
+    this.camera.position.set(cameraPos[0], cameraPos[1], cameraPos[2]);
+    this.reanchoring = false;
   }
 
   private pageHidden = typeof document !== "undefined" && document.hidden;
@@ -1922,40 +1896,6 @@ export class TopographySceneController {
     const reliefKey = JSON.stringify([p.ridges.map(ridgeRelief),
       p.knolls.map(k => k.completion), p.cards.map(c => c.knollHeight)]);
     return { structKey, reliefKey, cacheKey: `${structKey}|${reliefKey}` };
-  }
-
-  private syncPulses() {
-    if (!this.layout) return;
-    const u = this.terrain.uniforms;
-    const weights = u.uPulseWeights.value;
-    weights.fill(0);
-    const buildQueue = (project: TopoProjectLayout) => [
-      ...statusPins(project).filter(p => p.type === "active"),
-      ...activeMilestones(project),
-    ].sort((a, b) => Number(b.node.status === "active") - Number(a.node.status === "active")
-      || b.node.priority - a.node.priority || a.node.id.localeCompare(b.node.id));
-    let i = 0;
-    if (this.focused) {
-      const fQueue = buildQueue(this.focused);
-      const reserve = Math.min(5, fQueue.length);
-      for (let k = 0; k < reserve && i < weights.length; k++, i++) {
-        u.uPulseCenters.value[i].set(fQueue[k].x, fQueue[k].z);
-        weights[i] = fQueue[k].node.status === "active" ? 1 : 0.6;
-      }
-    }
-    const others = this.layout.projects.filter(p => p !== this.focused).map(buildQueue);
-    for (let round = 0; i < weights.length; round++) {
-      let added = false;
-      for (const queue of others) {
-        const p = queue[round];
-        if (!p) continue;
-        u.uPulseCenters.value[i].set(p.x, p.z);
-        weights[i] = p.node.status === "active" ? 1 : 0.6;
-        added = true;
-        if (++i === weights.length) break;
-      }
-      if (!added) break;
-    }
   }
 
   private putFocusPool(cacheKey: string, field: FocusField) {
@@ -2010,9 +1950,8 @@ export class TopographySceneController {
     this.focusReadyProjectId = project.project.id;
     this.terrain.uniforms.uSlot.value = project.slot;
     this.invalidatePoseCache();
-    this.syncPulses();
     this.pillsDirty = true;
-    this.arcCode = undefined;
+    this.arcKey = undefined;
     this.invalidate();
   }
 
@@ -2373,13 +2312,35 @@ export class TopographySceneController {
         }
       } else {
         this.zoomLatch = null;
-        if (this.focused && this.terrain.uniforms.uCursorActive.value > 0.5) {
-          const u = this.terrain.uniforms;
+        if (this.focused) {
           const b = this.focused.focusBox;
-          const tx = clamp(u.uCursorXZ.value.x, b.cx - b.size * 0.48, b.cx + b.size * 0.48);
-          const tz = clamp(u.uCursorXZ.value.y, b.cz - b.size * 0.48, b.cz + b.size * 0.48);
-          const gain = Math.min(0.24, (1 - nextSpan / prevSpan) * 1.1);
-          shiftTarget(tx, this.controls.target.y, tz, gain);
+          const ready = this.isFocusReady(this.focused.project.id);
+          this.zoomNdc.set(px * 2 / rect.width - 1, 1 - py * 2 / rect.height);
+          this.reanchorRay.setFromCamera(this.zoomNdc, this.camera);
+          let tx = this.controls.target.x;
+          let ty = this.controls.target.y;
+          let tz = this.controls.target.z;
+          let gotHit = false;
+          if (ready && this.terrain.focus) {
+            this.localRay.copy(this.reanchorRay.ray);
+            if (this.terrain.focus.intersect(this.localRay, this.terrain.uniforms.uReliefMix.value, this.surfaceHit)) {
+              tx = clamp(this.surfaceHit.x, b.cx - b.size * 0.48, b.cx + b.size * 0.48);
+              tz = clamp(this.surfaceHit.z, b.cz - b.size * 0.48, b.cz + b.size * 0.48);
+              ty = this.surfaceHit.y;
+              gotHit = true;
+            }
+          }
+          if (!gotHit && this.terrain.uniforms.uCursorActive.value > 0.5) {
+            const u = this.terrain.uniforms;
+            tx = clamp(u.uCursorXZ.value.x, b.cx - b.size * 0.48, b.cx + b.size * 0.48);
+            tz = clamp(u.uCursorXZ.value.y, b.cz - b.size * 0.48, b.cz + b.size * 0.48);
+            ty = this.terrain.height({ x: tx, z: tz }, ready ? 1 : 0);
+            gotHit = true;
+          }
+          if (gotHit) {
+            const gain = Math.min(0.24, (1 - nextSpan / prevSpan) * 1.1);
+            shiftTarget(tx, ty, tz, gain);
+          }
         }
       }
     } else {
@@ -2514,7 +2475,7 @@ export class TopographySceneController {
     this.pendingCard = undefined;
     this.clearHover();
     this.pillsDirty = true;
-    this.arcCode = undefined;
+    this.arcKey = undefined;
     this.invalidate();
   }
 
@@ -2576,7 +2537,7 @@ export class TopographySceneController {
       this.terrain.growth.value = this.motion.matches ? 1 : 0;
       this.invalidatePoseCache();
       this.pillsDirty = true;
-      this.arcCode = undefined;
+      this.arcKey = undefined;
       this.invalidate();
     };
     // Transferred shape buffers may be detached. Rebuild inputs from the current layout.
@@ -2674,7 +2635,7 @@ export class TopographySceneController {
         p.project.id, p.slot, p.terminalState, canopyTiers(p), p.terminalHoverHeight, p.entry, p.summit, p.routes[0].points,
         p.milestones.map(m => [m.id, m.x, m.z, m.completed, m.active, m.blocked]),
         p.landmarks.map(l => [l.node.id, l.node.cardKind, l.x, l.z]),
-        p.pins.map(pin => [pin.node.id, pin.type, pin.x, pin.z]), p.brooks,
+        p.pins.map(pin => [pin.node.id, pin.type, pin.x, pin.z]),
       ]));
       const overlayChanged = macroChanged || overlayKey !== this.overlayKey;
       if (!progressOnlyChanged && (macroChanged || reliefKey !== this.reliefKey)) {
@@ -2687,11 +2648,11 @@ export class TopographySceneController {
       if (overlayChanged) {
         // Keep the current shader programs referenced until their replacements have drawn.
         for (const child of [...this.overlay.children]) this.retired.add(child);
+        const beaconShared: BeaconSharedGeo = {};
         this.threads = buildHairlineRoutes(layout.projects, this.terrain, this.overlay);
-        this.updateBrooks = buildDependencyBrooks(layout.projects, this.terrain, this.overlay);
         buildEntryRings(layout.projects, this.terrain, this.overlay);
-        this.targets = surveyMarks(layout.projects, this.terrain, this.overlay);
-        buildMonumentSystem(layout.projects, this.terrain, this.overlay, this.targets);
+        this.targets = surveyMarks(layout.projects, this.terrain, this.overlay, beaconShared);
+        buildMonumentSystem(layout.projects, this.terrain, this.overlay, this.targets, beaconShared);
         this.overlayKey = overlayKey;
       } else {
         for (const t of this.targets) {
@@ -2713,12 +2674,9 @@ export class TopographySceneController {
           if (idx) this.hovered = { project: focused, site: focused.cards[idx - 1], node: focused.cards[idx - 1].node };
         }
       }
-      this.syncPulses();
       this.pillsDirty = true;
-      this.arcCode = undefined;
+      this.arcKey = undefined;
       disposeTree(this.arcs);
-    } else if (focusChanged) {
-      this.syncPulses();
     }
     if (scopeChanged || cmd || focusChanged || structureChanged) this.clearHover();
     if (first) {
@@ -2833,6 +2791,20 @@ export class TopographySceneController {
     }, 220);
   }
   private cameraChanged = () => {
+    if (this.reanchoring) return;
+    if (!this.flight && this.focused && this.reportedScope === "project") {
+      const b = this.focused.focusBox;
+      const cx = clamp(this.controls.target.x, b.cx - b.size * 0.48, b.cx + b.size * 0.48);
+      const cz = clamp(this.controls.target.z, b.cz - b.size * 0.48, b.cz + b.size * 0.48);
+      if (cx !== this.controls.target.x || cz !== this.controls.target.z) {
+        const dx = cx - this.controls.target.x;
+        const dz = cz - this.controls.target.z;
+        this.controls.target.x = cx;
+        this.controls.target.z = cz;
+        this.camera.position.x += dx;
+        this.camera.position.z += dz;
+      }
+    }
     this.invalidate();
     this.pillsDirty = true;
     if (this.flight || !this.focused || !this.lastTime) return;
@@ -2941,11 +2913,15 @@ export class TopographySceneController {
 
   private anchor(target: Target, point: THREE.Vector3) {
     const p = target.site;
-    if (target.monument) {
+    if (target.beacon) {
+      point.copy(target.beacon.group.position);
+      point.y += target.beacon.headY;
+    } else if (target.monument) {
       point.copy(target.monument.body.position);
       point.y += target.monument.anchorY * target.monument.body.scale.y;
-    } else if (target.pin?.bead) point.copy(target.pin.bead.position);
-    else point.set(p.x, this.terrain.height(p) + (target.pin ? 0.025 : 0), p.z);
+    } else {
+      point.set(p.x, this.terrain.height(p), p.z);
+    }
     return point;
   }
 
@@ -2958,12 +2934,14 @@ export class TopographySceneController {
     const ray = this.raycaster.ray, project = this.focused;
     let hit: Target | undefined, closest = Infinity;
     for (const t of this.targets) {
-      if (project && (t.project !== project || !t.node || !(t.pin || t.monument))) continue;
-      if (t.monument && !t.monument.body.visible) continue;
+      if (project && (t.project !== project || !t.node || !(t.beacon || t.monument))) continue;
+      if (t.monument && !t.monument.body.visible && !t.beacon?.group.visible) continue;
       this.anchor(t, this.sphere.center);
-      this.sphere.radius = t.monument ? Math.max(t.monument.radius * t.monument.body.scale.x, 7 * u.uPixelWorld.value) :
-        project ? Math.max(t.pin?.type === "active" ? 0.042 : 0.065, 7 * u.uPixelWorld.value) :
-        t.node ? Math.max(0.135, 10 * u.uPixelWorld.value) : t.project.basinRadius * 0.78;
+      this.sphere.radius = t.beacon
+        ? Math.max(t.beacon.ringRadius * 0.9, 9 * u.uPixelWorld.value)
+        : t.monument
+          ? Math.max(t.monument.radius * t.monument.body.scale.x, 7 * u.uPixelWorld.value)
+          : t.node ? Math.max(0.135, 10 * u.uPixelWorld.value) : t.project.basinRadius * 0.78;
       // The wide brim projects beyond the central hit sphere at shallow camera angles.
       const crossing = ray.intersectSphere(this.sphere, this.point)
         ?? (t.monument?.canopy ? this.raycaster.intersectObject(t.monument.body)[0]?.point : undefined);
@@ -2988,28 +2966,66 @@ export class TopographySceneController {
     if (card) return { project, site: card, node: card.node };
   }
 
+  private addRibbonArc(points: THREE.Vector3[], colorHex: number, width: number, alpha: number, edgeFade: number) {
+    const { uViewport, uDpr } = this.terrain.uniforms;
+    const ribbon = ribbonGeometry(points, false);
+    const mesh = new THREE.Mesh(ribbon.geometry, new THREE.ShaderMaterial({
+      ...porcelainMatte,
+      uniforms: {
+        uViewport, uDpr,
+        uColor: { value: new THREE.Color().setHex(colorHex, THREE.LinearSRGBColorSpace) },
+        uWidth: { value: width },
+        uAlpha: { value: alpha },
+        uEdgeFade: { value: edgeFade },
+      },
+      vertexShader: screenRibbon + `
+        uniform float uWidth;
+        void main() { stroke(uWidth); }
+      `,
+      fragmentShader: ribbonEdge + `
+        uniform vec3 uColor;
+        uniform float uAlpha, uEdgeFade;
+        void main() {
+          float endFade = uEdgeFade > 0.001
+            ? smoothstep(0., uEdgeFade, vStrip.x) * (1. - smoothstep(1. - uEdgeFade, 1., vStrip.x))
+            : 1.;
+          gl_FragColor = vec4(uColor, uAlpha * endFade * feather());
+        }
+      `,
+    }));
+    mesh.renderOrder = 3;
+    this.arcs.add(mesh);
+  }
+
   private drawArcs() {
     const project = this.focused, f = this.terrain.focus;
     const u = this.terrain.uniforms;
     if (!project || !f || !this.isFocusReady(project.project.id)) {
       u.uHasHoverSdf.value = 0;
-      if (this.arcCode !== undefined) {
-        this.arcCode = undefined;
+      if (this.arcKey !== undefined) {
+        this.arcKey = undefined;
         disposeTree(this.arcs);
       }
       return;
     }
     const index = (id?: string | null) => id && project ? f.cardIndex.get(id) ?? 0 : 0;
-    const active = index(this.hovered?.node?.id) || index(this.selected);
-    const card = project?.cards[active - 1];
+    const hoveredId = this.hovered?.node?.id;
+    const selectedId = this.selected;
+    const hoveredIdx = index(hoveredId);
+    const selectedIdx = index(selectedId);
+    const hoverOverridesSelected = Boolean(hoveredIdx && hoveredId !== selectedId);
+    const active = hoverOverridesSelected ? hoveredIdx : (selectedIdx || hoveredIdx);
+    const card = project.cards[active - 1];
+    const arcMode = hoverOverridesSelected ? "hover" : selectedIdx ? "selected" : hoveredIdx ? "hover" : "none";
+    const nextArcKey = card ? `${card.id}|${arcMode}` : "";
     u.uHasHoverSdf.value = card ? 1 : 0;
-    if (project && card) f.bakeHover(project, active, index(card.parentId));
+    if (card) f.bakeHover(project, active, index(card.parentId));
     const mix = u.uReliefMix.value;
-    if (this.arcCode === card?.id && Math.abs(mix - this.lastLineageReliefMix) <= 0.03) return;
-    this.arcCode = card?.id;
+    if (this.arcKey === nextArcKey && Math.abs(mix - this.lastLineageReliefMix) <= 0.03) return;
+    this.arcKey = nextArcKey;
     this.lastLineageReliefMix = mix;
     disposeTree(this.arcs);
-    if (!project || !card) return;
+    if (!card) return;
 
     const chain: THREE.Vector3[] = [];
     const seen = new Set<string>();
@@ -3024,45 +3040,57 @@ export class TopographySceneController {
       const line: THREE.Vector3[] = [];
       // Sample each span separately so the filament passes through every ancestor exactly.
       for (let i = 1; i < chain.length; i++) {
-        const steps = Math.max(16, Math.ceil(chain[i].distanceTo(chain[i - 1]) / 0.012));
+        const steps = Math.max(16, Math.ceil(chain[i].distanceTo(chain[i - 1]) / 0.016));
         for (let j = i === 1 ? 0 : 1; j <= steps; j++) {
           const point = path.getPoint((i - 1 + j / steps) / (chain.length - 1));
-          point.y = this.terrain.height(point, 1) + 0.028;
+          point.y = this.terrain.height(point, 1) + 0.024;
           line.push(point);
         }
       }
-      this.arcs.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(line),
-        new THREE.LineBasicMaterial({ color: 0x1d232b, transparent: true, opacity: 0.68, depthWrite: false, toneMapped: false })));
+      this.addRibbonArc(line, 0x355b75, 1.35, 0.68, 0.06);
     }
+
+    // 1A: Only render cross-dependency arcs in locked selected state (never on hover).
+    if (arcMode !== "selected") return;
 
     const endpoint = (id: string) => {
       const p = project.cardSites.get(id)!;
-      const target = this.targets.find(t => t.project === project && t.monument && t.node?.id === id);
-      const lift = target?.monument?.anchorY ?? PIN_LIFT;
+      const target = this.targets.find(t => t.project === project && t.node?.id === id && (t.beacon || t.monument));
+      const lift = target?.beacon ? target.beacon.headY : (target?.monument?.anchorY ?? 0.032);
       return new V3(p.x, this.terrain.height(p, 1) + lift, p.z);
     };
     const frontier = this.props.pulse?.projects.find(p => p.projectId === project.project.id)?.frontierCards;
-    const isActive = (id: string) => {
+    const isPriority = (id: string) => {
       const { status } = project.cards[index(id) - 1].node;
-      return status === "active" || (status === "ready" && frontier?.some(c => c.code === id));
+      return status === "active" || status === "error" || status === "blocked"
+        || (status === "ready" && Boolean(frontier?.some(c => c.code === id)));
     };
-    let count = 0;
-    for (const e of project.crossDeps) {
-      if (card.id !== e.source && card.id !== e.target) continue;
+    const rank = (e: { source: string; target: string }) => {
+      const other = e.source === card.id ? e.target : e.source;
+      const otherNode = project.cards[index(other) - 1]?.node;
+      const tierScore = isPriority(e.source) || isPriority(e.target) ? 2 : otherNode?.cardKind === "MILESTONE" ? 1 : 0;
+      const a = project.cardSites.get(e.source)!;
+      const b = project.cardSites.get(e.target)!;
+      return { e, tierScore, dist: Math.hypot(a.x - b.x, a.z - b.z) };
+    };
+    const chosen = project.crossDeps
+      .filter(e => card.id === e.source || card.id === e.target)
+      .map(rank)
+      .sort((a, b) => b.tierScore - a.tierScore || a.dist - b.dist)
+      .slice(0, 6);
+
+    for (const { e, tierScore, dist } of chosen) {
       const a = endpoint(e.source), b = endpoint(e.target);
       const mid = a.clone().lerp(b, 0.5);
-      mid.y = Math.max(a.y, b.y) + 0.68;
-      for (let i = 1; i < 96; i++) {
-        const t = i / 96, q = this.point.lerpVectors(a, b, t);
+      mid.y = Math.max(a.y, b.y) + clamp(0.18 + 0.16 * dist, 0.20, 0.44);
+      for (let i = 1; i < 48; i++) {
+        const t = i / 48, q = this.point.lerpVectors(a, b, t);
         const h = this.terrain.height(q, 1);
         mid.y = Math.max(mid.y, (h + 0.032 - (1 - t) ** 2 * a.y - t * t * b.y) / (2 * t * (1 - t)));
       }
       const path = new THREE.QuadraticBezierCurve3(a, mid, b);
-      const activeEdge = isActive(e.source) || isActive(e.target);
-      this.arcs.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(path.getPoints(96)),
-        new THREE.LineBasicMaterial({ color: activeEdge ? 0x3e5a72 : 0x5a768c, transparent: true,
-          opacity: activeEdge ? 0.52 : 0.46, depthWrite: false, toneMapped: false })));
-      if (++count === 24) break;
+      const activeEdge = tierScore === 2;
+      this.addRibbonArc(path.getPoints(64), activeEdge ? 0x3e5a72 : 0x5a768c, activeEdge ? 1.15 : 0.95, activeEdge ? 0.58 : 0.42, 0.10);
     }
   }
 
@@ -3080,7 +3108,7 @@ export class TopographySceneController {
     }
     const u = this.terrain.uniforms, zoom = u.uZoomScale.value;
     const local = smoothstep(zoom, 1.35, 3.4);
-    const markers = new Map(this.targets.filter(t => t.project === project && t.node && (t.pin || t.monument?.body.visible))
+    const markers = new Map(this.targets.filter(t => t.project === project && t.node && (t.beacon || t.monument?.body.visible))
       .map(t => [t.node!.id, t]));
     const candidates: (PinProjection & { score: number; markY: number })[] = [];
     for (const site of project.cards) {
@@ -3095,9 +3123,9 @@ export class TopographySceneController {
         q.project(this.camera);
       }
       const x = (q.x + 1) * this.width / 2, y = (1 - q.y) * this.height / 2;
-      const kind = node.cardKind === "TERMINAL" ? "terminal" : marker?.monument?.active ? "active" : marker?.pin?.type
+      const kind = node.cardKind === "TERMINAL" ? "terminal" : marker?.monument?.active ? "active" : marker?.beacon?.type
         ?? (node.cardKind === "MILESTONE" ? "milestone" : "card");
-      const gap = marker?.monument ? 8 + this.topGap(marker.monument) : 12;
+      const gap = marker?.beacon ? 10 : marker?.monument ? 8 + this.topGap(marker.monument) : 12;
       if (x < 24 || x > this.width - 24 || y - gap < 96 || y - gap > this.height - 96) continue;
       const priority = kind === "terminal" ? 6 : kind === "active" ? 5 : kind === "blocked" ? 4
         : kind === "milestone" ? 3 : 2 - tier;
@@ -3123,21 +3151,48 @@ export class TopographySceneController {
 
   private drawMarks() {
     const u = this.terrain.uniforms, mix = u.uFocusMix.value;
-    this.updateBrooks?.(this.focused);
+    const px = u.uPixelWorld.value;
     const fade = 1 - smoothstep(u.uZoomScale.value, 2.15, 3.35);
     const macroSurface = `${this.terrain.texture.version}/${Math.round(u.uGrowthMix.value * 20)}`;
     const focusSurface = `${macroSurface}/${this.terrain.focus?.texture.version ?? 0}/${Math.round(mix * 6)}/${Math.round(u.uReliefMix.value * 8)}`;
+    const beaconRingR = computeMarkerWorldScale(px, 5.5, 11, 0.032);
+    const beaconStemH = computeMarkerWorldScale(px, 16, 24, 0.095);
+    const beaconHeadSize = computeMarkerWorldScale(px, 16, 22, 0.072);
     for (const t of this.targets) {
       const isFocusedProject = t.project.slot === u.uSlot.value;
+      const ground = this.terrain.height(t.site);
       if (t.zenith) {
         const scale = fade;
         t.zenith.visible = scale > 0.001;
         t.zenith.scale.setScalar(0.024 * scale);
-        t.zenith.position.set(t.site.x, this.terrain.height(t.site) + 0.014, t.site.z);
+        t.zenith.position.set(t.site.x, ground + 0.014, t.site.z);
+      }
+      if (t.beacon) {
+        const b = t.beacon;
+        const surfKey = isFocusedProject ? focusSurface : macroSurface;
+        b.group.position.set(t.site.x, ground, t.site.z);
+        if (b.surfaceKey !== surfKey) {
+          b.surfaceKey = surfKey;
+          this.terrain.normal(t.site, this.beaconNormal);
+          b.baseRing.quaternion.setFromUnitVectors(UP_VEC, this.beaconNormal);
+          // Clear ridges and curved slopes around the tangent ring so it never slices into rock.
+          const edgeClear = Math.max(0, 0.018 * (1 - this.beaconNormal.y));
+          b.baseRing.position.copy(this.beaconNormal).multiplyScalar(0.014 + edgeClear);
+        }
+        b.baseRing.scale.setScalar(beaconRingR);
+        b.stem.scale.set(1, beaconStemH, 1);
+        b.head.position.set(0, beaconStemH, 0);
+        b.head.scale.setScalar(beaconHeadSize);
+        b.headY = beaconStemH;
+        b.ringRadius = beaconRingR;
+        const dim = t.node && this.focused && !this.labeled.has(t.node.id)
+          ? smoothstep(u.uZoomScale.value, 2.2, 4.8)
+          : 0;
+        b.opacity.value = (isFocusedProject ? 1 : lerp(1, 0.62, mix)) * lerp(1, 0.72, dim);
+        b.group.visible = b.opacity.value > 0.01;
       }
       if (t.monument) {
         const { body, canopy, opacity, updatePeak } = t.monument;
-        const ground = this.terrain.height(t.site);
         body.position.set(t.site.x, ground, t.site.z);
         opacity.value = canopy
           ? (isFocusedProject ? lerp(0.74, 1, mix) : 0.74) * fade
@@ -3155,23 +3210,6 @@ export class TopographySceneController {
         }
         updatePeak?.(isFocusedProject ? focusSurface : macroSurface);
       }
-      const { site, pin } = t;
-      if (pin?.type !== "blocked") continue;
-      const { bead, halo } = pin;
-      const ground = this.terrain.height(site);
-      const radius = 0.015;
-      const dim = this.labeled.has(t.node!.id) ? 0 : smoothstep(u.uZoomScale.value, 1.85, 4);
-      bead.material.opacity = lerp(1, 0.68, dim);
-      bead.scale.setScalar(radius);
-      bead.position.set(site.x, ground + radius, site.z);
-      halo.visible = true;
-      let maxGround = -Infinity;
-      for (const p of blockedLoop) {
-        this.point.set(site.x + p.x, 0, site.z + p.z);
-        maxGround = Math.max(maxGround, this.terrain.height(this.point));
-      }
-      halo.position.set(site.x, Math.max(ground + radius, maxGround + 0.010), site.z);
-      pin.opacity.value = 1;
     }
     const projects = this.layout.projects;
     for (const label of u.uLabels.value) label.set(-500, -500);
@@ -3183,7 +3221,7 @@ export class TopographySceneController {
         const x = (v.x + 1) * this.width / 2;
         let top = (1 - v.y) * this.height / 2;
         for (const t of this.targets) {
-          if (t.project !== p || !(t.pin || t.monument?.canopy)) continue;
+          if (t.project !== p || !(t.beacon || t.monument?.canopy)) continue;
           const y = (1 - this.anchor(t, v).project(this.camera).y) * this.height / 2;
           top = Math.min(top, y - (t.monument ? this.topGap(t.monument) : 0));
         }
@@ -3203,11 +3241,10 @@ export class TopographySceneController {
   positionTooltip() {
     if (this.focused && this.hovered?.node) {
       const node = this.hovered.node;
-      const mark = this.targets.find(t => t.project === this.focused && t.monument?.body.visible && t.node?.id === node.id)
-        ?? this.targets.find(t => t.project === this.focused && t.pin && t.node?.id === node.id);
+      const mark = this.targets.find(t => t.project === this.focused && t.node?.id === node.id && (t.beacon?.group.visible || t.monument?.body.visible));
       const q = this.anchor(mark ?? this.hovered, this.projected).project(this.camera);
-      const radius = mark?.monument ? mark.monument.radius * mark.monument.body.scale.x
-        : mark?.pin ? (mark.pin.bead?.scale.x ?? 0.012) * 1.15 : 0;
+      const radius = mark?.beacon ? Math.max(mark.beacon.ringRadius * 0.45, 5 * this.terrain.uniforms.uPixelWorld.value)
+        : mark?.monument ? mark.monument.radius * mark.monument.body.scale.x : 0;
       this.projection.hover(node, this.cursor.x, this.cursor.y, radius ? {
         x: (q.x + 1) * this.width / 2, y: (1 - q.y) * this.height / 2, radius: radius / this.terrain.uniforms.uPixelWorld.value,
       } : undefined);
@@ -3233,14 +3270,14 @@ export class TopographySceneController {
     if (still && u.uTime.value !== 0) {
       u.uGrowthMix.value = 1;
       this.pillsDirty = true;
-      this.arcCode = undefined;
+      this.arcKey = undefined;
     }
     u.uTime.value = still ? 0 : u.uTime.value + dt;
     if (u.uGrowthMix.value < 1) {
       const t = clamp((now - this.growthStart) / 850, 0, 1);
       u.uGrowthMix.value = 1 - (1 - t) ** 3;
       this.pillsDirty = true;
-      this.arcCode = undefined;
+      this.arcKey = undefined;
     }
     const camera = this.camera;
     if (this.flight) {
@@ -3277,19 +3314,6 @@ export class TopographySceneController {
     const zoomScale = this.focused ? clamp(this.baseFocusSpan / Math.max(0.01, effectiveSpan), 0.65, 7.5) : 1;
     u.uZoomScale.value = zoomScale;
     u.uReliefMix.value = this.focused ? smoothstep(zoomScale, 1.38, 2.85) : 0;
-    if (this.focused && zoomScale < 3.35) {
-      // Shift the orthographic window without changing its span. Reserve the full
-      // breath so the camera never follows the tiny oscillation of the brim.
-      const { summit, terminalHoverHeight } = this.focused;
-      const y = this.terrain.baseHeight(summit) + terminalHoverHeight * CANOPY_BRIM + 0.008;
-      const brim = this.projected.set(summit.x, y, summit.z).applyMatrix4(camera.matrixWorldInverse);
-      const up = camera.matrixWorld.elements[5];
-      const top = brim.y + canopyRadius(1) * Math.sqrt(Math.max(0, 1 - up * up));
-      const offset = Math.max(0, top - effectiveSpan * (0.5 - 76 / this.height))
-        * u.uFocusMix.value * (1 - smoothstep(zoomScale, 2.4, 3.35));
-      camera.top += offset;
-      camera.bottom += offset;
-    }
     camera.updateProjectionMatrix();
     u.uLensRadius.value = 0.16 * effectiveSpan;
     if (this.focused) this.projection.scale(zoomScale);
@@ -3324,7 +3348,6 @@ export class TopographySceneController {
     window.clearTimeout(this.settleTimer);
     this.controls.dispose();
     this.targets = [];
-    this.updateBrooks = undefined;
     this.hovered = undefined;
     disposeTree(this.scene);
     disposeTree(this.retired);
