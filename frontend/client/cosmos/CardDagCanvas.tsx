@@ -55,8 +55,11 @@ type Palette = {
   upstream: string;
   downstream: string;
   dots: Record<NodeStatus, string>;
-  matchFills: Record<NodeStatus, string>;
+  softFills: Record<NodeStatus, string>;
+  focusFills: Record<NodeStatus, string>;
 };
+
+const CALM_STATUSES = new Set<NodeStatus>(["completed", "ready", "blocked", "canceled"]);
 
 const MIN_SCALE = 0.04;
 const MAX_SCALE = 2.4;
@@ -85,36 +88,41 @@ function readPalette(el: HTMLElement | null): Palette {
   const isLight = document.documentElement.getAttribute("data-theme") === "light";
   const cs = getComputedStyle(el || document.documentElement);
   const v = (k: string, d: string, l = d) => cs.getPropertyValue(k).trim() || (isLight ? l : d);
-  const surface2 = v("--surface-2", "#18181B", "#F4F4F5");
-  const text1 = v("--text-1", "#FAFAFA", "#09090B");
+  const text1 = v("--text-1", "#EEF1F5", "#1D232B");
   const dots: Record<NodeStatus, string> = {
-    completed: v("--dot-completed", "#10B981", "#059669"),
-    active: v("--dot-active", "#3B82F6", "#2563EB"),
-    ready: v("--dot-ready", "#E4E4E7", "#3F3F46"),
-    blocked: isLight ? "#64748B" : v("--dot-blocked", "#71717A", "#64748B"),
-    pending_approval: v("--dot-pending", "#F59E0B", "#D97706"),
-    needs_human_review: v("--dot-pending", "#F59E0B", "#D97706"),
-    error: v("--dot-error", "#EF4444", "#DC2626"),
-    canceled: isLight ? "#A1A1AA" : v("--dot-canceled", "#52525B", "#A1A1AA"),
+    completed: v("--dot-completed", "#4FA893", "#2F7D6D"),
+    active: v("--dot-active", "#7EA6C2", "#4A6B82"),
+    ready: v("--dot-ready", "#EEF1F5", "#434D5A"),
+    blocked: isLight ? "#5A6673" : v("--dot-blocked", "#7C8798", "#5A6673"),
+    pending_approval: v("--dot-pending", "#DFA55B", "#B87333"),
+    needs_human_review: v("--dot-pending", "#DFA55B", "#B87333"),
+    error: v("--dot-error", "#D96B5A", "#A63D2F"),
+    canceled: isLight ? "#98A2B2" : v("--dot-canceled", "#5A6673", "#98A2B2"),
   };
-  const tintT = isLight ? 0.28 : 0.24;
-  const matchFills = {} as Record<NodeStatus, string>;
+  const baseBg = isLight ? "#FFFFFF" : "#13161B";
+  const softT = isLight ? 0.075 : 0.085;
+  const focusT = isLight ? 0.16 : 0.19;
+  const softFills = {} as Record<NodeStatus, string>;
+  const focusFills = {} as Record<NodeStatus, string>;
   for (const st of Object.keys(dots) as NodeStatus[]) {
-    matchFills[st] = blendHex(isLight ? "#FFFFFF" : surface2, st === "ready" ? text1 : dots[st], tintT);
+    const accent = st === "ready" ? text1 : dots[st];
+    softFills[st] = blendHex(baseBg, accent, st === "ready" && !isLight ? 0.055 : softT);
+    focusFills[st] = blendHex(baseBg, accent, st === "ready" && !isLight ? 0.11 : focusT);
   }
   return {
     isLight,
-    surface2: isLight ? "#FFFFFF" : "#1B1B1F",
-    surface3: v("--surface-3", "#222226", "#E4E4E7"),
-    borderStrong: isLight ? "rgba(9,9,11,0.42)" : "rgba(255,255,255,0.26)",
+    surface2: baseBg,
+    surface3: v("--surface-3", "#22262E", "#E3E7ED"),
+    borderStrong: isLight ? "rgba(29,35,43,0.22)" : "rgba(238,241,245,0.20)",
     text1,
-    text2: isLight ? v("--text-2", "#52525B") : "#C4C4CC",
-    text3: isLight ? v("--text-3", "#71717A") : "#B4B4BC",
-    edge: isLight ? "rgba(9,9,11,0.56)" : "rgba(255,255,255,0.44)",
-    upstream: isLight ? "#2563EB" : "#60A5FA",
-    downstream: isLight ? "#059669" : "#34D399",
+    text2: isLight ? v("--text-2", "#434D5A") : "#C4CCD8",
+    text3: isLight ? v("--text-3", "#586270") : "#98A2B2",
+    edge: isLight ? "rgba(29,35,43,0.34)" : "rgba(238,241,245,0.36)",
+    upstream: isLight ? "#4A6B82" : "#7EA6C2",
+    downstream: isLight ? "#2F7D6D" : "#4FA893",
     dots,
-    matchFills,
+    softFills,
+    focusFills,
   };
 }
 
@@ -323,9 +331,9 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     if (scale >= 0.45) {
       const step = 36 * scale;
       if (step >= 16) {
-        ctx.fillStyle = pal.isLight ? "rgba(9,9,11,0.055)" : "rgba(255,255,255,0.045)";
+        ctx.fillStyle = pal.isLight ? "rgba(29,35,43,0.065)" : "rgba(238,241,245,0.045)";
         for (let gx = ((cam.x % step) + step) % step; gx < w; gx += step) {
-          for (let gy = ((cam.y % step) + step) % step; gy < h; gy += step) ctx.fillRect(gx, gy, 1.2, 1.2);
+          for (let gy = ((cam.y % step) + step) % step; gy < h; gy += step) ctx.fillRect(gx, gy, 1.1, 1.1);
         }
       }
     }
@@ -347,13 +355,13 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
       else bgE.push(ie);
     }
     const bgAlpha = hov
-      ? (pal.isLight ? 0.14 : 0.14)
+      ? 0.14
       : cur.filterActive
-        ? (cur.filterMode === "full" ? (pal.isLight ? 0.18 : 0.18) : (pal.isLight ? 0.24 : 0.34))
-        : (pal.isLight ? 0.44 : 0.48);
-    strokeEdgeBatch(ctx, debrisE, pal.edge, pal.isLight ? 0.16 : 0.24, 1.0 * invS, 0);
-    strokeEdgeBatch(ctx, bgE, pal.edge, bgAlpha, 1.15 * invS, scale >= 0.36 && bgAlpha >= 0.12 ? arrowSz : 0);
-    strokeEdgeBatch(ctx, fltE, pal.text2, cur.filterMode === "subgraph" ? 0.62 : 0.56, 1.35 * invS, scale >= 0.36 || (cur.filterMode === "subgraph" && fltE.length <= 80) ? arrowSz : 0);
+        ? (cur.filterMode === "full" ? 0.16 : 0.28)
+        : (pal.isLight ? 0.30 : 0.40);
+    strokeEdgeBatch(ctx, debrisE, pal.edge, pal.isLight ? 0.14 : 0.20, 0.95 * invS, 0);
+    strokeEdgeBatch(ctx, bgE, pal.edge, bgAlpha, 1.0 * invS, scale >= 0.40 && bgAlpha >= 0.14 ? arrowSz : 0);
+    strokeEdgeBatch(ctx, fltE, pal.text2, cur.filterMode === "subgraph" ? 0.56 : 0.50, 1.25 * invS, scale >= 0.36 || (cur.filterMode === "subgraph" && fltE.length <= 80) ? arrowSz : 0);
     strokeEdgeBatch(ctx, upE, pal.upstream, 0.94, 2.0 / Math.max(0.5, Math.min(1, scale)), arrowSz * 1.15);
     strokeEdgeBatch(ctx, dnE, pal.downstream, 0.94, 2.0 / Math.max(0.5, Math.min(1, scale)), arrowSz * 1.15);
 
@@ -385,31 +393,37 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
                 : (cur.contextIds.has(id) ? 0.44 : 0.28))
           : 1;
       const isDeemphasized = isDebrisCard(node);
-      const alpha = !hov && !isMatch && isDeemphasized ? baseAlpha * (pal.isLight ? 0.84 : 0.80) : baseAlpha;
+      const isSpotlight = !isDeemphasized && (isMatch || isFoc || !CALM_STATUSES.has(node.status));
+      const alpha = !hov && !isMatch && isDeemphasized ? baseAlpha * (pal.isLight ? 0.80 : 0.76) : baseAlpha;
       const { dot, accent } = statusAccent(pal, node.status);
 
-      const isTinted = !isHov && (isMatch || (!cur.filterActive && !isDeemphasized));
+      const isTinted = !isHov && !isDeemphasized && (isMatch || !cur.filterActive);
 
       ctx.save();
       ctx.globalAlpha = alpha;
+      // Soft CatNote-inspired double-ring halo on hover / focused match
       if (isHov || isFoc) {
-        ctx.shadowColor = hexAlpha(isHov ? pal.text1 : accent, pal.isLight ? 0.28 : 0.42);
-        ctx.shadowBlur = 16;
+        const haloColor = isHov ? pal.text1 : accent;
+        ctx.save();
+        ctx.globalAlpha = alpha * (pal.isLight ? 0.065 : 0.10);
+        ctx.fillStyle = haloColor;
+        rrect(ctx, x - 7, top - 7, CARD_DAG_NODE_W + 14, CARD_DAG_NODE_H + 14, 13);
+        ctx.fill();
+        ctx.globalAlpha = alpha * (pal.isLight ? 0.13 : 0.19);
+        rrect(ctx, x - 3.5, top - 3.5, CARD_DAG_NODE_W + 7, CARD_DAG_NODE_H + 7, 10);
+        ctx.fill();
+        ctx.restore();
       }
-      rrect(ctx, x, top, CARD_DAG_NODE_W, CARD_DAG_NODE_H, 14);
+      rrect(ctx, x, top, CARD_DAG_NODE_W, CARD_DAG_NODE_H, 7);
       ctx.fillStyle = isHov
         ? pal.surface3
         : isTinted
-          ? pal.matchFills[node.status]
+          ? (isSpotlight ? pal.focusFills[node.status] : pal.softFills[node.status])
           : isDeemphasized && pal.isLight
-            ? "#EFEFF1"
+            ? "#F0F2F5"
             : pal.surface2;
       ctx.fill();
-      if (isHov || isFoc) {
-        ctx.shadowBlur = 0;
-        ctx.shadowColor = "transparent";
-      }
-      if (isDeemphasized) ctx.setLineDash([5, 3]);
+      if (isDeemphasized) ctx.setLineDash([4, 3]);
       ctx.strokeStyle = isHov
         ? pal.text1
         : isFoc || isMatch
@@ -418,12 +432,14 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
             ? pal.upstream
             : isDn
               ? pal.downstream
-              : isTinted
-                ? hexAlpha(dot, pal.isLight ? 0.92 : 0.85)
-                : isDeemphasized
-                  ? (pal.isLight ? "rgba(82, 82, 91, 0.55)" : "rgba(180, 180, 190, 0.58)")
-                  : pal.borderStrong;
-      ctx.lineWidth = isFoc ? 2.4 : isHov ? 1.9 : isMatch ? 1.85 : isUp || isDn ? 1.65 : (scale < 0.48 ? Math.min(3.2, 1.35 / Math.max(0.18, scale)) : isTinted ? (pal.isLight ? 1.25 : 1.35) : (pal.isLight ? 1 : 1.2));
+              : isSpotlight
+                ? hexAlpha(dot, pal.isLight ? 0.78 : 0.72)
+                : isTinted
+                  ? hexAlpha(dot, pal.isLight ? 0.34 : 0.32)
+                  : isDeemphasized
+                    ? (pal.isLight ? "rgba(88, 98, 112, 0.38)" : "rgba(152, 162, 178, 0.36)")
+                    : pal.borderStrong;
+      ctx.lineWidth = isFoc ? 1.9 : isHov ? 1.65 : isMatch ? 1.55 : isUp || isDn ? 1.5 : (scale < 0.48 ? Math.min(2.6, 1.25 / Math.max(0.2, scale)) : isSpotlight ? 1.25 : 1.0);
       ctx.stroke();
       if (isDeemphasized) ctx.setLineDash([]);
 
@@ -443,7 +459,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
         ctx.fillStyle = isDeemphasized && pal.isLight && !isHov && !isMatch ? pal.text2 : pal.text1;
         ctx.font = `600 17px ${MONO_FONT}`;
         ctx.textAlign = "left";
-        ctx.fillText(clipMiddle(id, 20), x + 26 + dotR, y + 0.5, CARD_DAG_NODE_W - 38 - dotR);
+        ctx.fillText(clipMiddle(id, 20), x + 32 + dotR, y + 0.5, CARD_DAG_NODE_W - 44 - dotR);
         ctx.restore();
         return;
       }
@@ -467,7 +483,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
       ctx.font = `600 12px ${MONO_FONT}`;
       ctx.textAlign = "left";
       ctx.fillText(clipMiddleToWidth(ctx, id, Math.max(88, CARD_DAG_NODE_W - 44 - kindW)), x + 26, top + 21);
-      ctx.fillStyle = pal.isLight && (isTinted || isFoc || isHov) ? "#27272A" : pal.text2;
+      ctx.fillStyle = pal.isLight && (isTinted || isFoc || isHov) ? "#1D232B" : pal.text2;
       ctx.font = `400 11.5px ${SANS_FONT}`;
       ctx.textAlign = "left";
       ctx.fillText(clipToWidth(ctx, node.title, CARD_DAG_NODE_W - 28), x + 14, top + 44);
@@ -511,7 +527,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
         const sx = cam.x + (item.x + CARD_DAG_NODE_W * 0.5) * scale, sy = cam.y + item.y * scale;
         if (sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) continue;
         const isFoc = cur.focusedMatchId === id || hov === id;
-        const { accent } = statusAccent(pal, item.node.status, "#3B82F6");
+        const { accent } = statusAccent(pal, item.node.status, "#7EA6C2");
         if (scale >= 0.22) {
           const rw = CARD_DAG_NODE_W * scale + (isFoc ? 10 : 7);
           const rh = CARD_DAG_NODE_H * scale + (isFoc ? 10 : 7);
@@ -548,7 +564,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
             placed.push({ x: lx, y: ly, w: tw, h: th });
             beaconHitsRef.current.push({ id, x: lx, y: ly, w: tw, h: th });
             rrect(ctx, lx, ly, tw, th, 999);
-            ctx.fillStyle = pal.isLight ? "rgba(255,255,255,0.96)" : "rgba(17,17,19,0.94)";
+            ctx.fillStyle = pal.isLight ? "rgba(255,255,255,0.96)" : "rgba(18,20,24,0.94)";
             ctx.fill();
             ctx.lineWidth = isFoc ? 1.5 : 1;
             ctx.strokeStyle = accent;
@@ -583,10 +599,10 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
       const oy = my + (mh - gh * ms) * 0.5;
       minimapRef.current = { x: mx, y: my, w: mw, h: mh, minX: bounds.minX, minY: bounds.minY, ms, ox, oy };
       ctx.save();
-      rrect(ctx, mx, my, mw, mh, 12);
-      ctx.shadowColor = pal.isLight ? "rgba(9,9,11,0.12)" : "rgba(0,0,0,0.45)";
-      ctx.shadowBlur = 14;
-      ctx.fillStyle = pal.isLight ? "rgba(255,255,255,0.97)" : "rgba(18,18,21,0.97)";
+      rrect(ctx, mx, my, mw, mh, 8);
+      ctx.shadowColor = pal.isLight ? "rgba(29,35,43,0.10)" : "rgba(0,0,0,0.42)";
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = pal.isLight ? "rgba(255,255,255,0.96)" : "rgba(18,20,24,0.96)";
       ctx.fill();
       ctx.shadowBlur = 0;
       ctx.shadowColor = "transparent";
@@ -608,7 +624,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
       const vw = (w / scale) * ms;
       const vh = (h / scale) * ms;
       ctx.globalAlpha = 1;
-      ctx.fillStyle = pal.isLight ? "rgba(9,9,11,0.08)" : "rgba(255,255,255,0.10)";
+      ctx.fillStyle = pal.isLight ? "rgba(29,35,43,0.08)" : "rgba(238,241,245,0.10)";
       ctx.fillRect(vx, vy, vw, vh);
       ctx.lineWidth = 1.25;
       ctx.strokeStyle = pal.text1;

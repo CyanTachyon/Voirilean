@@ -1,0 +1,32 @@
+/* Circular theme reveal: the new snapshot is clipped by a JS-driven animation.
+ * Never apply mask-image to view-transition pseudos (crashes Chromium). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html.theme-transitioning,
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition: none !important;
+}
+
+.vl-dn-transition {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2147483647;
+  overflow: hidden;
+  contain: strict;
+}
+
+.vl-dn-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}

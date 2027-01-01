@@ -10,12 +10,13 @@ import {
 import { ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META, isDebrisCard, isVoidedCard } from "../domain";
 import { middleTruncate } from "../format";
-import { PaginationBar, SearchInput, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
+import { PaginationBar, SearchInput, VlCheckbox, VlSelect } from "../FormControls";
 import { useClientPagination, useMediaQuery } from "../hooks";
 import type { CardViewMode } from "../navigation";
 import type { NodeStatus, ProgressNode, Snapshot } from "../schema";
 import { CardDagCanvas, type CardDagCanvasHandle } from "./CardDagCanvas";
 import { buildCardDagLayout, type DagLayoutResult } from "./cosmosLayout";
+import "./cardAtlas.css";
 
 interface CardPracticalViewsProps {
   snapshot: Snapshot | null;
@@ -65,6 +66,13 @@ const cardStatusRank = (n: ProgressNode) => {
 const sortCards = (a: ProgressNode, b: ProgressNode) =>
   cardStatusRank(a) - cardStatusRank(b) || a.splitDepth - b.splitDepth || b.priority - a.priority || a.id.localeCompare(b.id);
 
+function kindToneClass(kind: string): string {
+  if (kind === "TERMINAL" || kind === "GENESIS") return " is-terminal";
+  if (kind === "MILESTONE") return " is-milestone";
+  if (kind === "SPEC") return " is-spec";
+  return "";
+}
+
 export function CardPracticalViews({
   snapshot,
   mode,
@@ -93,6 +101,7 @@ export function CardPracticalViews({
   const effectiveShowDebris = showDebris || statusFilter === "error" || statusFilter === "canceled";
   const qLower = deferredQuery.trim().toLowerCase();
   const filterActive = statusFilter !== "all" || qLower.length > 0;
+  const activeFilterCount = (statusFilter !== "all" ? 1 : 0) + (qLower ? 1 : 0);
 
   const { upstreamCountById, downstreamCountById } = useMemo(() => {
     const up = new Map<string, number>(), down = new Map<string, number>();
@@ -173,8 +182,8 @@ export function CardPracticalViews({
   };
   const sortArrow = (k: "id" | "status" | "depth" | "up" | "down") =>
     sortKey === k
-      ? <span style={{ color: "var(--text-1)", fontWeight: 700 }}>{sortDir === "asc" ? " ↑" : " ↓"}</span>
-      : <span aria-hidden="true" style={{ opacity: 0.64 }}> ↕</span>;
+      ? <span style={{ color: "var(--ca-ink)", fontWeight: 700 }}>{sortDir === "asc" ? " ↑" : " ↓"}</span>
+      : <span aria-hidden="true" style={{ opacity: 0.45 }}> ↕</span>;
   const thAriaSort = (k: "id" | "status" | "depth" | "up" | "down"): "ascending" | "descending" | "none" =>
     sortKey === k ? (sortDir === "asc" ? "ascending" : "descending") : "none";
 
@@ -214,48 +223,92 @@ export function CardPracticalViews({
   const { page: safeTablePage, setPage: setTablePage, totalPages: tableTotalPages, pageItems: pagedTableNodes } =
     useClientPagination(filteredTableNodes, TABLE_PAGE_SIZE, `${projectId}|${statusFilter}|${effectiveShowDebris}|${query}|${sortKey}|${sortDir}`);
 
+  const handleSelectStatus = (next: NodeStatus | "all") => {
+    setStatusFilter(next);
+    if (next === "all" || next === "error" || next === "canceled") {
+      setShowDebris(true);
+    }
+  };
+
+  const debrisCheck = (
+    <VlCheckbox
+      checked={!effectiveShowDebris}
+      title="隐藏已取消及拆卡回滚的错误卡片"
+      onChange={hide => {
+        if (hide) {
+          setShowDebris(false);
+          if (statusFilter === "error" || statusFilter === "canceled") setStatusFilter("all");
+        } else {
+          setShowDebris(true);
+        }
+      }}
+      label={!effectiveShowDebris && nodes.length > liveTotal ? `隐藏已取消/回滚 (${(nodes.length - liveTotal).toLocaleString()})` : "隐藏已取消/回滚"}
+    />
+  );
+
+  const visibleStatuses = FILTER_STATUSES.filter(item => effectiveShowDebris || (item.value !== "error" && item.value !== "canceled"));
+
   return (
-    <section className={`vl-main-workspace full-bleed has-mode-rail${mode === "dag" ? " is-dag-view" : ""}`} aria-label="卡片工程实用视图">
-      <div className="vl-subview-header">
-        <div className="vl-subview-title">
-          <div className="eyebrow">任务卡视图 · {snapshot?.project.title || snapshot?.project.id || "项目"}</div>
-          <h1>{mode === "dag" ? "2D 卡片依赖拓扑图" : "卡片结构化清单"}</h1>
+    <section
+      className={`vl-main-workspace full-bleed has-mode-rail ca-workspace${mode === "dag" ? " is-dag-view" : ""}`}
+      aria-label="卡片工程实用视图"
+    >
+      {/* Layer 0: Single-row balanced editorial masthead */}
+      <div className="ca-masthead">
+        <div className="ca-masthead-left">
+          <h1>{mode === "dag" ? "2D 卡片依赖拓扑" : "卡片结构化清单"}</h1>
+          <span className="ca-masthead-sep" aria-hidden="true" />
+          <span
+            className="ca-masthead-meta mono"
+            title={
+              liveTotal < nodes.length
+                ? `有效卡片 = 不含已取消及拆卡回滚错误卡；当前共 ${nodes.length.toLocaleString()} 张，其中 ${(nodes.length - liveTotal).toLocaleString()} 张已取消/回滚`
+                : undefined
+            }
+          >
+            <span className="ca-masthead-context">{snapshot?.project.title || snapshot?.project.id || "项目"} ·</span>
+            {!snapshot ? (
+              "加载中…"
+            ) : mode === "table" && (filterActive || !effectiveShowDebris) ? (
+              <>
+                展示 <b>{filteredTableNodes.length.toLocaleString()}</b> / {(!effectiveShowDebris && liveTotal < nodes.length ? liveTotal : scopedTotal).toLocaleString()} 张
+                {!effectiveShowDebris && liveTotal < nodes.length && `（不含 ${(nodes.length - liveTotal).toLocaleString()}）`}
+              </>
+            ) : mode === "dag" && !effectiveShowDebris && !filterActive && liveTotal < nodes.length ? (
+              <>
+                有效 <b>{liveTotal.toLocaleString()}</b> / {nodes.length.toLocaleString()} 张 · {fullLayout.edges.length.toLocaleString()} 边
+              </>
+            ) : liveTotal < nodes.length ? (
+              <>
+                有效 <b>{liveTotal.toLocaleString()}</b> / {nodes.length.toLocaleString()} 张 · {edges.length.toLocaleString()} 边
+              </>
+            ) : (
+              <>
+                共 <b>{nodes.length.toLocaleString()}</b> 张 · {edges.length.toLocaleString()} 边
+              </>
+            )}
+          </span>
         </div>
-        <span
-          className="mono muted"
-          style={{ fontSize: 12 }}
-          title={
-            liveTotal < nodes.length
-              ? `有效卡片 = 不含已取消及拆卡回滚错误卡；当前共 ${nodes.length.toLocaleString()} 张，其中 ${(nodes.length - liveTotal).toLocaleString()} 张已取消/回滚`
-              : undefined
-          }
-        >
-          {!snapshot
-            ? "正在加载卡片拓扑…"
-            : mode === "table" && (filterActive || !effectiveShowDebris)
-              ? !effectiveShowDebris && liveTotal < nodes.length
-                ? `当前展示 ${filteredTableNodes.length.toLocaleString()} / 有效 ${liveTotal.toLocaleString()}\u00A0张（不含 ${(nodes.length - liveTotal).toLocaleString()}\u00A0张已取消/回滚）`
-                : `当前展示 ${filteredTableNodes.length.toLocaleString()} / 共 ${scopedTotal.toLocaleString()}\u00A0张卡片`
-              : mode === "dag" && !effectiveShowDebris && !filterActive && liveTotal < nodes.length
-                ? `有效 ${liveTotal.toLocaleString()} / 共 ${nodes.length.toLocaleString()}\u00A0张卡片 · ${fullLayout.edges.length.toLocaleString()}\u00A0条依赖边`
-                : liveTotal < nodes.length
-                  ? `有效 ${liveTotal.toLocaleString()}\u00A0张（不含 ${(nodes.length - liveTotal).toLocaleString()}\u00A0张已取消/回滚）· 共 ${nodes.length.toLocaleString()}\u00A0张 · ${edges.length.toLocaleString()}\u00A0条依赖边`
-                  : `共 ${nodes.length.toLocaleString()}\u00A0张卡片 · ${edges.length.toLocaleString()}\u00A0条依赖边`}
-        </span>
+
+        {!isCompact && (
+          <div className="ca-masthead-right">
+            <div className="ca-search-wrap" onKeyDown={onSearchKeyDown}>
+              <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Compact Mobile Filter Trigger for 2D DAG to maximize canvas viewport */}
+      {/* Layer 1: Borderless hairline filter strip */}
       {mode === "dag" && isTouchLike && (
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
+        <div className="ca-mobile-bar">
           <button
             type="button"
             className={`vl-btn sm${mobileFilterOpen || filterActive ? " primary" : ""}`}
             onClick={() => setMobileFilterOpen(v => !v)}
           >
             <SlidersHorizontal size={13} /> {mobileFilterOpen ? "收起筛选" : "筛选与检索"}
-            {filterActive && !mobileFilterOpen && (
-              <span className="mono">({matchedNodes.length})</span>
-            )}
+            {filterActive && !mobileFilterOpen && <span className="mono">({matchedNodes.length})</span>}
           </button>
           <button type="button" className="vl-btn sm" onClick={() => canvasRef.current?.fitToAll(true, false)}>
             全景适应
@@ -263,213 +316,143 @@ export function CardPracticalViews({
         </div>
       )}
 
-      {/* Shared Search & Status Filter Toolbar */}
-      {(!(mode === "dag" && isTouchLike) || mobileFilterOpen) && (() => {
-        const debrisCheck = (
-          <VlCheckbox
-            checked={!effectiveShowDebris}
-            title="隐藏已取消及拆卡回滚的错误卡片"
-            onChange={hide => {
-              if (hide) {
-                setShowDebris(false);
-                if (statusFilter === "error" || statusFilter === "canceled") setStatusFilter("all");
-              } else {
-                setShowDebris(true);
-              }
-            }}
-            label={!effectiveShowDebris && nodes.length > liveTotal ? `隐藏已取消/回滚 (${(nodes.length - liveTotal).toLocaleString()})` : "隐藏已取消/回滚"}
-          />
-        );
-        const statusTabs = (
-          <SlidingTabs<NodeStatus | "all">
-            variant="sm"
-            ariaLabel="按卡片状态筛选"
-            value={statusFilter}
-            onChange={next => {
-              setStatusFilter(next);
-              if (next === "all" || next === "error" || next === "canceled") {
-                setShowDebris(true);
-              }
-            }}
-            items={FILTER_STATUSES.filter(item => effectiveShowDebris || (item.value !== "error" && item.value !== "canceled")).map(item => {
-              const count = statusCounts[item.value] || 0;
-              return {
-                value: item.value,
-                label: (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                    {item.value !== "all" && <span className={`vl-dot dot-${item.value}`} />}
-                    {item.label}
-                    <span className="mono" style={{ opacity: count === 0 ? 0.52 : 0.72, fontSize: "0.9em" }}>
-                      ({count.toLocaleString()})
-                    </span>
-                  </span>
-                ),
-              };
-            })}
-          />
-        );
-        const isDesktopCompact = !isCompact;
-        return (
-          <div
-            className={`vl-card vl-practical-filter-bar${isDesktopCompact ? " is-dag-compact" : ""}`}
-            style={isDesktopCompact ? undefined : { marginBottom: 14, padding: "11px 14px", display: "flex", flexDirection: "column", gap: 10 }}
-          >
-            {isDesktopCompact ? (
-              <>
-                <div style={{ flex: "0 1 210px", minWidth: 164 }} onKeyDown={onSearchKeyDown}>
-                  <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
-                </div>
-                {statusTabs}
-                <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                  {mode === "table" && filterActive && (
+      {(!(mode === "dag" && isTouchLike) || mobileFilterOpen) && (
+        isCompact ? (
+          <div className="ca-mobile-filters">
+            <div className="ca-search-wrap" onKeyDown={onSearchKeyDown}>
+              <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, width: "100%" }}>
+              <VlSelect<NodeStatus | "all">
+                size="sm"
+                ariaLabel="按卡片状态筛选"
+                value={statusFilter}
+                options={FILTER_STATUSES.map(item => {
+                  const count = statusCounts[item.value] || 0;
+                  return {
+                    value: item.value,
+                    label: `${item.label} (${count.toLocaleString()})`,
+                    dotColor: item.value !== "all" ? CARD_STATUS_META[item.value]?.color : undefined,
+                  };
+                })}
+                onChange={handleSelectStatus}
+              />
+              {mode === "table" && (
+                <>
+                  <VlSelect<"default" | "id" | "status" | "depth" | "up" | "down">
+                    size="sm"
+                    ariaLabel="卡片排序方式"
+                    value={sortKey}
+                    options={[
+                      { value: "default", label: "排序：默认" },
+                      { value: "id", label: "排序：卡号" },
+                      { value: "status", label: "排序：状态" },
+                      { value: "depth", label: "排序：深度" },
+                      { value: "up", label: "排序：前置依赖" },
+                      { value: "down", label: "排序：下游依赖" },
+                    ]}
+                    onChange={next => {
+                      setSortKey(next);
+                      setSortDir(next === "up" || next === "down" ? "desc" : "asc");
+                    }}
+                  />
+                  {sortKey !== "default" && (
                     <button
                       type="button"
                       className="vl-btn sm"
-                      onClick={() => { setQuery(""); setStatusFilter("all"); }}
-                      title="清除当前搜索与状态筛选"
+                      aria-label="切换升降序"
+                      onClick={() => setSortDir(d => (d === "asc" ? "desc" : "asc"))}
                     >
-                      清空筛选 ({(statusFilter !== "all" ? 1 : 0) + (qLower ? 1 : 0)})
+                      {sortDir === "asc" ? "升序 ↑" : "降序 ↓"}
                     </button>
                   )}
-                  {debrisCheck}
-                </div>
-              </>
-            ) : (
-              <>
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, flex: "1 1 260px", minWidth: 0 }}>
-                    <div style={{ minWidth: isCompact ? 0 : 220, flex: isCompact ? "1 1 100%" : "1 1 260px", maxWidth: isCompact ? "100%" : 420 }} onKeyDown={onSearchKeyDown}>
-                      <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
-                    </div>
-                    {mode === "table" && filterActive && (
-                      <span className="vl-badge tone-info mono" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <span>
-                          已筛选：{statusFilter !== "all" ? CARD_STATUS_META[statusFilter]?.label || statusFilter : ""}
-                          {statusFilter !== "all" && qLower ? " · " : ""}
-                          {qLower ? `“${query.trim()}”` : ""} ({filteredTableNodes.length.toLocaleString()})
-                        </span>
-                        <button
-                          type="button"
-                          style={{ border: 0, background: "transparent", color: "inherit", cursor: "pointer", padding: 0, fontWeight: 700, lineHeight: 1 }}
-                          onClick={() => { setQuery(""); setStatusFilter("all"); }}
-                          aria-label="清除当前搜索与状态筛选"
-                          title="清除当前搜索与状态筛选"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                  </div>
-                  {debrisCheck}
-                </div>
-
-                {!isCompact ? statusTabs : (
-                  <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 8, width: "100%", minWidth: 0 }}>
-                    <VlSelect<NodeStatus | "all">
-                      size="sm"
-                      ariaLabel="按卡片状态筛选"
-                      value={statusFilter}
-                      options={FILTER_STATUSES.map(item => {
-                        const count = statusCounts[item.value] || 0;
-                        return {
-                          value: item.value,
-                          label: `状态：${item.label} (${count.toLocaleString()})`,
-                          dotColor: item.value !== "all" ? CARD_STATUS_META[item.value]?.color : undefined,
-                        };
-                      })}
-                      onChange={next => {
-                        setStatusFilter(next);
-                        if (next === "all" || next === "error" || next === "canceled") setShowDebris(true);
-                      }}
-                    />
-                    {mode === "table" && (
-                      <>
-                        <VlSelect<"default" | "id" | "status" | "depth" | "up" | "down">
-                          size="sm"
-                          ariaLabel="卡片排序方式"
-                          value={sortKey}
-                          options={[
-                            { value: "default", label: "排序：默认" },
-                            { value: "id", label: "排序：卡号" },
-                            { value: "status", label: "排序：状态" },
-                            { value: "depth", label: "排序：深度" },
-                            { value: "up", label: "排序：前置依赖" },
-                            { value: "down", label: "排序：下游依赖" },
-                          ]}
-                          onChange={next => {
-                            setSortKey(next);
-                            setSortDir(next === "up" || next === "down" ? "desc" : "asc");
-                          }}
-                        />
-                        {sortKey !== "default" && (
-                          <button
-                            type="button"
-                            className="vl-btn sm"
-                            aria-label="切换升降序"
-                            title={sortDir === "asc" ? "当前升序，点击切换降序" : "当前降序，点击切换升序"}
-                            onClick={() => setSortDir(d => (d === "asc" ? "desc" : "asc"))}
-                          >
-                            {sortDir === "asc" ? "升序 ↑" : "降序 ↓"}
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-              </>
+                </>
+              )}
+              <div style={{ marginLeft: "auto" }}>{debrisCheck}</div>
+            </div>
+            {filterActive && (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span className="mono muted" style={{ fontSize: 11.5 }}>
+                  已筛选 {mode === "table" ? filteredTableNodes.length.toLocaleString() : matchedNodes.length.toLocaleString()} 张
+                </span>
+                <button type="button" className="ca-clear-btn" onClick={() => { setQuery(""); setStatusFilter("all"); }}>
+                  清空筛选 ({activeFilterCount})
+                </button>
+              </div>
             )}
           </div>
-        );
-      })()}
+        ) : (
+          <div className="ca-filter-strip">
+            <div className="ca-utabs" role="tablist" aria-label="按卡片状态筛选">
+              {visibleStatuses.map(item => {
+                const count = statusCounts[item.value] || 0;
+                const active = statusFilter === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`ca-utab${active ? " is-active" : ""}`}
+                    onClick={() => handleSelectStatus(item.value)}
+                  >
+                    {item.value !== "all" && <span className={`vl-dot dot-${item.value}`} aria-hidden="true" />}
+                    <span>{item.label}</span>
+                    <span className={`ca-utab-count mono${count === 0 ? " is-zero" : ""}`}>
+                      {count.toLocaleString()}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="ca-filter-actions">
+              {filterActive && (
+                <button
+                  type="button"
+                  className="ca-clear-btn"
+                  onClick={() => { setQuery(""); setStatusFilter("all"); }}
+                  title="清除当前搜索与状态筛选"
+                >
+                  清空筛选 ({activeFilterCount})
+                </button>
+              )}
+              {debrisCheck}
+            </div>
+          </div>
+        )
+      )}
 
       {!snapshot ? (
         <div className="vl-loading">正在加载项目卡片视图…</div>
       ) : mode === "dag" ? (
-        <div className={`vl-dag-shell${isTouchLike ? " is-mobile-dag" : ""}`}>
-          <div className="vl-dag-toolbar">
-            <div className="vl-dag-toolbar-group">
+        <div className={`ca-dag-stage-wrap${isTouchLike ? " is-mobile-dag" : ""}`}>
+          <div className="ca-dag-float-bar">
+            <div className="ca-dag-float-group">
               {filterActive ? (
                 <>
-                  <span className="vl-badge tone-info mono">匹配 {matchedNodes.length.toLocaleString()} 张</span>
-                  {filterScope === "subgraph" && matchedNodes.length > 0 && contextIds.size > 0 && (
-                    <span className="mono muted" style={{ fontSize: 12 }}>含 {contextIds.size.toLocaleString()} 张直接上下游</span>
-                  )}
-                  {!isTouchLike && (
-                    <span className="vl-dag-hover-legend">
-                      <span className="vl-dag-legend-edge is-up" aria-hidden="true">→</span>前置边
-                      <span className="vl-dag-legend-edge is-down" aria-hidden="true">→</span>下游边
-                      <span>· 虚线框=取消/回滚</span>
-                    </span>
-                  )}
-                </>
-              ) : (
-                <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
-                  {isTouchLike
-                    ? `${fullLayout.nodes.length.toLocaleString()} 节点 · ${fullLayout.edges.length.toLocaleString()} 边`
-                    : `${fullLayout.nodes.length.toLocaleString()} 节点 · ${fullLayout.edges.length.toLocaleString()} 条依赖边 · 拖拽平移 / 滚轮缩放 / 点击打开完整档案`}
-                </span>
-              )}
-            </div>
-
-            <div className="vl-dag-toolbar-group">
-              {filterActive ? (
-                <>
+                  <span className="ca-dag-whisper mono">
+                    匹配 <b>{matchedNodes.length.toLocaleString()}</b> 张
+                    {filterScope === "subgraph" && matchedNodes.length > 0 && contextIds.size > 0 && (
+                      <span> · 含 {contextIds.size.toLocaleString()} 上下游</span>
+                    )}
+                  </span>
                   {matchedNodes.length > 0 && (
-                    <div className="vl-dag-match-nav" role="group" aria-label="匹配结果快速跳转">
-                      <button type="button" className="vl-dag-nav-btn" onClick={() => stepMatch(-1)} disabled={matchedNodes.length <= 1} title="上一张匹配卡片" aria-label="上一张匹配卡片">
+                    <div className="ca-match-nav" role="group" aria-label="匹配结果快速跳转">
+                      <button type="button" className="ca-match-btn" onClick={() => stepMatch(-1)} disabled={matchedNodes.length <= 1} title="上一张匹配卡片" aria-label="上一张匹配卡片">
                         <ChevronLeft size={14} />
                       </button>
                       <button
                         type="button"
-                        className="vl-dag-match-pill mono"
+                        className="ca-match-pill mono"
                         onClick={() => { if (focusedMatch) canvasRef.current?.flyToCard(focusedMatch.id, true); }}
                         title={`定位到 ${focusedMatch?.id || ""}`}
                       >
                         {focusedMatch && <span className={`vl-dot dot-${focusedMatch.status}`} aria-hidden="true" />}
-                        <span className="vl-dag-match-code">{focusedMatch?.id}</span>
-                        <span className="vl-dag-match-idx">{safeCursor + 1}/{matchedNodes.length}</span>
+                        <span className="ca-match-code">{focusedMatch?.id}</span>
+                        <span className="ca-match-idx">{safeCursor + 1}/{matchedNodes.length}</span>
                       </button>
-                      <button type="button" className="vl-dag-nav-btn" onClick={() => stepMatch(1)} disabled={matchedNodes.length <= 1} title="下一张匹配卡片" aria-label="下一张匹配卡片">
+                      <button type="button" className="ca-match-btn" onClick={() => stepMatch(1)} disabled={matchedNodes.length <= 1} title="下一张匹配卡片" aria-label="下一张匹配卡片">
                         <ChevronRight size={14} />
                       </button>
                     </div>
@@ -477,32 +460,47 @@ export function CardPracticalViews({
                   {focusedMatch && (
                     <button
                       type="button"
-                      className="vl-btn sm"
+                      className="ca-dag-whisper"
+                      style={{ cursor: "pointer", color: "var(--ca-celadon)" }}
                       onClick={() => onOpenDossier(focusedMatch.id)}
                       title={`打开 ${focusedMatch.id} 卡片档案`}
                     >
                       档案 ↗
                     </button>
                   )}
-                  <SlidingTabs<"subgraph" | "full"> variant="sm" ariaLabel="筛选展示方式" value={filterScope} onChange={setFilterScope} items={FILTER_SCOPE_ITEMS} />
                 </>
-              ) : (
-                <span className="vl-dag-hover-legend">
-                  {hoveredId ? (
-                    <>
-                      <span className="vl-dag-legend-edge is-up" aria-hidden="true">→</span>前置边
-                      <span className="vl-dag-legend-edge is-down" aria-hidden="true">→</span>下游边 · <code style={{ color: "var(--text-1)" }}>{hoveredId}</code>
-                    </>
-                  ) : isTouchLike ? null : (
-                    <>
-                      <span className="vl-dag-legend-edge is-up" aria-hidden="true">→</span>前置边
-                      <span className="vl-dag-legend-edge is-down" aria-hidden="true">→</span>下游边
-                      <span>{effectiveShowDebris ? "· 虚线框=已取消/回滚 · 右上角标=卡型" : "· 右上角标=卡型"}</span>
-                    </>
-                  )}
+              ) : hoveredId ? (
+                <span className="ca-dag-whisper">
+                  <span className="ca-edge-key"><span className="is-up" aria-hidden="true">→</span>前置</span>
+                  <span className="ca-edge-key"><span className="is-down" aria-hidden="true">→</span>下游</span>
+                  <code className="mono">{hoveredId}</code>
                 </span>
-              )}
+              ) : !isTouchLike ? (
+                <span className="ca-dag-whisper">
+                  <span className="ca-edge-key"><span className="is-up" aria-hidden="true">→</span>前置</span>
+                  <span className="ca-edge-key"><span className="is-down" aria-hidden="true">→</span>下游</span>
+                  {effectiveShowDebris && <span style={{ opacity: 0.78 }}>· 虚线=取消/回滚</span>}
+                </span>
+              ) : null}
             </div>
+
+            {filterActive && (
+              <div className="ca-dag-float-group">
+                <div className="ca-seg" role="group" aria-label="筛选展示方式">
+                  {FILTER_SCOPE_ITEMS.map(item => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      aria-pressed={filterScope === item.value}
+                      className={`ca-seg-btn${filterScope === item.value ? " is-active" : ""}`}
+                      onClick={() => setFilterScope(item.value)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="vl-dag-stage">
@@ -529,7 +527,8 @@ export function CardPracticalViews({
           </div>
         </div>
       ) : (
-        <div className="vl-user-table-wrap vl-resp-table-wrap vl-sticky-table-wrap">
+        <>
+        <div className="ca-ledger-wrap">
           {isCompact && filteredTableNodes.length > TABLE_PAGE_SIZE && (
             <PaginationBar
               page={safeTablePage}
@@ -537,81 +536,98 @@ export function CardPracticalViews({
               total={filteredTableNodes.length}
               unit="张卡片"
               onPageChange={setTablePage}
-              style={{ marginBottom: 10 }}
+              style={{ marginBottom: 8 }}
             />
           )}
-          <table className="vl-user-table vl-resp-table vl-card-list-table">
+          <table className="ca-ledger-table vl-resp-table">
             <thead>
               <tr>
                 <th aria-sort={thAriaSort("id")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("id")}>卡号{sortArrow("id")}</button></th>
                 <th>类型</th>
                 <th aria-sort={thAriaSort("status")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("status")}>状态{sortArrow("status")}</button></th>
                 <th>标题与父卡血缘</th>
-                <th aria-sort={thAriaSort("depth")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("depth")}>深度{sortArrow("depth")}</button></th>
-                <th aria-sort={thAriaSort("up")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("up")}>前置依赖{sortArrow("up")}</button></th>
-                <th aria-sort={thAriaSort("down")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("down")}>下游依赖{sortArrow("down")}</button></th>
-                <th>操作</th>
+                <th className="ca-num-th" aria-sort={thAriaSort("depth")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("depth")}>深度{sortArrow("depth")}</button></th>
+                <th className="ca-num-th" aria-sort={thAriaSort("up")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("up")}>前置{sortArrow("up")}</button></th>
+                <th className="ca-num-th" aria-sort={thAriaSort("down")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("down")}>下游{sortArrow("down")}</button></th>
+                <th style={{ textAlign: "right" }}>操作</th>
               </tr>
             </thead>
             <tbody>
-              {pagedTableNodes.map(n => (
-                <tr key={n.id}>
-                  <td className="vl-resp-primary" data-label="卡号">
-                    <button
-                      type="button"
-                      className="vl-card-title-btn mono vl-code-ellipsis"
-                      style={{ fontWeight: 600 }}
-                      title={n.id}
-                      onClick={() => onOpenDossier(n.id)}
-                    >
-                      <code>{middleTruncate(n.id, 34)}</code>
-                    </button>
-                  </td>
-                  <td data-label="类型"><span className="vl-badge">{CARD_KIND_LABELS[n.cardKind] || n.cardKind}</span></td>
-                  <td data-label="状态">
-                    <span className="vl-status-pill">
-                      <span className={`vl-dot dot-${n.status}`} />
-                      {CARD_STATUS_META[n.status]?.label || n.status}
-                    </span>
-                  </td>
-                  <td className="vl-resp-stack" data-label="标题">
-                    <div style={{ minWidth: 0 }}>
-                      <button type="button" className="vl-card-title-btn" style={{ fontWeight: 500 }} onClick={() => onOpenDossier(n.id)}>
-                        {n.title}
+              {pagedTableNodes.map(n => {
+                const upCount = upstreamCountById.get(n.id) ?? 0;
+                const downCount = downstreamCountById.get(n.id) ?? 0;
+                const isMutedRow = n.status === "canceled" || n.status === "blocked";
+                return (
+                  <tr key={n.id}>
+                    <td className="vl-resp-primary" data-label="卡号">
+                      <button
+                        type="button"
+                        className="vl-card-title-btn mono vl-code-ellipsis"
+                        style={{ fontWeight: 600 }}
+                        title={n.id}
+                        onClick={() => onOpenDossier(n.id)}
+                      >
+                        <code>{middleTruncate(n.id, 28)}</code>
                       </button>
-                      {n.parentCardCode && (
-                        <div className="vl-code-ellipsis" title={`拆自 ${n.parentCardCode}`} style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>
-                          拆自 <code>{middleTruncate(n.parentCardCode, 34)}</code>
-                        </div>
-                      )}
-                    </div>
-                  </td>
-                  <td className="mono vl-card-list-stat" data-label="深度">D{n.splitDepth}</td>
-                  <td className="mono vl-card-list-stat" data-label="前置依赖">{upstreamCountById.get(n.id) ?? 0}</td>
-                  <td className="mono vl-card-list-stat" data-label="下游依赖">{downstreamCountById.get(n.id) ?? 0}</td>
-                  <td className="vl-resp-actions" data-label="">
-                    <button type="button" className="vl-btn sm" onClick={() => onLocateIn3D(n.id)}>定位 3D ↗</button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td data-label="类型">
+                      <span className={`ca-kind-stamp${kindToneClass(n.cardKind)}`}>
+                        {CARD_KIND_LABELS[n.cardKind] || n.cardKind}
+                      </span>
+                    </td>
+                    <td data-label="状态">
+                      <span className={`ca-status-inline${isMutedRow ? " is-muted" : ""}`}>
+                        <span className={`vl-dot dot-${n.status}`} />
+                        {CARD_STATUS_META[n.status]?.label || n.status}
+                      </span>
+                    </td>
+                    <td className="vl-resp-stack" data-label="标题">
+                      <div className="ca-title-stack">
+                        <button type="button" className="ca-title-clamp" title={n.title} onClick={() => onOpenDossier(n.id)}>
+                          {n.title}
+                        </button>
+                        {n.parentCardCode && (
+                          <div className="ca-parent-line" title={`拆自 ${n.parentCardCode}`}>
+                            拆自 <code>{middleTruncate(n.parentCardCode, 28)}</code>
+                          </div>
+                        )}
+                      </div>
+                    </td>
+                    <td className="ca-num-cell mono" data-label="深度">D{n.splitDepth}</td>
+                    <td className={`ca-num-cell mono${upCount === 0 ? " is-zero" : ""}`} data-label="前置">
+                      {upCount === 0 ? "—" : upCount}
+                    </td>
+                    <td className={`ca-num-cell mono${downCount === 0 ? " is-zero" : ""}`} data-label="下游">
+                      {downCount === 0 ? "—" : downCount}
+                    </td>
+                    <td className="vl-resp-actions" data-label="">
+                      <button type="button" className="ca-locate-btn" onClick={() => onLocateIn3D(n.id)}>
+                        定位 3D ↗
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
               {filteredTableNodes.length === 0 && (
                 <tr className="vl-resp-empty-row">
-                  <td colSpan={8} className="muted" style={{ textAlign: "center", padding: 32 }}>没有匹配当前筛选条件的卡片。</td>
+                  <td colSpan={8} className="muted" style={{ textAlign: "center", padding: 36 }}>没有匹配当前筛选条件的卡片。</td>
                 </tr>
               )}
             </tbody>
           </table>
-          {filteredTableNodes.length > TABLE_PAGE_SIZE && (
+        </div>
+        {filteredTableNodes.length > TABLE_PAGE_SIZE && (
+          <div className="ca-ledger-pager">
             <PaginationBar
               page={safeTablePage}
               totalPages={tableTotalPages}
               total={filteredTableNodes.length}
               unit="张卡片"
               onPageChange={setTablePage}
-              style={{ marginTop: 12 }}
             />
-          )}
-        </div>
+          </div>
+        )}
+        </>
       )}
     </section>
   );
