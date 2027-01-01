@@ -19,6 +19,7 @@ import dev.voirilyn.voirilean.storage.BuildArtifactStore
 import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
+import dev.voirilyn.voirilean.worker.BuildArtifactLayout
 import kotlinx.datetime.Clock
 import kotlinx.serialization.encodeToString
 import kotlin.time.Duration.Companion.seconds
@@ -68,6 +69,7 @@ class JobService(
         val stagedTargets: Map<String, FileEntry> = emptyMap(),
         val stagedStubs: Map<String, FileEntry> = emptyMap(),
         val allowSorryPaths: List<String> = emptyList(),
+        val auditTargetPaths: List<String> = emptyList(),
         val forceClean: Boolean = false,
         val snapshot: DispatchedJobSnapshot,
     )
@@ -626,6 +628,25 @@ class JobService(
     }
 
     /**
+     * Computes dirty `src/**/*.lean` paths relative to mainline for incremental `.olean` axiom auditing.
+     * Returns empty (forcing full `AxiomAudit.lean`) if build config changed or no Lean module changed.
+     */
+    private fun computeAuditTargetPaths(
+        moduleRoot: String,
+        headFiles: Map<String, FileEntry>,
+        candidateFiles: Map<String, FileEntry>,
+    ): List<String> {
+        for (cfg in listOf("lakefile.toml", "lakefile.lean", "lean-toolchain", "lake-manifest.json")) {
+            if (headFiles[cfg]?.sha256 != candidateFiles[cfg]?.sha256) return emptyList()
+        }
+        val generated = LeanImportsGenerator.generatedPaths(moduleRoot)
+        return candidateFiles.entries.mapNotNull { (path, entry) ->
+            if (path !in generated && BuildArtifactLayout.isCompilableSrcModule(path) && headFiles[path]?.sha256 != entry.sha256) path
+            else null
+        }.sorted()
+    }
+
+    /**
      * Atomically claims any queued job for dispatch and assembles its live Lean manifest onto the latest mainline.
      * Enforces per-project FIFO-fair RW lock (`WRITE`: ACCEPTANCE/TERMINAL_TYPECHECK/spec-writing SPLIT_TYPECHECK;
      * `READ`: read-only SPLIT_TYPECHECK/REFUTATION_CHECK/REBUILD) and captures an in-memory [DispatchedJobSnapshot].
@@ -726,6 +747,7 @@ class JobService(
                         manifestFiles = manifest,
                         stagedTargets = stagedTargets,
                         stagedStubs = stagedStubs,
+                        auditTargetPaths = if (freshJob.kind == JobKind.CHECK) computeAuditTargetPaths(lockedProject.moduleRoot, headFiles, manifest) else emptyList(),
                         snapshot = DispatchedJobSnapshot(mainlineLeanRevisionSeq = lockedProject.headLeanRevisionSeq),
                     )
                 }
@@ -762,6 +784,7 @@ class JobService(
                         manifestFiles = cand.candidateFiles,
                         stagedTargets = cand.stagedTargets,
                         stagedStubs = cand.stagedStubs,
+                        auditTargetPaths = computeAuditTargetPaths(lockedProject.moduleRoot, headFiles, cand.candidateFiles),
                         snapshot = DispatchedJobSnapshot(
                             mainlineLeanRevisionSeq = lockedProject.headLeanRevisionSeq,
                             targetCodeSha = targetCodeSha,

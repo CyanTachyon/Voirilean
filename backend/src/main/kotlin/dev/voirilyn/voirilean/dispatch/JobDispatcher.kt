@@ -665,6 +665,8 @@ class JobDispatcher(
                     moduleRoot = project.moduleRoot,
                     targetPaths = job.targetPaths,
                     allowSorryPaths = prepared.allowSorryPaths,
+                    auditTargetPaths = prepared.auditTargetPaths,
+                    allowedAxioms = jobConfig.allowedAxioms,
                     runtimeEnvHash = project.runtimeEnvHash,
                     forbiddenTokens = jobConfig.forbiddenTokens,
                     maxSeconds = maxSec,

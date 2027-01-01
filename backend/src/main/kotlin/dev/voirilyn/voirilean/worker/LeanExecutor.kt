@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.worker
 
+import dev.voirilyn.voirilean.config.JobConfig
 import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
@@ -32,6 +33,12 @@ class LeanExecutor(
         val isLakeBuild: Boolean,
         val buildCmd: (Int) -> List<String>,
     )
+
+    private fun resolveOleanRelPath(buildDir: File, srcPath: String): String {
+        val relBase = srcPath.removePrefix("src/").removeSuffix(".lean")
+        val sub = if (File(buildDir, "lib/lean/$relBase.olean").isFile) "lib/lean" else "lib"
+        return ".lake/build/$sub/$relBase.olean"
+    }
 
     private fun formatBytes(bytes: Long): String = when {
         bytes >= 1_048_576L -> String.format(Locale.US, "%.1f MiB", bytes / 1_048_576.0)
@@ -354,7 +361,20 @@ class LeanExecutor(
                     if (cmd.phase == JobPhase.AXIOM_AUDIT && auditEntry != null) {
                         // Materialize verified audit script bytes fresh into tmpDir right before execution,
                         // preventing any compile-time macro/metaprogram from tampering with the audit driver.
-                        freshAuditFile.writeBytes(blobCache.readBlob(auditEntry.sha256))
+                        val useIncremental = (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) && assign.auditTargetPaths.isNotEmpty()
+                        if (useIncremental) {
+                            val generated = LeanImportsGenerator.generatedPaths(assign.moduleRoot)
+                            val dirtyPaths = (assign.auditTargetPaths + builtModNames.map {
+                                "src/${it.replace("«", "").replace("»", "").replace('.', '/')}.lean"
+                            }).filter { it !in generated && it in assign.manifest && BuildArtifactLayout.isCompilableSrcModule(it) }.distinct().sorted()
+                            val buildDir = File(workDir, ".lake/build")
+                            val oleanPaths = dirtyPaths.map { resolveOleanRelPath(buildDir, it) }
+                            val allowed = assign.allowedAxioms.ifEmpty { JobConfig().allowedAxioms }
+                            emit(JobPhase.AXIOM_AUDIT, "[Voirilean] Incremental axiom audit: ${dirtyPaths.size} dirty module(s)\n")
+                            freshAuditFile.writeText(LeanImportsGenerator.generateIncrementalAxiomAuditLean(oleanPaths, allowed), Charsets.UTF_8)
+                        } else {
+                            freshAuditFile.writeBytes(blobCache.readBlob(auditEntry.sha256))
+                        }
                     }
                     val stepBudget = budgetProvider()
                     val leanThreads = stepBudget.threads.coerceAtLeast(1)

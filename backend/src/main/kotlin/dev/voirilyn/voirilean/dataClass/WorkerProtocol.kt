@@ -153,6 +153,8 @@ sealed interface WorkerFrame {
         val moduleRoot: String,
         val targetPaths: List<String> = emptyList(),
         val allowSorryPaths: List<String> = emptyList(),
+        val auditTargetPaths: List<String> = emptyList(),
+        val allowedAxioms: List<String> = emptyList(),
         val runtimeEnvHash: String,
         val forbiddenTokens: List<String>,
         val maxSeconds: Long,

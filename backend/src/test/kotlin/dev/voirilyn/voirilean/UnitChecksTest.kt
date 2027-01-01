@@ -3465,8 +3465,57 @@ class UnitChecksTest {
     @Test fun agentWhoAmIAndOptimizedCliOutputs() = testAgentWhoAmIAndOptimizedCliOutputs()
     @Test fun adminSystemSettingsHotReloadAndRedaction() = testAdminSystemSettingsHotReloadAndRedaction()
     @Test fun splitProofReductionAuditAndDomino() = testSplitProofReductionAuditAndDomino()
+    @Test fun incrementalAxiomAudit() = testIncrementalAxiomAudit()
     @Test fun computeLeaderboardAggregation() = testComputeLeaderboardAggregation()
     @Test fun usageStatsAggregationAndWindowAlignment() = testUsageStatsAggregationAndWindowAlignment()
+}
+
+private fun testIncrementalAxiomAudit() {
+    val allowed = listOf("propext", "Classical.choice", "Quot.sound")
+    val sampleScript = LeanImportsGenerator.generateIncrementalAxiomAuditLean(listOf(".lake/build/lib/Demo/A.olean"), allowed)
+    assertTrue("readModuleData" in sampleScript && "region.free" in sampleScript && "foldConsts" in sampleScript && "allowOpaque := true" in sampleScript, "incremental audit must use readModuleData + foldConsts + allowOpaque + region.free")
+    assertTrue("ofReduceBool" in sampleScript && "sorryAx" in sampleScript && "reduceBool" in sampleScript, "incremental audit must block forbidden external constants")
+
+    val leanExe = listOf(
+        File("../test/toolchain/lean-4.16.0-darwin_aarch64/bin/lean"),
+        File(System.getProperty("user.home"), "voirilean-worker.noindex/runtime/toolchains/leanprover_lean4_v4.16.0/bin/lean"),
+    ).firstOrNull { it.isFile && it.canExecute() } ?: return
+
+    val tmp = Files.createTempDirectory("vl-unit-inc-audit").toFile()
+    try {
+        fun compileAndAudit(name: String, src: String): Pair<Int, String> {
+            val leanFile = File(tmp, "$name.lean").apply { writeText(src) }
+            val oleanFile = File(tmp, "$name.olean")
+            val cProc = ProcessBuilder(leanExe.canonicalPath, "-o", oleanFile.canonicalPath, leanFile.canonicalPath)
+                .directory(tmp).redirectErrorStream(true).start()
+            val cOut = cProc.inputStream.bufferedReader().readText()
+            assertTrue(cProc.waitFor() == 0 && oleanFile.isFile, "failed compiling $name.lean: $cOut")
+            val auditFile = File(tmp, "Audit_$name.lean").apply {
+                writeText(LeanImportsGenerator.generateIncrementalAxiomAuditLean(listOf(oleanFile.name), allowed))
+            }
+            val aProc = ProcessBuilder(leanExe.canonicalPath, auditFile.canonicalPath)
+                .directory(tmp).redirectErrorStream(true).start()
+            val aOut = aProc.inputStream.bufferedReader().readText()
+            return aProc.waitFor() to aOut
+        }
+        val (okRc, okOut) = compileAndAudit("Clean", "theorem t_clean : ∀ P : Prop, P ∨ ¬P := Classical.em\n")
+        assertTrue(okRc == 0 && "Axiom audit passed:" in okOut, "clean module must pass incremental audit: rc=$okRc out=$okOut")
+        val cases = listOf(
+            "Sorry" to "theorem t_sorry : False := by sorry\n" to "sorryAx",
+            "Axiom" to "axiom bad_ax : False\ntheorem t_ax : False := bad_ax\n" to "Unapproved axiom",
+            "NativeDecide" to "theorem t_nd : (1 + 1 == 2) = true := by native_decide\n" to "ofReduceBool",
+            "Unsafe" to "unsafe def bad_unsafe : Nat := 0\n" to "Unapproved unsafe",
+            "OpaqueSorry" to "opaque bad_opaque : False := sorry\n" to "sorryAx",
+        )
+        for ((pair, expected) in cases) {
+            val (name, src) = pair
+            val (rc, out) = compileAndAudit(name, src)
+            assertTrue(rc != 0 && expected in out, "$name must be rejected with '$expected': rc=$rc out=$out")
+        }
+        println("[PASS] Incremental .olean axiom audit verified with real Lean 4 (clean + 5 cheat vectors)")
+    } finally {
+        FileUtils.deleteRecursivelySafe(tmp)
+    }
 }
 
 private fun testWorkerSyncCoordinatorCoalescingAndCancellation() {
