@@ -856,7 +856,7 @@ private fun testMathlibLakefileAndToolchainHelpers() {
     )
     assertTrue("""name = "mathlib"""" in mathlibToml, "mathlib defaultLakefileToml must include mathlib require")
     assertTrue("""rev = "v4.16.0"""" in mathlibToml, "mathlib defaultLakefileToml must include rev tag")
-    assertTrue("[leanOptions]" in mathlibToml, "mathlib defaultLakefileToml must include standard leanOptions")
+    assertTrue("[leanOptions]" in mathlibToml && "autoImplicit = false" in mathlibToml && "allowNonModules = true" in mathlibToml && "relaxedAutoImplicit" !in mathlibToml, "defaultLakefileToml must include allowNonModules and autoImplicit = false")
 
     val sortedDeps = LeanImportsGenerator.validateExternalDependencies(
         listOf(
@@ -4706,8 +4706,15 @@ private fun testSplitProofReductionAuditAndDomino() {
             val refuteAuditSrc = LeanImportsGenerator.generateRefutationAuditLean(modRoot, "C1", listOf("src/Demo/Impl/C1.lean"), listOf("propext"))
             assertTrue(
                 splitAuditSrc.split("if voirileanIsInternalModuloPrivate ci.name then continue").size == 3 &&
-                    "if voirileanIsInternalModuloPrivate ci.name then continue" in refuteAuditSrc,
-                "SplitReductionAudit (2 loops) and RefutationAudit (1 loop) must skip internal unsafe compiler symbols",
+                    "if voirileanIsInternalModuloPrivate ci.name then continue" in refuteAuditSrc &&
+                    "trimLeft" !in splitAuditSrc &&
+                    "tacticCache?" !in splitAuditSrc &&
+                    "Elab.Frontend.runCommandElabM" in splitAuditSrc &&
+                    "value? (allowOpaque := true)" in splitAuditSrc &&
+                    "value? (allowOpaque := true)" in refuteAuditSrc &&
+                    "Elab.processHeader" in splitAuditSrc &&
+                    "Elab.processHeader" in refuteAuditSrc,
+                "SplitReductionAudit and RefutationAudit must skip internal unsafe symbols and use Lean 4.16~4.37+ compatible APIs",
             )
 
             // Case B: Weak contract P ∧ Q cheat (child target only locks P, stub claims P ∧ False)
