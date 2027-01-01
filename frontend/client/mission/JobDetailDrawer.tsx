@@ -137,7 +137,7 @@ function formatProgressUnit(unit?: string | null): string {
 function formatStepDetail(detail: string): string {
   const m = /pool=([a-zA-Z0-9_-]+),\s*matched=(\d+)\/(\d+)\s*modules/i.exec(detail);
   if (m) {
-    const poolLabel = m[1] === "verified" ? "中央共享缓存" : m[1];
+    const poolLabel = m[1] === "verified" ? "本地验收种子" : m[1] === "diagnostic" ? "本地诊断种子" : m[1];
     return `已匹配 ${poolLabel} ${Number(m[2]).toLocaleString()} / ${Number(m[3]).toLocaleString()} 模块`;
   }
   return detail;
