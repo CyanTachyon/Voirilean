@@ -1124,6 +1124,25 @@ assert(
     vlmPrimitivesPos < stylesCss.indexOf(".vl-lb-root"),
   ".vlm-* primitives in styles.css must appear before .vl-main-workspace, .vl-topbar-cta, Responsive Breakpoints, and .vl-lb-root",
 );
+// 9j. Per-view CSS token hygiene: no --vl-m-* redeclaration and no hardcoded copies of shared mineral palette tokens
+const sharedMineralTokenRe =
+  /(?:^|[;{]\s*)(--(?:vl-m-[a-z0-9-]+|[a-z0-9]+-(?:celadon|jade|ochre|cinnabar|plum|ink|ink-2|muted|line|line-strong|wash|card-bg|cta-bg|cta-fg|pop-bg|pop-shadow)(?:-(?:bg|hover))?))\s*:\s*([^;{}]+)/gim;
+const duplicateTokenViolations: string[] = [];
+for (const file of walkFiles(clientDir)) {
+  if (!file.endsWith(".css") || file.endsWith("/styles.css") || file.endsWith("\\styles.css")) continue;
+  const cssSrc = readFileSync(file, "utf8");
+  for (const m of cssSrc.matchAll(sharedMineralTokenRe)) {
+    const prop = m[1]!;
+    const val = m[2]!.trim();
+    if (prop.startsWith("--vl-m-") || !/^var\(--vl-m-[a-z0-9-]+\)$/.test(val)) {
+      duplicateTokenViolations.push(`${file}: ${prop}: ${val}`);
+    }
+  }
+}
+assert(
+  duplicateTokenViolations.length === 0,
+  `per-view CSS must reuse var(--vl-m-*) from styles.css instead of redeclaring mineral palette tokens:\n${duplicateTokenViolations.join("\n")}`,
+);
 
 const distIndexPath = resolve(import.meta.dir, "../dist/index.html");
 assert(existsSync(distIndexPath), "frontend/dist/index.html must exist");
