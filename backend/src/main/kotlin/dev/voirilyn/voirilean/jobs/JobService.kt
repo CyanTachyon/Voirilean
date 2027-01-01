@@ -216,8 +216,12 @@ class JobService(
             else -> emptyMap()
         }
         val candidateFiles = buildLeanCandidateFiles(project.moduleRoot, headFiles, part.mainlineOverlay, card)
-        val filesToScan = LinkedHashMap<String, FileEntry>(candidateFiles.size + part.stagedTargets.size).apply {
-            putAll(candidateFiles); putAll(part.stagedTargets)
+        val filesToScan = LinkedHashMap<String, FileEntry>(part.mainlineOverlay.size + part.stagedTargets.size + 1).apply {
+            for ((path, entry) in part.mainlineOverlay) {
+                if (entry != null) candidateFiles[path]?.let { put(path, it) }
+            }
+            putAll(part.stagedTargets)
+            card.targetPath?.let { tp -> candidateFiles[tp]?.let { put(tp, it) } }
         }
         val scan = SourceChecks.scanManifest(filesToScan, sourceStore::readObjectBytes, jobConfig.forbiddenTokens)
         if (!scan.passed) {

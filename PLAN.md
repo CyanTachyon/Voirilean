@@ -408,7 +408,7 @@ backend/
     │       ├── source/
     │       │   ├── ContentAddressedStore.kt    # 共享内容寻址对象存储（<root>/<2hex>/<sha256>），供中央 SourceStore 与从属 BlobCache 复用
     │       │   ├── LakefileToml.kt             # 共享 `lakefile.toml` 解析器（解析 `[[require]]`、`[[lean_lib]]`、`name`/`defaultTargets` 与平台受管依赖块，供 SourceStore/LeanImportsGenerator/LeanExecutor 复用）
-    │       │   ├── SourceChecks.kt             # 词法级注释剥离、禁用词扫描（按 `(path, sha256, exempt, tokens)` 16,384 条 LRU 缓存跳过未变更 Blob 重读）、Specs/Impl 反向导入 Targets 硬禁令（含临时桩）、模块引用扫描及 Target 只读保护校验
+    │       │   ├── SourceChecks.kt             # 词法级注释剥离、禁用词扫描（原始串/去注释串前置快筛跳过无命中文件，按 `(path, sha256, exempt, tokens)` 16,384 条 LRU 缓存供中枢与 Worker 共用跳过未变更 Blob 重读）、Specs/Impl 反向导入 Targets 硬禁令（含临时桩）、模块引用扫描及 Target 只读保护校验
     │       │   ├── SourceStore.kt              # 全局去重 objects/、isLeanBuildPath/filterLeanBuildFiles/filterExportedUpstreamLeanFiles、剥离内部 .voirilean-deps/ 后的外部环境规范哈希与 PG 事务主线发布
     │       │   ├── WorkspaceManager.kt         # 实时主线叠加工作区（session_files 叠加在最新主线之上 + .deps/<depSlug>/ 虚拟只读挂载，零磁盘副本）
     │       │   ├── ProjectDocsService.kt       # 主线文件与 .deps/<depSlug>/ 虚拟只读文件浏览、权威 Targets 优先解析、文本/二进制读取与 docs/ CRUD（含共享路径碰撞/UTF-8 校验）
@@ -1231,7 +1231,7 @@ stateDiagram-v2
   - 全部 `changedFiles` 必须位于 `card.ownedPaths` 内且不能修改 `protectedPaths`（含 `src/<ModuleRoot>.lean`、`.voirilean-deps/`、`.deps/`）；非 `MAINTENANCE` 卡不能修改 `src/Targets/**`、`src/<ModuleRoot>/Specs/**`（`SPEC` 卡除外）或 `OVERVIEW.md`；
   - 若项目启用 `requireCardNotes`（默认 `true`），检查虚拟工作区内 `notes/<Code>.tex` 存在且非空（`MAINTENANCE` 维护卡不强制要求笔记）；
   - 虚拟工作区中的 `src/Targets/<Code>.lean` 直接源于 DB `cards.target_code` 权威注入且禁止写入/删除，且发布前二次核对 `card.targetCode` SHA-256 与送验清单一致；
-  - `SourceChecks` 词法检查通过（所有主线文件与 `MAINTENANCE` 卡编辑的 `src/Targets/<X>.lean` 均严禁 `sorry`/`admit`/`axiom`/`native_decide`/`implemented_by`/`unsafe`，且所有 `src/<ModuleRoot>/{Specs,Impl}/` 文件严禁 `import Targets` / `import Targets.*`）。
+  - `SourceChecks` 词法检查通过（对本次会话变动文件、卡片目标文件与 `MAINTENANCE` 卡编辑的 `src/Targets/<X>.lean` 增量预检，避免中枢在项目行锁内重扫未改动主线；所有受检文件均严禁 `sorry`/`admit`/`axiom`/`native_decide`/`implemented_by`/`unsafe`，且所有 `src/<ModuleRoot>/{Specs,Impl}/` 文件严禁 `import Targets` / `import Targets.*`）。
 - **Response (`202`)**：将当前 `session_files` 叠加至最新主线清单，重生成 `src/<ModuleRoot>.lean` 与 `test/Test/AxiomAudit.lean`，筛选出 **Lean-only 编译集清单** 落库 `jobs`（`kind = ACCEPTANCE`，记录 `targetMainlineRevisionSeq`，返回 `jobId`）并派发至满足 `trusted && allowAcceptance && runtimeEnvHash in readyEnvs` 的算力节点（无在线匹配验收节点时 `FinishResponse.warning` 明确提示）；当 `kind == TERMINAL` 的卡片通过正式验收并发布时，自动将所属项目置为 `COMPLETED`。当 `kind == MAINTENANCE` 卡片通过两阶段正式验收（第一阶段干净主线全量构建 + 公理审计 + 保存暖种子；第二阶段叠加临时 `stubFiles` 编译未完成 `stagedTargets`）时，在单 PG 事务内：主线改动与已完成目标卡的 `src/Targets/<X>.lean` 原子发布至 `project_manifests` 并写入 `project_revision_snapshots`，所有被编辑的 `src/Targets/<X>.lean` 同步写回对应卡片 `X` 的 `cards.target_code` 并记入 `TARGET_REPAIRED` 反馈（若 `X` 原处于 `NEEDS_HUMAN_REVIEW`，自动清理未解决 `INVALID_STATEMENT` 反馈并恢复为 `READY`/`BLOCKED`；未完成目标与临时桩绝不泄露入主线）。
 
 #### 8) `POST /work/session/{id}/list_files` — 列出虚拟工作区指定目录文件

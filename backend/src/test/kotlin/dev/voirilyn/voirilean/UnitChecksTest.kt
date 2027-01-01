@@ -321,6 +321,25 @@ private fun testSourceChecksMasking() {
     assertTrue(SourceChecks.scanManifest(manifest, readObj, listOf("sorry")).passed && blobReads == 1, "first scanManifest reads blob once")
     assertTrue(SourceChecks.scanManifest(manifest, readObj, listOf("sorry")).passed && blobReads == 1, "second identical scanManifest must hit LRU cache")
     assertTrue(SourceChecks.scanManifest(manifest, readObj, listOf("sorry", "admit")).passed && blobReads == 2, "changed forbiddenTokens must bypass prior cache key")
+
+    val multiTok = SourceChecks.scanTexts(
+        mapOf(
+            "src/Demo/Impl/Clean.lean" to "theorem my_sorry_name : True := trivial\n",
+            "src/Demo/Impl/ExemptIdent.lean" to "def aboutTargets : Nat := 1\ntheorem stub : True := sorry\n",
+            "src/Demo/Impl/Multi.lean" to "theorem a : True := sorry\ntheorem b : True := by admit; sorry\n",
+        ),
+        listOf("sorry", "admit"),
+        setOf("src/Demo/Impl/ExemptIdent.lean"),
+    )
+    assertTrue(!multiTok.passed && multiTok.checkedFiles == 2, "exempt clean file must not count in checkedFiles: $multiTok")
+    assertTrue(
+        multiTok.violations.map { Triple(it.line, it.token, it.path) } == listOf(
+            Triple(1, "sorry", "src/Demo/Impl/Multi.lean"),
+            Triple(2, "sorry", "src/Demo/Impl/Multi.lean"),
+            Triple(2, "admit", "src/Demo/Impl/Multi.lean"),
+        ),
+        "multi-token per-line reporting must preserve line numbers and forbiddenTokens order: ${multiTok.violations}",
+    )
     println("[PASS] SourceChecks comment/string masking, strict Target protection & manifest LRU cache")
 }
 

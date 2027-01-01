@@ -783,16 +783,15 @@ class LeanExecutor(
 
     private fun checkWorkspaceSources(assign: WorkerFrame.CentralJobAssign): List<String> {
         val generated = LeanImportsGenerator.generatedPaths(assign.moduleRoot)
-        val leanTexts = linkedMapOf<String, String>()
+        val filesToScan = linkedMapOf<String, FileEntry>()
         for ((relPath, entry) in assign.manifest.asSequence().filter { it.key !in generated } +
             assign.stagedTargets.asSequence() +
             assign.stagedStubs.asSequence()
         ) {
-            if (!relPath.endsWith(".lean")) continue
-            leanTexts[relPath] = blobCache.readBlob(entry.sha256).toString(Charsets.UTF_8)
+            if (relPath.endsWith(".lean")) filesToScan[relPath] = entry
         }
         val exemptPaths = assign.allowSorryPaths.toSet() + assign.stagedStubs.keys
-        val scan = SourceChecks.scanTexts(leanTexts, assign.forbiddenTokens, exemptPaths)
+        val scan = SourceChecks.scanManifest(filesToScan, blobCache::readBlob, assign.forbiddenTokens, exemptPaths)
         return scan.violations.map { v -> "${v.path}:${v.line}: forbidden '${v.token}'" }
     }
 }

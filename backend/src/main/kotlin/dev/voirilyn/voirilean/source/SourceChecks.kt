@@ -152,7 +152,9 @@ object SourceChecks {
 
     private inline fun forEachImportedModule(strippedLines: List<String>, action: (lineIdx: Int, module: String) -> Unit) {
         for (idx in strippedLines.indices) {
-            val match = leanImportLineRegex.matchEntire(strippedLines[idx]) ?: continue
+            val line = strippedLines[idx]
+            if ("import" !in line) continue
+            val match = leanImportLineRegex.matchEntire(line) ?: continue
             for (mod in match.groupValues[1].trim().split(whitespaceRegex)) {
                 if (mod.isNotEmpty()) action(idx, mod)
             }
@@ -169,10 +171,10 @@ object SourceChecks {
         val tokensKey = forbiddenTokens.joinToString("\u0000")
         val leanKeys = files.keys.filter { it.endsWith(".lean") && it !in LeanImportsGenerator.AUDIT_SCRIPT_PATHS && !it.startsWith(".lake/") }
         return scanEntries(leanKeys, forbiddenTokens, exemptPaths) { relPath, norm, isExempt, regexes ->
-            inlineTexts[relPath]?.let { scanSingleFile(norm, it, isExempt, regexes()) }
+            inlineTexts[relPath]?.let { scanSingleFile(norm, it, isExempt, forbiddenTokens, regexes) }
                 ?: files.getValue(relPath).sha256.let { sha ->
                     manifestScanCache.getOrPut("$norm|$sha|$isExempt|$tokensKey") {
-                        scanSingleFile(norm, readBytes(sha).toString(Charsets.UTF_8), isExempt, regexes())
+                        scanSingleFile(norm, readBytes(sha).toString(Charsets.UTF_8), isExempt, forbiddenTokens, regexes)
                     }
                 }
         }
@@ -201,6 +203,7 @@ object SourceChecks {
         val prefix = "$moduleRoot."
         val hits = mutableListOf<Pair<String, Int>>()
         for ((relPath, raw) in leanTexts.toSortedMap()) {
+            if (moduleRoot !in raw) continue
             val norm = FileUtils.normalizeRelativePath(relPath)
             val seenLines = hashSetOf<Int>()
             forEachImportedModule(stripLeanCommentsAndStrings(raw).split('\n')) { idx, mod ->
@@ -237,21 +240,36 @@ object SourceChecks {
         norm: String,
         raw: String,
         isExempt: Boolean,
-        tokenRegexes: List<Pair<String, Regex>>,
+        forbiddenTokens: List<String>,
+        tokenRegexes: () -> List<Pair<String, Regex>>,
     ): Pair<Boolean, List<SourceViolation>> {
+        val checkTargets = moduleSpecsOrImplRegex.matches(norm) && "Targets" in raw
+        val checkTokens = !isExempt && forbiddenTokens.any { ' ' in it || it in raw }
+        if (!checkTargets && !checkTokens) return (!isExempt) to emptyList()
+
+        val stripped = stripLeanCommentsAndStrings(raw)
+        val needTargetLines = checkTargets && "Targets" in stripped
+        val matchedTokens = if (checkTokens) {
+            tokenRegexes().filter { (token, regex) -> token in stripped && regex.containsMatchIn(stripped) }
+        } else {
+            emptyList()
+        }
+        if (!needTargetLines && matchedTokens.isEmpty()) return (!isExempt) to emptyList()
+
         val rawLines = raw.split('\n')
-        val strippedLines = stripLeanCommentsAndStrings(raw).split('\n')
-        val found = findForbiddenTargetImports(norm, rawLines, strippedLines).toMutableList()
-        if (isExempt) return found.isNotEmpty() to found.ifEmpty { emptyList() }
-        for (idx in strippedLines.indices) {
-            val cleanLine = strippedLines[idx]
-            for ((token, regex) in tokenRegexes) {
-                if (regex.containsMatchIn(cleanLine)) {
-                    found.add(SourceViolation(norm, idx + 1, token, rawLines.getOrElse(idx) { "" }.trim().take(160)))
+        val strippedLines = stripped.split('\n')
+        val found = if (needTargetLines) findForbiddenTargetImports(norm, rawLines, strippedLines).toMutableList() else mutableListOf()
+        if (matchedTokens.isNotEmpty()) {
+            for (idx in strippedLines.indices) {
+                val cleanLine = strippedLines[idx]
+                for ((token, regex) in matchedTokens) {
+                    if (token in cleanLine && regex.containsMatchIn(cleanLine)) {
+                        found.add(SourceViolation(norm, idx + 1, token, rawLines.getOrElse(idx) { "" }.trim().take(160)))
+                    }
                 }
             }
         }
-        return true to found.ifEmpty { emptyList() }
+        return (!isExempt || found.isNotEmpty()) to found.ifEmpty { emptyList() }
     }
 
     fun scanTexts(
@@ -259,6 +277,6 @@ object SourceChecks {
         forbiddenTokens: List<String>,
         exemptPaths: Set<String> = emptySet(),
     ): SourceCheckResult = scanEntries(leanTexts.keys, forbiddenTokens, exemptPaths) { relPath, norm, isExempt, regexes ->
-        scanSingleFile(norm, leanTexts.getValue(relPath), isExempt, regexes())
+        scanSingleFile(norm, leanTexts.getValue(relPath), isExempt, forbiddenTokens, regexes)
     }
 }
