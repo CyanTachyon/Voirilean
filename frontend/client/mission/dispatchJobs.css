@@ -4,7 +4,6 @@
 .dj-filters { gap: 10px 16px; }
 .dj-filter-left { flex: 1 1 280px; }
 .dj-filter-proj { min-width: 0; }
-.dj-filter-proj .vl-select-trigger,
 .dj-filter-proj .vl-select { max-width: 210px; }
 .dj-search { flex: 1 1 190px; max-width: 300px; min-width: 140px; margin: 0; }
 
@@ -76,7 +75,7 @@
 }
 @media (max-width: 640px) {
   .dj-filter-left { flex-basis: 100%; }
-  .dj-filter-proj .vl-select-trigger, .dj-filter-proj .vl-select, .dj-search { max-width: none; }
+  .dj-filter-proj .vl-select, .dj-search { max-width: none; }
   .dj-hover-ops { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {

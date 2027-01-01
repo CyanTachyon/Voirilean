@@ -24,8 +24,6 @@
 .st-pop-reset:hover { opacity: 0.78; }
 .st-pop-field { gap: 5px; }
 .st-pop-field label { font-size: 11.5px; color: var(--vl-m-muted); }
-.st-pop-field .vl-select-wrap,
-.st-pop-field .vl-select-trigger { width: 100%; }
 .st-pop-hint { font-size: 11px; color: var(--vl-m-celadon); margin: 0; line-height: 1.4; }
 
 .st-error-bar {

@@ -39,7 +39,7 @@
 /* Filter Toolbar & Multi-Dimensional Popover */
 .dc-filter-strip { gap: 10px; }
 .dc-filter-proj { min-width: 0; }
-.dc-filter-proj .vl-select-trigger, .dc-filter-proj .vl-select { max-width: 210px; }
+.dc-filter-proj .vl-select { max-width: 210px; }
 .dc-search { flex: 1 1 210px; max-width: 340px; min-width: 150px; margin: 0; }
 .dc-filter-menu-wrap { position: relative; flex: 0 0 auto; }
 .dc-filter-trigger { height: 32px; gap: 6px; background: var(--vl-m-card-bg); }
@@ -50,7 +50,7 @@
 .dc-fp-pill { height: 25px; padding: 0 9px; border-color: var(--vl-m-line); background: var(--vl-m-wash); }
 .dc-fp-pill.is-active { background: var(--vl-m-cta-bg); border-color: var(--vl-m-cta-bd); color: var(--vl-m-cta-fg); }
 .dc-fp-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.dc-fp-field .vl-select-wrap, .dc-fp-field .vl-select-trigger, .dc-fp-field .vl-select { width: 100%; }
+.dc-fp-field .vl-select { width: 100%; }
 .dc-fp-foot { padding-top: 10px; border-top: 1px solid var(--vl-m-line); }
 .dc-af-chip { padding: 0 7px 0 9px; background: var(--vl-m-card-bg); font-size: 11px; }
 .dc-af-clear { height: auto; padding: 2px 6px; font-size: 11px; color: var(--vl-m-muted); }
@@ -267,7 +267,7 @@ button.dc-model-inline:hover { background: var(--vl-m-wash); color: var(--vl-m-i
 @media (max-width: 720px) {
   .dc-filter-strip, .dc-filter-left { flex-wrap: wrap; }
   .dc-filter-left { width: 100%; }
-  .dc-filter-proj .vl-select-trigger, .dc-filter-proj .vl-select, .dc-search { max-width: none; }
+  .dc-filter-proj .vl-select, .dc-search { max-width: none; }
   .dc-search { flex: 1 1 160px; }
   .dc-fp-selects { grid-template-columns: 1fr; }
   .dc-filter-popover { left: auto; right: 0; }
