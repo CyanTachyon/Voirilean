@@ -259,11 +259,12 @@ class LeanExecutor(
                 gapModules >= minGap &&
                 assign.artifactCacheCompatibilityKey == portableCompatKey
             ) {
+                val missingFromSeed = if (seedRes.matchedPaths.isEmpty()) srcModuleShas else srcModuleShas.filterKeys { it !in seedRes.matchedPaths }
                 val (appliedPaths, fetchedManifest) = pullRemoteVerifiedArtifacts(
                     assign = assign,
                     workDir = workDir,
                     portableCompatKey = portableCompatKey,
-                    srcModuleShas = srcModuleShas,
+                    srcModuleShas = missingFromSeed,
                     gapModules = gapModules,
                     minGap = minGap,
                     artifactTransport = artifactTransport,
@@ -348,8 +349,10 @@ class LeanExecutor(
             )
 
             prepareMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+            val buildStartCutoffMs = (System.currentTimeMillis() - 1_000L).coerceAtLeast(1L)
             val auditOutput = StringBuilder()
             val builtModNames = hashSetOf<String>()
+            fun builtSrcPaths() = builtModNames.mapTo(hashSetOf()) { "src/${it.replace("«", "").replace("»", "").replace('.', '/')}.lean" }
 
             suspend fun runCommandSequence(
                 seq: List<ExecCommand>,
@@ -364,9 +367,8 @@ class LeanExecutor(
                         val useIncremental = (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) && assign.auditTargetPaths.isNotEmpty()
                         if (useIncremental) {
                             val generated = LeanImportsGenerator.generatedPaths(assign.moduleRoot)
-                            val dirtyPaths = (assign.auditTargetPaths + builtModNames.map {
-                                "src/${it.replace("«", "").replace("»", "").replace('.', '/')}.lean"
-                            }).filter { it !in generated && it in assign.manifest && BuildArtifactLayout.isCompilableSrcModule(it) }.distinct().sorted()
+                            val dirtyPaths = (assign.auditTargetPaths + builtSrcPaths())
+                                .filter { it !in generated && it in assign.manifest && BuildArtifactLayout.isCompilableSrcModule(it) }.distinct().sorted()
                             val buildDir = File(workDir, ".lake/build")
                             val oleanPaths = dirtyPaths.map { resolveOleanRelPath(buildDir, it) }
                             val allowed = assign.allowedAxioms.ifEmpty { JobConfig().allowedAxioms }
@@ -438,7 +440,7 @@ class LeanExecutor(
             if (lastExit != 0) {
                 val isOom = lastExit == 137
                 if ((assign.kind == JobKind.LEAN || assign.kind == JobKind.CHECK) && !hasPreSeedStubs && !isOom && !isCancelled()) {
-                    val builtPaths = builtModNames.mapTo(hashSetOf()) { "src/${it.replace("«", "").replace("»", "").replace('.', '/')}.lean" }
+                    val builtPaths = builtSrcPaths()
                     val safeInputs = inputs.filterKeys { p ->
                         (assign.kind != JobKind.LEAN || p !in assign.targetPaths) &&
                             (p in seedRes.matchedPaths || p in remoteAppliedPaths || p in builtPaths)
@@ -494,7 +496,11 @@ class LeanExecutor(
                     slotKey = if (verifiedSeed) compatKey else "$compatKey:${assign.sessionId ?: assign.jobId}",
                 )
                 if (canPublishVerifiedArtifacts && artifactTransport != null && (assign.stagedStubs.isNotEmpty() || assign.stagedTargets.isNotEmpty())) {
-                    preScannedArtifacts = BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)
+                    preScannedArtifacts = BuildArtifactLayout.scanBuildDir(
+                        File(workDir, ".lake/build"), srcModuleShas,
+                        reusableBase = if (assign.forceClean) emptyMap() else cachedRemoteManifest?.modules.orEmpty(),
+                        forceRescanPaths = builtSrcPaths(), buildStartMs = buildStartCutoffMs,
+                    )
                 }
             }
 
@@ -538,6 +544,8 @@ class LeanExecutor(
                     srcModuleShas = srcModuleShas,
                     preScanned = preScannedArtifacts,
                     cachedRemoteManifest = cachedRemoteManifest,
+                    builtPaths = builtSrcPaths(),
+                    buildStartCutoffMs = buildStartCutoffMs,
                     artifactTransport = artifactTransport,
                     onProgress = onProgress,
                     isCancelled = isCancelled,
@@ -632,6 +640,8 @@ class LeanExecutor(
         srcModuleShas: Map<String, String>,
         preScanned: Map<String, BuildArtifactLayout.LocalModuleScan>?,
         cachedRemoteManifest: VerifiedArtifactManifestDto?,
+        builtPaths: Set<String>,
+        buildStartCutoffMs: Long,
         artifactTransport: WorkerTransport,
         onProgress: suspend (phase: JobPhase, logChunk: String, stepUpdates: List<JobStepUpdate>) -> Unit,
         isCancelled: () -> Boolean,
@@ -651,15 +661,18 @@ class LeanExecutor(
             listOf(JobStepUpdate("publish_cache", status, detail, cur, tot, if (cur != null) "blobs" else null, durMs)),
         )
         try {
-            val scanned = preScanned ?: BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)
-            if (scanned.isEmpty()) return
-
             val remoteExisting = cachedRemoteManifest
-                ?: if (assign.artifactCacheCompatibilityKey == portableCompatKey) {
+                ?: if (!assign.forceClean && assign.artifactCacheCompatibilityKey == portableCompatKey) {
                     runCatching {
                         syncCoordinator.fetchArtifactManifest(assign.jobId, assign.projectId.value, artifactTransport, forceFresh = true)
                     }.getOrNull()?.takeIf { it.portableCompatKey == portableCompatKey }
                 } else null
+            val scanned = preScanned ?: BuildArtifactLayout.scanBuildDir(
+                File(workDir, ".lake/build"), srcModuleShas,
+                reusableBase = if (assign.forceClean) emptyMap() else remoteExisting?.modules.orEmpty(),
+                forceRescanPaths = builtPaths, buildStartMs = buildStartCutoffMs,
+            )
+            if (scanned.isEmpty()) return
             val knownRemoteBlobs = remoteExisting?.modules?.values
                 ?.flatMap { m -> m.files.map { it.sha256.lowercase() } }
                 ?.toHashSet()
@@ -727,12 +740,16 @@ class LeanExecutor(
                     )
                 }
             }
+            val canDeltaStage = !assign.forceClean && remoteExisting != null
             val stageReq = VerifiedArtifactStageRequest(
                 attempt = assign.attempt,
                 portableCompatKey = portableCompatKey,
-                modules = scanned.mapValues { it.value.bundle },
+                modules = if (canDeltaStage) changedModules.associate { it.bundle.srcPath to it.bundle } else scanned.mapValues { it.value.bundle },
+                baseLeanRevisionSeq = if (canDeltaStage) remoteExisting.leanRevisionSeq else null,
             )
-            if (!artifactTransport.stageVerifiedArtifacts(assign.jobId, stageReq)) {
+            val staged = artifactTransport.stageVerifiedArtifacts(assign.jobId, stageReq) ||
+                (canDeltaStage && artifactTransport.stageVerifiedArtifacts(assign.jobId, stageReq.copy(modules = scanned.mapValues { it.value.bundle }, baseLeanRevisionSeq = null)))
+            if (!staged) {
                 error("Central rejected staged artifact manifest")
             }
             emitPublish(

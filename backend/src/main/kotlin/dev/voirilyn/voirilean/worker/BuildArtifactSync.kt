@@ -44,6 +44,7 @@ data class VerifiedArtifactStageRequest(
     val attempt: Int,
     val portableCompatKey: String,
     val modules: Map<String, ModuleArtifactBundle>,
+    val baseLeanRevisionSeq: Long? = null,
 )
 
 @Serializable
@@ -193,69 +194,83 @@ object BuildArtifactLayout {
      * Single-pass `O(total_files)` scan of `.lake/build` collecting complete portable artifact bundles
      * for compilable `src/` `.lean` modules present in [inputs] (`srcPath -> sourceSha256`).
      */
-    fun scanBuildDir(buildDir: File, inputs: Map<String, String>): Map<String, LocalModuleScan> {
+    fun scanBuildDir(
+        buildDir: File,
+        inputs: Map<String, String>,
+        reusableBase: Map<String, ModuleArtifactBundle> = emptyMap(),
+        forceRescanPaths: Set<String> = emptySet(),
+        buildStartMs: Long = Long.MIN_VALUE,
+    ): Map<String, LocalModuleScan> {
         if (!buildDir.isDirectory) return emptyMap()
+        val out = sortedMapOf<String, LocalModuleScan>()
         val modBaseMap = hashMapOf<String, Pair<String, String>>()
         for ((srcPath, sha) in inputs) {
             if (!isCompilableSrcModule(srcPath)) continue
-            val modBase = srcPath.removePrefix("src/").removeSuffix(".lean")
-            modBaseMap[modBase] = srcPath to sha.lowercase()
+            val sourceSha = sha.lowercase()
+            val base = reusableBase[srcPath]
+            if (base != null && buildStartMs > 0L && srcPath !in forceRescanPaths &&
+                base.sourceSha256.equals(sourceSha, ignoreCase = true) && isBundleComplete(srcPath, base.files) &&
+                base.files.all { ref -> File(buildDir, ref.relBuildPath).let { it.isFile && it.length() == ref.size && it.lastModified() < buildStartMs } }
+            ) {
+                out[srcPath] = LocalModuleScan(bundle = base, filesByRelPath = emptyMap())
+            } else {
+                modBaseMap[srcPath.removePrefix("src/").removeSuffix(".lean")] = srcPath to sourceSha
+            }
         }
-        if (modBaseMap.isEmpty()) return emptyMap()
+        if (modBaseMap.isEmpty()) return out
 
         val refsBySrc = hashMapOf<String, MutableList<ArtifactFileRef>>()
         val filesBySrc = hashMapOf<String, MutableMap<String, File>>()
-
-        fun scanRoot(rootDir: File, prefix: String, skipSubdirName: String? = null) {
-            if (!rootDir.isDirectory) return
-            val rootPath = rootDir.toPath().toAbsolutePath().normalize()
-            rootDir.walkTopDown()
-                .onEnter { dir ->
-                    !(skipSubdirName != null && dir.parentFile == rootDir && dir.name == skipSubdirName)
-                }
-                .filter { it.isFile }
-                .forEach { f ->
-                    val len = f.length()
-                    if (len < 0L || len > MAX_SINGLE_ARTIFACT_BYTES) return@forEach
-                    val sub = rootPath.relativize(f.toPath().toAbsolutePath().normalize())
-                        .toString()
-                        .replace('\\', '/')
-                    val slashIdx = sub.lastIndexOf('/')
-                    val dotIdx = sub.indexOf('.', slashIdx + 1)
-                    if (dotIdx <= 0) return@forEach
-                    val modBase = sub.substring(0, dotIdx)
-                    val (srcPath, _) = modBaseMap[modBase] ?: return@forEach
-                    val relBuildPath = prefix + sub
-                    if (!isValidPortableArtifactPath(srcPath, relBuildPath)) return@forEach
-                    val sha = FileUtils.sha256Hex(f.readBytes())
-                    refsBySrc.computeIfAbsent(srcPath) { mutableListOf() }
-                        .add(ArtifactFileRef(relBuildPath = relBuildPath, sha256 = sha, size = len))
-                    filesBySrc.computeIfAbsent(srcPath) { linkedMapOf() }[relBuildPath] = f
-                }
+        fun recordFile(srcPath: String, relBuildPath: String, f: File, len: Long) {
+            if (!isValidPortableArtifactPath(srcPath, relBuildPath)) return
+            val sha = FileUtils.sha256Hex(f.readBytes())
+            refsBySrc.computeIfAbsent(srcPath) { mutableListOf() }.add(ArtifactFileRef(relBuildPath, sha, len))
+            filesBySrc.computeIfAbsent(srcPath) { linkedMapOf() }[relBuildPath] = f
         }
 
-        val libDir = File(buildDir, "lib")
-        scanRoot(File(libDir, "lean"), "lib/lean/")
-        scanRoot(libDir, "lib/", skipSubdirName = "lean")
-        scanRoot(File(buildDir, "ir"), "ir/")
+        if (out.isNotEmpty() && modBaseMap.size <= 256) {
+            for ((modBase, pair) in modBaseMap) {
+                val parentRel = if ('/' in modBase) modBase.substringBeforeLast('/') else ""
+                val filePrefix = modBase.substringAfterLast('/') + "."
+                for (root in listOf("lib/lean", "lib", "ir")) {
+                    val dir = if (parentRel.isEmpty()) File(buildDir, root) else File(buildDir, "$root/$parentRel")
+                    dir.listFiles()?.forEach { f ->
+                        val len = f.length()
+                        if (f.isFile && f.name.startsWith(filePrefix) && len in 0L..MAX_SINGLE_ARTIFACT_BYTES) {
+                            recordFile(pair.first, if (parentRel.isEmpty()) "$root/${f.name}" else "$root/$parentRel/${f.name}", f, len)
+                        }
+                    }
+                }
+            }
+        } else {
+            fun scanRoot(rootDir: File, prefix: String, skipSubdirName: String? = null) {
+                if (!rootDir.isDirectory) return
+                val rootPath = rootDir.toPath().toAbsolutePath().normalize()
+                rootDir.walkTopDown()
+                    .onEnter { dir -> !(skipSubdirName != null && dir.parentFile == rootDir && dir.name == skipSubdirName) }
+                    .filter { it.isFile }
+                    .forEach { f ->
+                        val len = f.length()
+                        if (len < 0L || len > MAX_SINGLE_ARTIFACT_BYTES) return@forEach
+                        val sub = rootPath.relativize(f.toPath().toAbsolutePath().normalize()).toString().replace('\\', '/')
+                        val dotIdx = sub.indexOf('.', sub.lastIndexOf('/') + 1)
+                        if (dotIdx <= 0) return@forEach
+                        val (srcPath, _) = modBaseMap[sub.substring(0, dotIdx)] ?: return@forEach
+                        recordFile(srcPath, prefix + sub, f, len)
+                    }
+            }
+            val libDir = File(buildDir, "lib")
+            scanRoot(File(libDir, "lean"), "lib/lean/")
+            scanRoot(libDir, "lib/", skipSubdirName = "lean")
+            scanRoot(File(buildDir, "ir"), "ir/")
+        }
 
-        val out = sortedMapOf<String, LocalModuleScan>()
         for ((_, pair) in modBaseMap) {
             val (srcPath, sourceSha) = pair
-            val rawRefs = refsBySrc[srcPath] ?: continue
-            val sortedRefs = rawRefs.sortedBy { it.relBuildPath }
+            val sortedRefs = refsBySrc[srcPath]?.sortedBy { it.relBuildPath } ?: continue
             if (!isBundleComplete(srcPath, sortedRefs)) continue
-            val bundleHash = computeBundleHash(sourceSha, sortedRefs)
-            val bundle = ModuleArtifactBundle(
-                srcPath = srcPath,
-                sourceSha256 = sourceSha,
-                bundleHash = bundleHash,
-                files = sortedRefs,
-            )
-            out[srcPath] = LocalModuleScan(
-                bundle = bundle,
-                filesByRelPath = filesBySrc[srcPath].orEmpty().toMap(),
-            )
+            val bundle = ModuleArtifactBundle(srcPath, sourceSha, computeBundleHash(sourceSha, sortedRefs), sortedRefs)
+            out[srcPath] = LocalModuleScan(bundle, filesBySrc[srcPath].orEmpty().toMap())
         }
         return out
     }

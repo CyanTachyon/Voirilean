@@ -2259,12 +2259,39 @@ private fun testCrossWorkerIncrementalArtifactSync() {
         val active = store.getActiveManifest(projA, 1024L * 1024)
         assertTrue(active != null && active.leanRevisionSeq == 5L && active.modules.size == 1, "active manifest must reflect promoted rev #5")
 
+        // 4a-0. Delta staging (baseLeanRevisionSeq) + incremental scanBuildDir (reuse, builtPaths & mtime rescan)
+        val olean2 = "fake-olean-2".toByteArray(StandardCharsets.UTF_8); val trace2 = """{"depHash":"2"}""".toByteArray(StandardCharsets.UTF_8)
+        val olean2Sha = FileUtils.sha256Hex(olean2); val trace2Sha = FileUtils.sha256Hex(trace2); val deltaSrcSha = "c".repeat(64)
+        val refs2 = listOf(ArtifactFileRef("lib/Impl/New.olean", olean2Sha, olean2.size.toLong()), ArtifactFileRef("lib/Impl/New.trace", trace2Sha, trace2.size.toLong()))
+        val bundle2 = ModuleArtifactBundle("src/Impl/New.lean", deltaSrcSha, BuildArtifactLayout.computeBundleHash(deltaSrcSha, refs2), refs2)
+        store.putVerifiedBlobs(listOf(olean2Sha to olean2, trace2Sha to trace2), 1024L * 1024)
+        val jobManifest2 = jobManifest + ("src/Impl/New.lean" to FileEntry(deltaSrcSha, 18L))
+        assertThrows<IllegalArgumentException>("delta stage must reject mismatched baseLeanRevisionSeq") {
+            store.stageJobArtifacts("job-bad-base", 1, projA, jobManifest2, compat, VerifiedArtifactStageRequest(1, compat, mapOf("src/Impl/New.lean" to bundle2), baseLeanRevisionSeq = 99L), 1024L * 1024)
+        }
+        store.stageJobArtifacts("job-delta", 1, projA, jobManifest2, compat, VerifiedArtifactStageRequest(1, compat, mapOf("src/Impl/New.lean" to bundle2), baseLeanRevisionSeq = 5L), 1024L * 1024)
+        assertTrue(store.promoteStagedArtifacts(JobId("job-delta"), 1, 6L), "delta stage promotion must succeed")
+        val active6 = store.getActiveManifest(projA, 1024L * 1024)
+        assertTrue(active6 != null && active6.leanRevisionSeq == 6L && active6.modules.keys == setOf("src/Specs/Basic.lean", "src/Impl/New.lean"), "delta promoted manifest must preserve base + new modules")
+
+        val fakeBuild = tmpRoot.resolve("inc-scan-build").toFile()
+        val f1o = File(fakeBuild, "lib/Specs/Basic.olean").apply { parentFile.mkdirs(); writeBytes(olean1); setLastModified(1_000_000L) }
+        File(fakeBuild, "lib/Specs/Basic.trace").apply { writeBytes(trace1); setLastModified(1_000_000L) }
+        val f2o = File(fakeBuild, "lib/Impl/New.olean").apply { parentFile.mkdirs(); writeBytes(olean2); setLastModified(5_000_000L) }
+        File(fakeBuild, "lib/Impl/New.trace").apply { writeBytes(trace2); setLastModified(5_000_000L) }
+        val scanInputs = mapOf("src/Specs/Basic.lean" to srcSha1, "src/Impl/New.lean" to deltaSrcSha)
+        val incScan = BuildArtifactLayout.scanBuildDir(fakeBuild, scanInputs, reusableBase = active6!!.modules, forceRescanPaths = emptySet(), buildStartMs = 3_000_000L)
+        assertTrue(incScan["src/Specs/Basic.lean"]?.filesByRelPath?.isEmpty() == true && incScan["src/Specs/Basic.lean"]?.bundle == bundle1, "unchanged old-mtime module must be reused without hashing")
+        assertTrue(incScan["src/Impl/New.lean"]?.filesByRelPath?.size == 2 && incScan["src/Impl/New.lean"]?.bundle == bundle2, "newer-mtime module must trigger targeted rescan")
+        val forcedScan = BuildArtifactLayout.scanBuildDir(fakeBuild, scanInputs, reusableBase = active6.modules, forceRescanPaths = setOf("src/Specs/Basic.lean"), buildStartMs = 3_000_000L)
+        assertTrue(forcedScan["src/Specs/Basic.lean"]?.filesByRelPath?.size == 2 && f1o.isFile && f2o.isFile, "builtPaths must force rescan even when mtime is old")
+
         store.stageJobArtifacts("job-stale", 1, projA, jobManifest, compat, VerifiedArtifactStageRequest(1, compat, mapOf("src/Specs/Basic.lean" to bundle1)), 1024L * 1024)
         assertTrue(!store.promoteStagedArtifacts(JobId("job-stale"), 1, 4L), "monotonic fence must reject older leanRevisionSeq")
 
         val reloaded = BuildArtifactStore(storeDir)
         val reloadedActive = reloaded.getActiveManifest(projA, 1024L * 1024)
-        assertTrue(reloadedActive != null && reloadedActive.leanRevisionSeq == 5L && "src/Specs/Basic.lean" in reloadedActive.modules, "reloaded BuildArtifactStore must restore active manifest")
+        assertTrue(reloadedActive != null && reloadedActive.leanRevisionSeq == 6L && "src/Specs/Basic.lean" in reloadedActive.modules && "src/Impl/New.lean" in reloadedActive.modules, "reloaded BuildArtifactStore must restore delta-promoted active manifest")
 
         val orphanBytes = "orphan-blob".toByteArray(StandardCharsets.UTF_8)
         val orphanSha = FileUtils.sha256Hex(orphanBytes)
@@ -2272,7 +2299,7 @@ private fun testCrossWorkerIncrementalArtifactSync() {
         val removedOrphan = reloaded.gcUnreferencedAndEnforceCap(1024L * 1024, 0L)
         assertTrue(removedOrphan == 1 && !reloaded.hasBlob(orphanSha) && reloaded.hasBlob(olean1Sha), "GC must delete only unreferenced blobs, removed=$removedOrphan")
         val removedCap = reloaded.gcUnreferencedAndEnforceCap(1L, 0L)
-        assertTrue(removedCap == 2 && reloaded.getActiveManifest(projA, 1024L * 1024) == null, "GC cap enforcement must evict project index and delete its blobs, removed=$removedCap")
+        assertTrue(removedCap == 4 && reloaded.getActiveManifest(projA, 1024L * 1024) == null, "GC cap enforcement must evict project index and delete its blobs, removed=$removedCap")
 
         // 4a-2. In-flight upload GC protection & filterMissingBlobsForJob deduplication/pinning
         val inFlightBytes = "in-flight-upload-blob".toByteArray(StandardCharsets.UTF_8)

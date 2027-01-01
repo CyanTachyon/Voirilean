@@ -315,12 +315,25 @@ class BuildArtifactStore(
         require(req.portableCompatKey == expectedPortableCompatKey) {
             "Staged artifact compatibility key mismatch"
         }
-        require(req.modules.isNotEmpty() && req.modules.size <= 10_000) {
+        require(req.modules.size <= 10_000) {
             "Invalid staged module count: ${req.modules.size}"
         }
 
         val verifiedModules = sortedMapOf<String, ModuleArtifactBundle>()
         val referenced = hashSetOf<String>()
+        if (req.baseLeanRevisionSeq != null) {
+            val base = activeByProject[projectId]?.manifest
+            require(base != null && base.portableCompatKey == expectedPortableCompatKey && base.leanRevisionSeq == req.baseLeanRevisionSeq) {
+                "Staged artifact base revision mismatch: req=${req.baseLeanRevisionSeq} active=${base?.leanRevisionSeq}"
+            }
+            for ((srcPath, expectedSrc) in expectedManifestFiles) {
+                if (srcPath in req.modules || !BuildArtifactLayout.isCompilableSrcModule(srcPath)) continue
+                val reused = base.modules[srcPath] ?: continue
+                if (!expectedSrc.sha256.equals(reused.sourceSha256, ignoreCase = true)) continue
+                verifiedModules[srcPath] = reused
+                for (ref in reused.files) referenced.add(ref.sha256.lowercase())
+            }
+        }
         for ((srcPath, bundle) in req.modules) {
             require(bundle.srcPath == srcPath) { "Module srcPath key mismatch: $srcPath vs ${bundle.srcPath}" }
             require(BuildArtifactLayout.isCompilableSrcModule(srcPath)) { "Non-compilable srcPath: $srcPath" }
@@ -343,6 +356,9 @@ class BuildArtifactStore(
                 referenced.add(lowerSha)
             }
             verifiedModules[srcPath] = bundle
+        }
+        require(verifiedModules.isNotEmpty() && verifiedModules.size <= 10_000) {
+            "Invalid staged module count: ${verifiedModules.size}"
         }
 
         stagedByJob[jobId] = StagedEntry(
