@@ -412,7 +412,6 @@ export function AccountView({
     setData: setBundleStatus,
     busy: bundleLoading,
     error: bundleError,
-    refresh: refreshBundleStatus,
   } = useSseResource<WorkerBundleStatusResponse>({
     url: "/api/user/worker-bundle/status",
     events: WORKER_BUNDLE_EVENTS,
@@ -756,9 +755,6 @@ export function AccountView({
                     </div>
 
                     <div className="acc-group-foot">
-                      <button type="button" className="acc-icon-btn is-subtle" disabled={busy || bundleLoading} onClick={() => void refreshBundleStatus(true)} title="刷新打包状态" aria-label="刷新打包状态">
-                        <RefreshCw size={14} className={bundleLoading ? "vl-spin" : undefined} />
-                      </button>
                       <button type="button" className="acc-icon-btn is-primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()} title={downloadBtnLabel(busy, downloadState, "worker", "下载算力节点 ZIP")} aria-label="下载算力节点 ZIP">
                         {workerDownloading ? <Loader2 size={14} className="vl-spin" /> : <Download size={14} />}
                       </button>

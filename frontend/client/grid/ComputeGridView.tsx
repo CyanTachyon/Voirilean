@@ -662,9 +662,6 @@ export function ComputeGridView({
               下载节点 →
             </button>
           )}
-          <button type="button" className="vlm-btn vlm-btn-icon grid-refresh-btn" onClick={() => void refreshGrid(true)} title="立即刷新" aria-label="立即刷新">
-            <RefreshCw size={15} />
-          </button>
         </div>
       </header>
 

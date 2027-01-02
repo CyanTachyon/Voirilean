@@ -9,7 +9,6 @@
 .st-icon-btn { position: relative; width: 32px; height: 32px; }
 .st-icon-count { position: absolute; top: -5px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 9999px; background: var(--vl-m-celadon); color: #0c0d10; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; pointer-events: none; }
 [data-theme="light"] .st-icon-count { color: #ffffff; }
-.st-spin { animation: vl-spin 780ms linear infinite; }
 .st-filter-anchor { position: relative; }
 .st-filter-popover { top: calc(100% + 8px); z-index: 60; width: min(320px, calc(100vw - 32px)); padding: 14px; gap: 11px; }
 .st-pop-head { padding-bottom: 8px; border-bottom: 1px solid var(--vl-m-line); }

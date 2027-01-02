@@ -133,7 +133,6 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
   const {
     data: metrics,
     error: metricsError,
-    busy: metricsBusy,
     refresh: refreshMetrics,
   } = useSseResource<QueueMetricsResponse>({ url: "/api/queue-metrics", events: METRICS_EVENTS, authVersion, sseDebounceMs: 2000, errorMessage: "无法读取耗时与吞吐分析。" });
   const win = metrics?.windows[analyticsHours];
@@ -287,9 +286,6 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
                 <p className="ma-pop-note">长尾慢作业会拉高均值，极端样本下均值可能高于 P90。</p>
               </MetricPopover>
             </div>
-            <button type="button" className="vlm-btn vlm-btn-icon ma-icon-btn" aria-label="刷新指标" title="刷新指标" disabled={metricsBusy} onClick={() => void refreshMetrics(true)}>
-              <RefreshCw size={14} className={metricsBusy ? "ma-spin" : undefined} />
-            </button>
           </div>
         </div>
       </header>

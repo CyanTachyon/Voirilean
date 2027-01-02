@@ -7,7 +7,6 @@
 .grid-masthead-title { align-items: baseline; gap: 6px 12px; }
 .grid-masthead-title h1 { font-size: 22px; }
 .grid-cta-btn { height: 32px; padding: 0 13px; }
-.grid-refresh-btn { width: 32px; height: 32px; }
 .grid-ledger-stats { align-items: flex-start; gap: 12px 0; }
 .grid-stat-item { gap: 3px; min-width: 108px; padding-right: 22px; }
 .grid-stat-k { font-size: 11.5px; color: var(--vl-m-muted); white-space: nowrap; }
@@ -137,9 +136,9 @@ button.grid-job-row.is-ochre:hover { background: var(--vl-m-ochre-hover); }
   .grid-masthead-title h1 { font-size: 19px; }
   .grid-masthead-sub { white-space: normal; }
   .grid-node-head, .grid-lane { padding-left: 14px; padding-right: 14px; }
-  .grid-range-tab, .grid-action-btn, .grid-refresh-btn, .grid-cta-btn, .grid-ledger-controls .vl-select.grid-inline-select, .grid-ip-btn { min-height: 36px; }
+  .grid-range-tab, .grid-action-btn, .grid-cta-btn, .grid-ledger-controls .vl-select.grid-inline-select, .grid-ip-btn { min-height: 36px; }
   .grid-ledger-controls .vl-select.grid-inline-select { height: 36px; }
-  .grid-refresh-btn, .grid-action-btn.vlm-btn-icon { min-width: 36px; }
+  .grid-action-btn.vlm-btn-icon { min-width: 36px; }
   .grid-job-row { min-height: 36px; padding: 7px 10px; }
   .grid-ledger-controls { width: 100%; gap: 8px 12px; }
   .grid-ctrl-sep { display: none; }

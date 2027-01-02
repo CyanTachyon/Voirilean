@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Columns2, LayoutGrid, RefreshCw, SlidersHorizontal, User as UserIcon, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns2, LayoutGrid, SlidersHorizontal, User as UserIcon, X } from "lucide-react";
 import { CARD_KIND_LABELS, PROJECT_STATUS_LABELS } from "../domain";
 import { durationMs, fmtShare, formatTokens } from "../format";
 import { MetricPopover as BaseMetricPopover, SegmentedBar, SortTh, TabStrip, VlSelect, type MetricPopoverRow } from "../FormControls";
@@ -373,7 +373,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
     if (tableScope === "all") qs.set("tableScope", "all");
     return `/api/stats/usage?${qs}`;
   }, [granularity, range, tzOffset, endAt, userId, model, projectId, tableScope]);
-  const { data, error, busy, refresh } = useSseResource<UsageStatsResponse>({ url: statsUrl, events: STATS_EVENTS, authVersion, sseDebounceMs: 3000, errorMessage: "无法加载统计数据。" });
+  const { data, error, refresh } = useSseResource<UsageStatsResponse>({ url: statsUrl, events: STATS_EVENTS, authVersion, sseDebounceMs: 3000, errorMessage: "无法加载统计数据。" });
   const shiftWindow = (dir: -1 | 1) => {
     if (!data) return;
     const span = data.window.to - data.window.from;
@@ -596,10 +596,6 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
               </div>
             )}
           </div>
-
-          <button type="button" className="vlm-btn vlm-btn-icon st-icon-btn" aria-label="立即刷新" title="立即刷新" disabled={busy} onClick={() => void refresh(true)}>
-            <RefreshCw size={15} className={busy ? "st-spin" : undefined} />
-          </button>
         </div>
       </header>
 
