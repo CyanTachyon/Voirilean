@@ -144,32 +144,3 @@
 @media (max-width: 640px) {
   .la-graph-mobile-hint { display: flex; }
 }
-
-/* === Lean Graph Loading Overlay (Frameless Mineral Orbit) === */
-.lean-loading-overlay { position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; pointer-events: none; }
-.lean-loading-core { position: relative; display: inline-flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 28px; }
-.lean-loading-core::before { content: ""; position: absolute; inset: -14px -24px; border-radius: 9999px; pointer-events: none; z-index: -1; background: radial-gradient(ellipse at center, rgba(12, 13, 16, 0.72) 0%, rgba(12, 13, 16, 0) 72%); }
-[data-theme="light"] .lean-loading-core::before { background: radial-gradient(ellipse at center, rgba(246, 247, 249, 0.82) 0%, rgba(246, 247, 249, 0) 72%); }
-.lean-loading-overlay.is-dark .lean-loading-core::before { background: radial-gradient(ellipse at center, rgba(12, 13, 16, 0.76) 0%, rgba(12, 13, 16, 0) 72%); }
-.lean-loading-orbit { width: 40px; height: 40px; display: block; }
-.lean-orbit-track { stroke: rgba(238, 241, 245, 0.14); }
-.lean-orbit-outer circle { stroke: #7EA6C2; }
-.lean-orbit-inner circle { stroke: #DFA55B; }
-.lean-orbit-dot { fill: #4FA893; transform-origin: 22px 22px; animation: lean-orbit-breathe 2.2s ease-in-out infinite; }
-[data-theme="light"] .lean-orbit-track { stroke: rgba(29, 35, 43, 0.12); }
-[data-theme="light"] .lean-orbit-outer circle { stroke: #4A6B82; }
-[data-theme="light"] .lean-orbit-inner circle { stroke: #B87333; }
-[data-theme="light"] .lean-orbit-dot { fill: #2F7D6D; }
-.lean-orbit-outer { transform-origin: 22px 22px; animation: vl-spin 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite; }
-.lean-orbit-inner { transform-origin: 22px 22px; animation: lean-orbit-spin-rev 1.8s linear infinite; }
-.lean-loading-label { font-size: 12px; font-weight: 450; letter-spacing: 0.05em; color: var(--text-2); white-space: nowrap; }
-@keyframes lean-orbit-spin-rev {
-  to { transform: rotate(-360deg); }
-}
-@keyframes lean-orbit-breathe {
-  0%, 100% { opacity: 0.45; transform: scale(0.88); }
-  50% { opacity: 1; transform: scale(1.12); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .lean-orbit-outer, .lean-orbit-inner, .lean-orbit-dot { animation: none; }
-}
