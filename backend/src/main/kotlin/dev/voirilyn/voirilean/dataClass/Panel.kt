@@ -226,7 +226,6 @@ data class MonitorActiveJob(
 data class MonitorNode(
     val id: String,
     val nodeName: String,
-    val label: String,
     val isBuiltinCentral: Boolean,
     val ownerUsername: String? = null,
     val ownerDisplayName: String? = null,

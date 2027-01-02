@@ -13,7 +13,7 @@ import { parseAccountTab, parseInitialLocation, viewURL } from "../client/naviga
 import { COSMOS_SVG_INTERACT_TAIL_MS, CosmosLabelLayer, shouldSyncCosmosLabels, type BodyLabelSpec, type GalaxyLabelSpec, type SvgElementLike } from "../client/cosmos/cosmosLabelLayer";
 import { bodyVisualExtent, buildCardDagLayout, buildGalaxyBodies, buildUniverseGalaxies, buildGalaxyOrientationBasis, evaluateUniverseGalaxyCenter, transformLocalToGalaxyWorld, evaluateSpacetimeWellY, evaluateSpacetimeSlopeAngle, UNIVERSE_REF_BASIN_SCALE, UNIVERSE_ORIGIN_POS, UNIVERSE_ORBIT_SPEED, CARD_DAG_NODE_H, CARD_DAG_NODE_W, effectiveOrbitRadius, evaluateWorldPositions, statusPointRgb, SYNTHETIC_TERMINAL_ID } from "../client/cosmos/cosmosLayout";
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
-import { agentRunElapsedSec, durationInputToMinutes, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
+import { agentRunElapsedSec, durationInputToMinutes, formatModelOptionLabel, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
 import { formatCompactElapsed, formatModelShort, inferModelFamily, resolveDispatchCardStatus, resolveExecutionBandTone } from "../client/mission/DispatchCardIcons";
 import { diffLeaderboardMetrics } from "../client/Leaderboard";
 import type { AgentRunEventDto, ProgressNode, ProjectSummary } from "../client/schema";
@@ -1270,7 +1270,10 @@ assert(
     durationInputToMinutes("1.5", "h").minutes === 90 &&
     durationInputToMinutes("0.5", "d").minutes === 720 &&
     durationInputToMinutes("1", "d").minutes === 1440 &&
-    durationInputToMinutes("", "h").minutes === null,
+    durationInputToMinutes("", "h").minutes === null &&
+    formatModelOptionLabel("hy4-flash", "Hy4.1 flash") === "hy4-flash · Hy4.1 flash" &&
+    formatModelOptionLabel("glm-5.4", "GLM-5.4") === "glm-5.4" &&
+    formatModelOptionLabel("anthropic/claude-opus-5.6", "Claude Opus 5.6") === "anthropic/claude-opus-5.6",
   "AgentRunDrawer must preserve monotonic seq ordering, mount-race guards, explicit FAILED/INTERRUPTED mapping, same-run /resume, and cumulative elapsedMs timer",
 );
 

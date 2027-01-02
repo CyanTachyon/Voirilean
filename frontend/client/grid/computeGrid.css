@@ -33,7 +33,6 @@
 .grid-node-identity { gap: 5px; flex: 1 1 320px; }
 .grid-status-dot { width: 7.5px; height: 7.5px; }
 .grid-node-name { font-size: 15.5px; font-weight: 600; letter-spacing: -0.015em; color: var(--vl-m-ink); }
-.grid-node-raw { font-size: 12px; color: var(--vl-m-muted); }
 .grid-stamp { border: none; padding: 0 7px; letter-spacing: 0.02em; }
 .grid-node-meta { gap: 4px 0; font-size: 12px; color: var(--vl-m-muted); }
 .grid-node-roles { color: var(--vl-m-ink-2); }
@@ -177,9 +176,6 @@ button.grid-job-row.is-ochre:hover { background: var(--vl-m-ochre-hover); }
 .grid-cfg-sec-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .grid-cfg-sec-title { font-size: 13px; font-weight: 600; color: var(--vl-m-ink); line-height: 1.35; }
 .grid-cfg-sec-sub { font-size: 12px; color: var(--vl-m-muted); line-height: 1.45; margin-top: 2px; }
-.grid-cfg-reset-btn { padding: 2px 6px; border: none; border-radius: var(--vl-radius-badge); background: transparent; color: var(--vl-m-celadon); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
-.grid-cfg-reset-btn:hover:not(:disabled) { background: var(--vl-m-celadon-bg); }
-.grid-cfg-reset-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .grid-cfg-input { width: 100%; height: 34px; padding: 0 11px; border-radius: var(--vl-radius-control); border: 1px solid var(--vl-m-line-strong); background: var(--vl-m-input-bg); color: var(--vl-m-ink); font-size: 13px; outline: none; transition: border-color 140ms ease; }
 .grid-cfg-input:focus { border-color: var(--vl-m-celadon); }
 .grid-cfg-input:disabled { opacity: 0.6; cursor: not-allowed; }

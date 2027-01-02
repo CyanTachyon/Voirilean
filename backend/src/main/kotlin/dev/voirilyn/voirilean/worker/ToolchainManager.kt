@@ -6,6 +6,7 @@ import dev.voirilyn.voirilean.dataClass.RuntimeEnvSnapshot
 import dev.voirilyn.voirilean.dataClass.RuntimeSourceSpec
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
+import dev.voirilyn.voirilean.source.LakefileToml
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.ArchiveDownloader
 import dev.voirilyn.voirilean.utils.ArchiveKind
@@ -53,6 +54,7 @@ class ToolchainManager {
     private val envMutexes = ConcurrentHashMap<String, Mutex>()
     private val pkgMutexes = ConcurrentHashMap<String, Mutex>()
     private val toolchainMutexes = ConcurrentHashMap<String, Mutex>()
+    private val warmupBuildMutex = Mutex()
     private val readyMarkers = ConcurrentHashMap<String, ReadyMarker>()
     private val preparing = ConcurrentHashMap.newKeySet<String>()
     private val failedReasons = ConcurrentHashMap<String, String>()
@@ -72,6 +74,7 @@ class ToolchainManager {
         readyMarkers.clear()
         val root = packagesRoot
         if (!root.isDirectory) return
+        val upgradeKeepEnvs = hashSetOf<String>()
         root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.forEach { dir ->
             val markerFile = File(dir, ".ready.json")
             if (markerFile.isFile) {
@@ -90,6 +93,9 @@ class ToolchainManager {
                     if (err == null) {
                         readyMarkers[m.runtimeEnvHash] = m
                     } else {
+                        if (m.layoutVersion in 2 until CURRENT_LAYOUT_VERSION && dir.name == m.runtimeEnvHash) {
+                            upgradeKeepEnvs.add(dir.name)
+                        }
                         logger.warning(
                             "Invalidating stale runtime marker for env ${m.runtimeEnvHash.take(12)} (${m.leanToolchain}): $err"
                         )
@@ -101,7 +107,7 @@ class ToolchainManager {
                 }
             }
         }
-        val gcCount = gcUnusedStorePackages(root, readyMarkers.keys)
+        val gcCount = gcUnusedStorePackages(root, readyMarkers.keys + upgradeKeepEnvs)
         if (gcCount > 0) {
             logger.info("Removed $gcCount unreferenced package store directories")
         }
@@ -189,9 +195,10 @@ class ToolchainManager {
             ?: error("No local or cached toolchain available for '$leanToolchain' (env=${envHash.take(12)})")
 
     companion object {
-        const val CURRENT_LAYOUT_VERSION = 2
+        const val CURRENT_LAYOUT_VERSION = 3
         const val PACKAGE_STORE_DIR = ".store"
         const val PKG_READY_FILE = ".pkg-ready.json"
+        const val PKG_READY_MARKER = "v2\n"
 
         fun hasExternalPackages(lakefileToml: String, lakeManifestJson: String?): Boolean {
             return SourceStore.extractCanonicalLakeRequires(lakefileToml).isNotBlank() ||
@@ -225,10 +232,20 @@ class ToolchainManager {
         fun isMathlibCacheHealthy(pkgOrWorkDir: File): Boolean =
             isMathlibDirHealthy(File(pkgOrWorkDir, ".lake/packages/mathlib"))
 
+        fun isStorePackageReusable(storeDir: File, pkgName: String): Boolean =
+            storeDir.isDirectory && File(storeDir, PKG_READY_FILE).isFile &&
+                (!pkgName.equals("mathlib", ignoreCase = true) || isMathlibDirHealthy(storeDir))
+
         fun isStorePackageHealthy(storeDir: File, pkgName: String): Boolean =
-            storeDir.isDirectory &&
-                File(storeDir, PKG_READY_FILE).isFile &&
-                (pkgName != "mathlib" || isMathlibDirHealthy(storeDir))
+            isStorePackageReusable(storeDir, pkgName) &&
+                runCatching { File(storeDir, PKG_READY_FILE).readText().trim() == PKG_READY_MARKER.trim() }.getOrDefault(false)
+
+        fun externalBuildTargets(pkgWorkDir: File, lakefileToml: String): List<String> {
+            val dirs = File(pkgWorkDir, ".lake/packages").listFiles()?.filter { it.isDirectory } ?: return emptyList()
+            return LakefileToml.extractExternalDependencies(lakefileToml).mapNotNull { dep ->
+                dirs.firstOrNull { it.name.equals(dep.name, ignoreCase = true) }?.name?.let { "@$it" }
+            }.distinct()
+        }
 
         fun computePackageStoreKeys(leanToolchain: String, pkgWorkDir: File): Map<String, String> {
             val rootManifestFile = File(pkgWorkDir, "lake-manifest.json")
@@ -308,7 +325,7 @@ class ToolchainManager {
                 val pkgDir = File(pkgWorkDir, ".lake/packages/$pkgName")
                 if (!pkgDir.exists() || Files.isSymbolicLink(pkgDir.toPath())) continue
                 val storeDir = File(storeRoot, pkgKey)
-                if (isStorePackageHealthy(storeDir, pkgName) && replaceDirWithSymlink(pkgDir, storeDir)) {
+                if (isStorePackageReusable(storeDir, pkgName) && replaceDirWithSymlink(pkgDir, storeDir)) {
                     reused.add(pkgName)
                 }
             }
@@ -325,7 +342,7 @@ class ToolchainManager {
             for ((pkgName, pkgKey) in storeKeys) {
                 val pkgDir = File(pkgWorkDir, ".lake/packages/$pkgName")
                 if (!pkgDir.isDirectory || Files.isSymbolicLink(pkgDir.toPath())) continue
-                if (pkgName == "mathlib" && !isMathlibDirHealthy(pkgDir)) continue
+                if (pkgName.equals("mathlib", ignoreCase = true) && !isMathlibDirHealthy(pkgDir)) continue
                 val mutex = pkgMutexes.computeIfAbsent(pkgKey) { Mutex() }
                 mutex.withLock {
                     if (!pkgDir.isDirectory || Files.isSymbolicLink(pkgDir.toPath())) return@withLock
@@ -343,7 +360,7 @@ class ToolchainManager {
 
                     if (storeDir.exists()) FileUtils.deleteRecursivelySafe(storeDir)
                     val markerFile = File(pkgDir, PKG_READY_FILE)
-                    FileUtils.atomicWriteText(markerFile, "ok\n")
+                    FileUtils.atomicWriteText(markerFile, PKG_READY_MARKER)
                     if (pkgDir.renameTo(storeDir)) {
                         runCatching { Files.createSymbolicLink(pkgDir.toPath(), storeDir.canonicalFile.toPath()) }
                             .onFailure { storeDir.renameTo(pkgDir) }
@@ -671,7 +688,29 @@ class ToolchainManager {
                 }
 
                 if (storeKeys.isNotEmpty()) {
-                    promotePackagesToStore(pkgWorkDir, packageStoreRoot, storeKeys, pkgMutexes)
+                    if (requiresMathlibCache(spec.lakefileToml, spec.lakeManifestJson, pkgWorkDir) && !isMathlibCacheHealthy(pkgWorkDir)) {
+                        error("Missing precompiled Mathlib cache artifacts before warmup (.lake/packages/mathlib/.lake/build/lib/Mathlib.olean)")
+                    }
+                    warmupBuildMutex.withLock {
+                        val allVerified = storeKeys.all { (pkgName, pkgKey) ->
+                            Files.isSymbolicLink(File(pkgWorkDir, ".lake/packages/$pkgName").toPath()) &&
+                                isStorePackageHealthy(File(packageStoreRoot, pkgKey), pkgName)
+                        }
+                        if (!allVerified) {
+                            val targets = externalBuildTargets(pkgWorkDir, spec.lakefileToml)
+                            if (targets.isNotEmpty()) {
+                                onProgress("cache", "Warming up external package(s) ${targets.joinToString(", ")} for env ${envHash.take(12)}")
+                                runCommand(listOf(execs.lakeExe, "build") + targets, pkgWorkDir, execs.toolchainDir, onOutputLine = { onProgress("cache", it) })
+                            }
+                            for ((pkgName, pkgKey) in storeKeys) {
+                                val storeDir = File(packageStoreRoot, pkgKey)
+                                if (Files.isSymbolicLink(File(pkgWorkDir, ".lake/packages/$pkgName").toPath()) && isStorePackageReusable(storeDir, pkgName) && !isStorePackageHealthy(storeDir, pkgName)) {
+                                    FileUtils.atomicWriteText(File(storeDir, PKG_READY_FILE), PKG_READY_MARKER)
+                                }
+                            }
+                            promotePackagesToStore(pkgWorkDir, packageStoreRoot, storeKeys, pkgMutexes)
+                        }
+                    }
                 }
 
                 val postHealthErr = diagnosePackageEnvHealth(pkgWorkDir, spec.lakefileToml, spec.lakeManifestJson)

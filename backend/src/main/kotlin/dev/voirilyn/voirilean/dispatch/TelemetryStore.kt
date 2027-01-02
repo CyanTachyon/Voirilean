@@ -240,7 +240,6 @@ class TelemetryStore(
             MonitorNode(
                 id = rec.id.value,
                 nodeName = rec.nodeName,
-                label = rec.label,
                 isBuiltinCentral = rec.isBuiltinCentral,
                 ownerUsername = owner?.username,
                 ownerDisplayName = owner?.displayName,

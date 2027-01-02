@@ -5,7 +5,6 @@ import dev.voirilyn.voirilean.config.WorkerConfig
 import dev.voirilyn.voirilean.config.WorkerServerUrls
 import dev.voirilyn.voirilean.config.WorkerYamlConfig
 import dev.voirilyn.voirilean.config.systemConfig
-import dev.voirilyn.voirilean.dataClass.AuthUser
 import dev.voirilyn.voirilean.dataClass.WorkerBundlePlatformView
 import dev.voirilyn.voirilean.dataClass.WorkerBundleStatusResponse
 import dev.voirilyn.voirilean.logger.VoirileanLogger
@@ -359,7 +358,7 @@ class WorkerBundleService(
     }
 
     fun streamWorkerBundleZip(
-        user: AuthUser,
+        workerToken: String,
         platform: WorkerBundlePlatform,
         nodeName: String,
         outputStream: OutputStream,
@@ -374,7 +373,7 @@ class WorkerBundleService(
             cachedJreZip = cachedJre,
             platform = platform,
             serverUrl = WorkerServerUrls.publicBaseUrlToWorkerWsUrl(systemConfig.publicBaseUrl),
-            userUuid = user.workUuid,
+            workerToken = workerToken,
             nodeName = nodeName,
             outputStream = outputStream,
         )
@@ -552,7 +551,7 @@ class WorkerBundleService(
             cachedJreZip: File?,
             platform: WorkerBundlePlatform,
             serverUrl: String,
-            userUuid: String,
+            workerToken: String,
             nodeName: String,
             outputStream: OutputStream,
         ) {
@@ -561,8 +560,7 @@ class WorkerBundleService(
                     configVersion = ConfigLoader.CURRENT_CONFIG_VERSION,
                     worker = WorkerConfig(
                         serverUrl = serverUrl,
-                        userUuid = userUuid,
-                        nodeName = nodeName,
+                        token = workerToken,
                     )
                 )
             ) + "\n"
@@ -679,7 +677,7 @@ class WorkerBundleService(
             appendLine()
             appendLine("提示:")
             appendLine("  - 必须通过上述启动脚本运行算力节点（直接裸跑 java -jar voirilean.jar worker 会被拒绝）；当中央服务端 JAR 更新时，节点会自动下载校验新包、退出（code 75）并由脚本完成替换与自动重启。")
-            appendLine("  - 请勿在多台机器共用同一个 worker.nodeName，否则后连接节点会顶替前者。")
+            appendLine("  - 请勿在多台机器共用同一个 worker.token，否则后连接节点会顶替前者。")
             appendLine("  - 首次接入后，中央服务器将按需自动向本节点下发对应项目的 Lean 4 工具链与依赖缓存。")
         }
     }

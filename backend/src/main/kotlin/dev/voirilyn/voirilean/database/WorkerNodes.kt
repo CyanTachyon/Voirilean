@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
+import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.datetime.Clock
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -13,13 +14,21 @@ import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.json.jsonb
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
+import java.security.SecureRandom
 
 class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
+    companion object {
+        private val secureRandom = SecureRandom()
+
+        fun generateAuthToken(): String =
+            "vlw_" + FileUtils.toHex(ByteArray(24).also(secureRandom::nextBytes))
+    }
+
     object WorkerNodeTable : IdTable<WorkerNodeId>("worker_nodes") {
         override val id = workerNodeId("id").entityId()
         val ownerUserId = userId("owner_user_id").references(Users.UserTable.id).nullable()
         val nodeName = varchar("node_name", 64)
-        val label = varchar("label", 128)
+        val authToken = varchar("auth_token", 64).nullable()
         val isBuiltinCentral = bool("is_builtin_central").default(false)
         val enabled = bool("enabled").default(false)
         val configuredSlots = integer("configured_slots").default(1)
@@ -49,6 +58,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             uniqueIndex("ux_worker_owner_name", ownerUserId, nodeName) {
                 deletedAt.isNull()
             }
+            uniqueIndex("ux_worker_auth_token", authToken) {
+                authToken.isNotNull() and deletedAt.isNull()
+            }
             uniqueIndex("ux_worker_builtin_central", isBuiltinCentral) {
                 isBuiltinCentral eq true
             }
@@ -59,7 +71,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         id = row[WorkerNodeTable.id].value,
         ownerUserId = row[WorkerNodeTable.ownerUserId],
         nodeName = row[WorkerNodeTable.nodeName],
-        label = row[WorkerNodeTable.label],
+        authToken = row[WorkerNodeTable.authToken],
         isBuiltinCentral = row[WorkerNodeTable.isBuiltinCentral],
         enabled = row[WorkerNodeTable.enabled],
         configuredSlots = row[WorkerNodeTable.configuredSlots],
@@ -109,120 +121,99 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         this[WorkerNodeTable.diskTotalBytes] = f.diskTotalBytes
     }
 
-    private suspend fun upsertNode(
-        lookup: SqlExpressionBuilder.() -> Op<Boolean>,
-        ownerUserId: UserId?,
-        nodeName: String,
-        label: String,
-        isBuiltinCentral: Boolean,
-        enabled: Boolean,
-        trusted: Boolean,
-        allowDiagnostic: Boolean,
-        allowTypecheck: Boolean,
-        allowAcceptance: Boolean,
-        preferRemoteForDiagnostic: Boolean,
-        fields: NodeRuntimeFields,
-    ): WorkerNodeRecord = query {
-        fun updateExisting(row: ResultRow): WorkerNodeRecord {
-            val current = deserialize(row)
-            val clamped = fields.copy(configuredSlots = current.configuredSlots.coerceAtLeast(1))
-            update({ WorkerNodeTable.id eq current.id }) { it.writeRuntimeFields(clamped) }
-            return current.copy(
-                configuredSlots = clamped.configuredSlots,
-                readyEnvs = clamped.readyEnvs,
-                failedEnvs = clamped.failedEnvs,
-                envVersions = clamped.envVersions,
-                remoteAddress = clamped.remoteAddress,
-                osPlatform = clamped.osPlatform,
-                cpuCores = clamped.cpuCores,
-                memoryTotalBytes = clamped.memoryTotalBytes,
-                diskTotalBytes = clamped.diskTotalBytes,
-            )
+    private fun WorkerFrame.WorkerHello.toRuntimeFields(remoteAddress: String?) = NodeRuntimeFields(
+        configuredSlots = hardware.recommendedSlots.coerceAtLeast(1),
+        readyEnvs = runtime.readyEnvs.distinct().take(256),
+        failedEnvs = runtime.failedEnvs.entries.take(256).associate { it.key to it.value.take(512) },
+        envVersions = runtime.envVersions.entries.take(256).associate { it.key to it.value.take(128) },
+        remoteAddress = remoteAddress?.take(64),
+        osPlatform = hardware.osPlatform?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
+        cpuCores = hardware.cpuCores,
+        memoryTotalBytes = hardware.memoryTotalBytes,
+        diskTotalBytes = hardware.diskTotalBytes,
+    )
+
+    private fun applyRuntimeUpdate(current: WorkerNodeRecord, fields: NodeRuntimeFields): WorkerNodeRecord {
+        val effectiveSlots = if (current.cpuCores == null) {
+            maxOf(current.configuredSlots, fields.configuredSlots).coerceAtLeast(1)
+        } else {
+            current.configuredSlots.coerceAtLeast(1)
         }
+        val clamped = fields.copy(configuredSlots = effectiveSlots)
+        WorkerNodeTable.update({ WorkerNodeTable.id eq current.id }) { it.writeRuntimeFields(clamped) }
+        return current.copy(
+            configuredSlots = clamped.configuredSlots,
+            readyEnvs = clamped.readyEnvs,
+            failedEnvs = clamped.failedEnvs,
+            envVersions = clamped.envVersions,
+            remoteAddress = clamped.remoteAddress,
+            osPlatform = clamped.osPlatform,
+            cpuCores = clamped.cpuCores,
+            memoryTotalBytes = clamped.memoryTotalBytes,
+            diskTotalBytes = clamped.diskTotalBytes,
+        )
+    }
 
-        val existing = selectAll().where(lookup).singleOrNull()
-        if (existing != null) return@query updateExisting(existing)
+    suspend fun updateOnHelloById(
+        id: WorkerNodeId,
+        hello: WorkerFrame.WorkerHello,
+        remoteAddress: String?,
+    ): WorkerNodeRecord? = query {
+        val row = selectAll()
+            .where { (table.id eq id) and table.deletedAt.isNull() and (table.isBuiltinCentral eq false) }
+            .singleOrNull() ?: return@query null
+        applyRuntimeUpdate(deserialize(row), hello.toRuntimeFields(remoteAddress))
+    }
 
+    suspend fun findOrCreateForBundle(ownerUserId: UserId, nodeName: String): WorkerNodeRecord = query {
+        val lookup: SqlExpressionBuilder.() -> Op<Boolean> = {
+            (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) and table.deletedAt.isNull()
+        }
+        selectAll().where(lookup).singleOrNull()?.let { return@query deserialize(it) }
         val newId = WorkerNodeId.random()
-        val trimmedLabel = label.take(128)
+        val newToken = generateAuthToken()
         val inserted = insertIgnore {
             it[table.id] = newId
             it[table.ownerUserId] = ownerUserId
             it[table.nodeName] = nodeName
-            it[table.label] = trimmedLabel
-            it[table.isBuiltinCentral] = isBuiltinCentral
-            it[table.enabled] = enabled
-            it[table.trusted] = trusted
-            it[table.allowDiagnostic] = allowDiagnostic
-            it[table.allowTypecheck] = allowTypecheck
-            it[table.allowAcceptance] = allowAcceptance
-            it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic
-            it.writeRuntimeFields(fields)
+            it[table.authToken] = newToken
+            it[table.isBuiltinCentral] = false
+            it[table.enabled] = false
+            it[table.configuredSlots] = 1
+            it[table.trusted] = false
+            it[table.allowDiagnostic] = true
+            it[table.allowTypecheck] = false
+            it[table.allowAcceptance] = false
+            it[table.preferRemoteForDiagnostic] = true
         }.insertedCount > 0
         if (inserted) {
             WorkerNodeRecord(
                 id = newId,
                 ownerUserId = ownerUserId,
                 nodeName = nodeName,
-                label = trimmedLabel,
-                isBuiltinCentral = isBuiltinCentral,
-                enabled = enabled,
-                configuredSlots = fields.configuredSlots,
-                trusted = trusted,
-                allowDiagnostic = allowDiagnostic,
-                allowTypecheck = allowTypecheck,
-                allowAcceptance = allowAcceptance,
-                preferRemoteForDiagnostic = preferRemoteForDiagnostic,
-                readyEnvs = fields.readyEnvs,
-                failedEnvs = fields.failedEnvs,
-                envVersions = fields.envVersions,
-                remoteAddress = fields.remoteAddress,
-                osPlatform = fields.osPlatform,
-                cpuCores = fields.cpuCores,
-                memoryTotalBytes = fields.memoryTotalBytes,
-                diskTotalBytes = fields.diskTotalBytes,
+                authToken = newToken,
+                isBuiltinCentral = false,
+                enabled = false,
+                configuredSlots = 1,
+                trusted = false,
+                allowDiagnostic = true,
+                allowTypecheck = false,
+                allowAcceptance = false,
+                preferRemoteForDiagnostic = true,
+                readyEnvs = emptyList(),
+                failedEnvs = emptyMap(),
+                envVersions = emptyMap(),
+                remoteAddress = null,
+                cpuCores = null,
+                memoryTotalBytes = null,
+                diskTotalBytes = null,
             )
         } else {
-            updateExisting(selectAll().where(lookup).single())
+            deserialize(selectAll().where(lookup).single())
         }
     }
 
-    suspend fun upsertOnHello(
-        ownerUserId: UserId,
-        nodeName: String,
-        hello: WorkerFrame.WorkerHello,
-        remoteAddress: String?,
-    ): WorkerNodeRecord = upsertNode(
-        lookup = {
-            (WorkerNodeTable.ownerUserId eq ownerUserId) and
-                (WorkerNodeTable.nodeName eq nodeName) and
-                WorkerNodeTable.deletedAt.isNull()
-        },
-        ownerUserId = ownerUserId,
-        nodeName = nodeName,
-        label = nodeName,
-        isBuiltinCentral = false,
-        enabled = false,
-        trusted = false,
-        allowDiagnostic = true,
-        allowTypecheck = false,
-        allowAcceptance = false,
-        preferRemoteForDiagnostic = true,
-        fields = NodeRuntimeFields(
-            configuredSlots = hello.hardware.recommendedSlots.coerceAtLeast(1),
-            readyEnvs = hello.runtime.readyEnvs.distinct().take(256),
-            failedEnvs = hello.runtime.failedEnvs.entries.take(256).associate { it.key to it.value.take(512) },
-            envVersions = hello.runtime.envVersions.entries.take(256).associate { it.key to it.value.take(128) },
-            remoteAddress = remoteAddress?.take(64),
-            osPlatform = hello.hardware.osPlatform?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
-            cpuCores = hello.hardware.cpuCores,
-            memoryTotalBytes = hello.hardware.memoryTotalBytes,
-            diskTotalBytes = hello.hardware.diskTotalBytes,
-        ),
-    )
-
     suspend fun upsertBuiltinCentral(
-        label: String,
         defaultEnabled: Boolean,
         defaultAllowDiagnostic: Boolean,
         defaultAllowTypecheck: Boolean,
@@ -236,19 +227,8 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         readyEnvs: List<String>,
         failedEnvs: Map<String, String>,
         envVersions: Map<String, String>,
-    ): WorkerNodeRecord = upsertNode(
-        lookup = { WorkerNodeTable.isBuiltinCentral eq true },
-        ownerUserId = null,
-        nodeName = "central",
-        label = label,
-        isBuiltinCentral = true,
-        enabled = defaultEnabled,
-        trusted = true,
-        allowDiagnostic = defaultAllowDiagnostic,
-        allowTypecheck = defaultAllowTypecheck,
-        allowAcceptance = defaultAllowAcceptance,
-        preferRemoteForDiagnostic = defaultPreferRemoteForDiagnostic,
-        fields = NodeRuntimeFields(
+    ): WorkerNodeRecord = query {
+        val fields = NodeRuntimeFields(
             configuredSlots = configuredDefaultSlots.coerceAtLeast(1),
             readyEnvs = readyEnvs,
             failedEnvs = failedEnvs,
@@ -258,8 +238,52 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             cpuCores = cpuCores,
             memoryTotalBytes = memoryTotalBytes,
             diskTotalBytes = diskTotalBytes,
-        ),
-    )
+        )
+        val lookup: SqlExpressionBuilder.() -> Op<Boolean> = { WorkerNodeTable.isBuiltinCentral eq true }
+        selectAll().where(lookup).singleOrNull()?.let { return@query applyRuntimeUpdate(deserialize(it), fields) }
+
+        val newId = WorkerNodeId.random()
+        val inserted = insertIgnore {
+            it[table.id] = newId
+            it[table.ownerUserId] = null
+            it[table.nodeName] = "central"
+            it[table.authToken] = null
+            it[table.isBuiltinCentral] = true
+            it[table.enabled] = defaultEnabled
+            it[table.trusted] = true
+            it[table.allowDiagnostic] = defaultAllowDiagnostic
+            it[table.allowTypecheck] = defaultAllowTypecheck
+            it[table.allowAcceptance] = defaultAllowAcceptance
+            it[table.preferRemoteForDiagnostic] = defaultPreferRemoteForDiagnostic
+            it.writeRuntimeFields(fields)
+        }.insertedCount > 0
+        if (inserted) {
+            WorkerNodeRecord(
+                id = newId,
+                ownerUserId = null,
+                nodeName = "central",
+                authToken = null,
+                isBuiltinCentral = true,
+                enabled = defaultEnabled,
+                configuredSlots = fields.configuredSlots,
+                trusted = true,
+                allowDiagnostic = defaultAllowDiagnostic,
+                allowTypecheck = defaultAllowTypecheck,
+                allowAcceptance = defaultAllowAcceptance,
+                preferRemoteForDiagnostic = defaultPreferRemoteForDiagnostic,
+                readyEnvs = fields.readyEnvs,
+                failedEnvs = fields.failedEnvs,
+                envVersions = fields.envVersions,
+                remoteAddress = fields.remoteAddress,
+                osPlatform = fields.osPlatform,
+                cpuCores = fields.cpuCores,
+                memoryTotalBytes = fields.memoryTotalBytes,
+                diskTotalBytes = fields.diskTotalBytes,
+            )
+        } else {
+            applyRuntimeUpdate(deserialize(selectAll().where(lookup).single()), fields)
+        }
+    }
 
     suspend fun findById(id: WorkerNodeId, includeDeleted: Boolean = false): WorkerNodeRecord? = query {
         selectAll().where {
@@ -271,6 +295,13 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
     suspend fun findByOwnerAndName(ownerUserId: UserId, nodeName: String): WorkerNodeRecord? = query {
         selectAll()
             .where { (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) and table.deletedAt.isNull() }
+            .singleOrNull()
+            ?.let(::deserialize)
+    }
+
+    suspend fun findByAuthToken(token: String): WorkerNodeRecord? = query {
+        selectAll()
+            .where { (table.authToken eq token) and table.deletedAt.isNull() and (table.isBuiltinCentral eq false) }
             .singleOrNull()
             ?.let(::deserialize)
     }
@@ -313,12 +344,13 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
 
     suspend fun updateConfig(id: WorkerNodeId, req: UpdateWorkerConfigRequest): WorkerNodeRecord? = query {
         val hasChange = listOf(
-            req.configuredSlots, req.trusted, req.allowDiagnostic, req.allowTypecheck, req.allowAcceptance, req.preferRemoteForDiagnostic, req.enabled,
+            req.nodeName, req.configuredSlots, req.trusted, req.allowDiagnostic, req.allowTypecheck, req.allowAcceptance, req.preferRemoteForDiagnostic, req.enabled,
             req.allowAgentSandbox, req.agentSandboxSlots, req.agentSandboxMemoryMb, req.agentSandboxCpuCores, req.agentSandboxPidsLimit,
             req.capacity,
         ).any { it != null }
         if (hasChange) {
             update({ table.id eq id }) {
+                req.nodeName?.let { v -> it[table.nodeName] = v }
                 req.configuredSlots?.let { v -> it[table.configuredSlots] = v }
                 req.trusted?.let { v -> it[table.trusted] = v }
                 req.allowDiagnostic?.let { v -> it[table.allowDiagnostic] = v }

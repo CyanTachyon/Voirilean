@@ -471,7 +471,7 @@ export function AccountView({
     resetSecret(
       "uuid",
       "重置工作区 UUID",
-      "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与 Worker 节点都需要更换新 UUID。",
+      "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与请求头鉴权 MCP 客户端都需要更换新 UUID（不影响算力节点）。",
       "/api/user/uuid/reset",
       "已重置工作区 UUID。",
     );
@@ -608,7 +608,7 @@ export function AccountView({
 
                 <div className="acc-group">
                   <AccountKeyBand
-                    inline label="Work UUID" desc="CLI 工作区、MCP 请求头与算力节点统一凭据"
+                    inline label="Work UUID" desc="CLI 工作区与请求头鉴权 MCP 凭据（与算力节点独立）"
                     value={showWorkUuid ? user.workUuid : maskedWorkUuid}
                     revealed={showWorkUuid} onToggleReveal={() => setShowWorkUuid(v => !v)}
                     revealLabel={showWorkUuid ? "隐藏 Work UUID" : "显示 Work UUID"}
@@ -693,7 +693,7 @@ export function AccountView({
                         <>
                           <div className="acc-meta-grid">
                             <label className="acc-field">
-                              <span>节点名称（同账号下唯一，写入 worker.yaml）</span>
+                              <span>节点名称（同账号下唯一；若已存在则复用该节点令牌）</span>
                               <input type="text" className="acc-input" value={nodeName} placeholder="worker-1" maxLength={64} onChange={e => { userEditedNodeName.current = true; setNodeName(e.target.value); }} />
                               {trimmedNodeName && !nodeNameValid && (
                                 <small className="vl-field-warn">仅支持字母、数字、<code>_</code>、<code>.</code>、<code>-</code>（1~64 字符）</small>

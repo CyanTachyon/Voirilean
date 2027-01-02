@@ -15,6 +15,7 @@ import io.ktor.server.auth.*
 import io.ktor.server.request.*
 import io.ktor.server.routing.*
 import io.ktor.websocket.CloseReason
+import org.jetbrains.exposed.exceptions.ExposedSQLException
 
 fun Route.workerRoutes() {
     val workerNodes = getKoin().get<WorkerNodes>()
@@ -77,11 +78,31 @@ fun Route.workerRoutes() {
                 } else {
                     requireManagedWorker()
                 }
+                val trimmedNodeName = rawReq.nodeName?.trim()
+                val renaming = trimmedNodeName != null && trimmedNodeName != rec.nodeName
+                if (trimmedNodeName != null) {
+                    if (rec.isBuiltinCentral) {
+                        finishCall(HttpStatus.BadRequest.subStatus("内置中央节点不可修改节点名称"))
+                    }
+                    if (!NODE_NAME_REGEX.matches(trimmedNodeName)) {
+                        finishCall(HttpStatus.BadRequest.subStatus("节点名称仅支持 1~64 位字母、数字、下划线、点或连字符"))
+                    }
+                    if (renaming) {
+                        val ownerId = rec.ownerUserId
+                        if (ownerId != null && workerNodes.findByOwnerAndName(ownerId, trimmedNodeName)?.let { it.id != rec.id } == true) {
+                            finishCall(HttpStatus.Conflict.subStatus("该账号下已存在名为 $trimmedNodeName 的节点"))
+                        }
+                    }
+                }
                 val effectiveTrusted = rawReq.trusted ?: rec.trusted
                 if (!effectiveTrusted && (rawReq.allowTypecheck == true || rawReq.allowAcceptance == true)) {
                     finishCall(HttpStatus.BadRequest.subStatus("非受信任节点不能开启拆卡预检或正式验收授权"))
                 }
-                val req = if (rawReq.trusted == false) rawReq.copy(allowTypecheck = false, allowAcceptance = false) else rawReq
+                val req = rawReq.copy(
+                    nodeName = trimmedNodeName?.takeIf { renaming },
+                    allowTypecheck = if (rawReq.trusted == false) false else rawReq.allowTypecheck,
+                    allowAcceptance = if (rawReq.trusted == false) false else rawReq.allowAcceptance,
+                )
                 req.configuredSlots?.let { slots ->
                     if (slots < 1) {
                         finishCall(HttpStatus.BadRequest.subStatus("槽位数必须 >= 1"))
@@ -96,7 +117,12 @@ fun Route.workerRoutes() {
                 req.agentSandboxMemoryMb?.let { if (it !in 256..32768) finishCall(HttpStatus.BadRequest.subStatus("沙箱内存上限必须在 256..32768 MiB 之间")) }
                 req.agentSandboxCpuCores?.let { if (!it.isFinite() || it < 0.25 || it > 32.0) finishCall(HttpStatus.BadRequest.subStatus("沙箱 CPU 上限必须在 0.25..32 核之间")) }
                 req.agentSandboxPidsLimit?.let { if (it !in 64..4096) finishCall(HttpStatus.BadRequest.subStatus("沙箱进程上限必须在 64..4096 之间")) }
-                val updated = workerNodes.updateConfig(rec.id, req) ?: finishCall(HttpStatus.NotFound)
+                val updated = try {
+                    workerNodes.updateConfig(rec.id, req)
+                } catch (e: ExposedSQLException) {
+                    if (e.sqlState == "23505") finishCall(HttpStatus.Conflict.subStatus("该账号下已存在名为 $trimmedNodeName 的节点"))
+                    throw e
+                } ?: finishCall(HttpStatus.NotFound)
                 workerRegistry.pushConfigUpdate(updated)
                 if (!rec.enabled && updated.enabled && workerRegistry.getLive(rec.id) != null) {
                     jobDispatcher.provisionNode(rec.id, force = false)

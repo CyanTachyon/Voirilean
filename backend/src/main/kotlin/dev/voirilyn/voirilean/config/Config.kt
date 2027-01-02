@@ -173,7 +173,6 @@ data class LocalExecutorConfig(
     val allowTypecheck: Boolean = true,
     val allowAcceptance: Boolean = true,
     val preferRemoteForDiagnostic: Boolean = true,
-    val label: String = "中央服务器 (Central)",
 )
 
 @Serializable
@@ -308,10 +307,8 @@ data class SystemConfig(
 data class WorkerConfig(
     @YamlComment("中央服务器接入地址（支持 ws:// 或 wss://；亦可填写 http:// 或 https://，将自动转换为对应 WebSocket 地址并补全 /ws/worker）")
     val serverUrl: String = "ws://127.0.0.1:8080/ws/worker",
-    @YamlComment("所属用户的 workUuid（在面板「个人中心 → 工作区」中查看）")
-    val userUuid: String = "00000000-0000-0000-0000-000000000000",
-    @YamlComment("本从属服务器节点名称（同一用户下唯一）")
-    val nodeName: String = "worker-1",
+    @YamlComment("本从属算力节点的独立鉴权令牌（由中央下载部署包时自动生成，与用户 workUuid 解耦）")
+    val token: String = "",
     @YamlComment("断线重连初始退避（毫秒）")
     val reconnectInitialMs: Long = 1000,
     @YamlComment("断线重连最大退避（毫秒）")
@@ -569,7 +566,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 12
+    const val CURRENT_CONFIG_VERSION: Int = 14
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 

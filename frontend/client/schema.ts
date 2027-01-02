@@ -512,7 +512,6 @@ export interface WorkerCapacityConfig {
 export interface MonitorNode {
   id: string;
   nodeName: string;
-  label: string;
   isBuiltinCentral: boolean;
   ownerUsername?: string | null;
   ownerDisplayName?: string | null;

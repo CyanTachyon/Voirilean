@@ -2,13 +2,13 @@ package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.JwtAuth
 import dev.voirilyn.voirilean.config.systemConfig
+import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.EmailCodeVerifyResult
 import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.database.Sessions
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
-import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.mail.EmailService
 import dev.voirilyn.voirilean.plugin.rateLimit.RateLimit
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -31,7 +31,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
     val projectAdmins = getKoin().get<ProjectAdmins>()
     val sessions = getKoin().get<Sessions>()
     val workerNodes = getKoin().get<WorkerNodes>()
-    val jobDispatcher = getKoin().get<JobDispatcher>()
+    val snapshotService = getKoin().get<PanelSnapshotService>()
     val workerBundleService = getKoin().get<WorkerBundleService>()
     val emailService = getKoin().get<EmailService>()
 
@@ -137,7 +137,6 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
         post("/uuid/reset") {
             val u = call.loginUser
             users.resetWorkUuid(u.id)
-            jobDispatcher.disconnectOwnerWorkers(u.id, "Work UUID rotated")
             finishCall(HttpStatus.OK)
         }
 
@@ -197,6 +196,9 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                 workerBundleService.triggerPrepare(platform)
                 finishCall(HttpStatus.Conflict.subStatus("平台 ${platform.label} 的 OpenJDK 17 JRE 正在后台下载准备中，请稍候重试（或暂选通用精简版）"))
             }
+            val node = workerNodes.findOrCreateForBundle(u.id, nodeName)
+            val workerToken = node.authToken ?: error("Worker node ${node.id} missing authToken")
+            snapshotService.notifyWorkersChanged()
             call.response.header(
                 HttpHeaders.ContentDisposition,
                 ContentDisposition.Attachment.withParameter(
@@ -210,7 +212,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
             }
             call.respondOutputStream(ContentType.Application.Zip, HttpStatusCode.OK) {
                 withContext(Dispatchers.IO) {
-                    workerBundleService.streamWorkerBundleZip(u, platform, nodeName, this@respondOutputStream)
+                    workerBundleService.streamWorkerBundleZip(workerToken, platform, nodeName, this@respondOutputStream)
                 }
             }
         }

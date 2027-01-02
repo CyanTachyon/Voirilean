@@ -354,7 +354,7 @@ function SlotTicks({ busy, total, tone, ochreCount = 0 }: { busy: number; total:
 type CapacityDraft = Record<keyof WorkerCapacityConfig, string>;
 
 type NodeConfigDraft = {
-  label: string; configuredSlots: string; enabled: boolean; trusted: boolean;
+  nodeName: string; configuredSlots: string; enabled: boolean; trusted: boolean;
   allowDiagnostic: boolean; allowTypecheck: boolean; allowAcceptance: boolean; preferRemoteForDiagnostic: boolean;
   allowAgentSandbox: boolean; agentSandboxSlots: string; agentSandboxMemoryMb: string; agentSandboxCpuCores: string; agentSandboxPidsLimit: string;
   capacity: CapacityDraft;
@@ -362,6 +362,7 @@ type NodeConfigDraft = {
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
+const NODE_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const CAPACITY_FIELDS: readonly {
   key: keyof WorkerCapacityConfig; label: string; unitLabel: string; group: "resource" | "cache";
@@ -458,7 +459,7 @@ export function ComputeGridView({
     setModalError("");
     setAdvOpen(false);
     setDraft({
-      label: node.label || node.nodeName,
+      nodeName: node.nodeName,
       configuredSlots: String(node.configuredSlots),
       enabled: node.enabled,
       trusted: node.trusted,
@@ -493,18 +494,15 @@ export function ComputeGridView({
     if (!managingNode || !draft) return;
     setModalError("");
     const patch: Record<string, unknown> = {};
-    const origLabel = managingNode.label || managingNode.nodeName;
-    const trimmedLabel = draft.label.trim();
-    if (managingNode.canEditSlots && trimmedLabel !== origLabel) {
-      if (!trimmedLabel) {
-        setModalError("节点显示名称不能为空");
+    if (!managingNode.isBuiltinCentral && managingNode.canEditSlots) {
+      const nextName = draft.nodeName.trim();
+      if (!NODE_NAME_RE.test(nextName)) {
+        setModalError("节点名称仅支持 1~64 位字母、数字、下划线、点或连字符");
         return;
       }
-      if (trimmedLabel.length > 128) {
-        setModalError("节点显示名称不能超过 128 个字符");
-        return;
+      if (nextName !== managingNode.nodeName) {
+        patch.nodeName = nextName;
       }
-      patch.label = trimmedLabel;
     }
     if (managingNode.canEditSlots && (draft.enabled || !managingNode.canEditRoles)) {
       const slots = Number(draft.configuredSlots.trim());
@@ -550,11 +548,12 @@ export function ComputeGridView({
         }
       }
     }
+    const nextDisplayName = (patch.nodeName as string | undefined) || managingNode.nodeName;
     const ok = await runWorkerAction(
       managingNode.id,
       () => apiFetch(`/api/workers/${encodeURIComponent(managingNode.id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
       {
-        successMsg: `已保存节点 ${trimmedLabel || origLabel} 的配置。`,
+        successMsg: `已保存节点 ${nextDisplayName} 的配置。`,
         onError: msg => setModalError(msg),
       },
     );
@@ -601,7 +600,7 @@ export function ComputeGridView({
   const isDraftDirty = Boolean(
     managingNode &&
       draft &&
-      (draft.label.trim() !== (managingNode.label || managingNode.nodeName) ||
+      ((!managingNode.isBuiltinCentral && managingNode.canEditSlots && draft.nodeName.trim() !== managingNode.nodeName) ||
         draft.configuredSlots !== String(managingNode.configuredSlots) ||
         draft.enabled !== managingNode.enabled ||
         draft.trusted !== managingNode.trusted ||
@@ -821,10 +820,7 @@ export function ComputeGridView({
                         className={`vlm-dot grid-status-dot ${node.online ? "vlm-tone-jade" : "vlm-tone-cinnabar"}`}
                         title={node.online ? "节点在线" : "节点离线"}
                       />
-                      <strong className="grid-node-name">{node.label || node.nodeName}</strong>
-                      {node.label && node.label !== node.nodeName && (
-                        <code className="grid-node-raw vlm-mono">{node.nodeName}</code>
-                      )}
+                      <strong className="grid-node-name">{node.nodeName}</strong>
                       {node.isBuiltinCentral && <span className="vlm-stamp vlm-tone-muted grid-stamp">中央内置</span>}
                       {node.trusted && !node.isBuiltinCentral && <span className="vlm-stamp vlm-tone-jade grid-stamp">受信任</span>}
                       {projectFilter && (
@@ -1130,25 +1126,17 @@ export function ComputeGridView({
                 </span>
               </div>
 
-              <div className="grid-cfg-sec">
-                <div className="grid-cfg-sec-head">
-                  <div>
-                    <div className="grid-cfg-sec-title">显示名称</div>
-                    <div className="grid-cfg-sec-sub">面板展示名，不影响 Worker 节点握手标识</div>
+              {!managingNode.isBuiltinCentral && managingNode.canEditSlots && (
+                <div className="grid-cfg-sec">
+                  <div className="grid-cfg-sec-head">
+                    <div>
+                      <div className="grid-cfg-sec-title">节点名称</div>
+                      <div className="grid-cfg-sec-sub">仅支持 1~64 位字母、数字、下划线、点或连字符，同账号下唯一；支持在线或离线修改，不影响节点连接与运行中的作业</div>
+                    </div>
                   </div>
-                  {managingNode.canEditSlots && draft.label.trim() !== managingNode.nodeName && (
-                    <button
-                      type="button"
-                      className="grid-cfg-reset-btn"
-                      disabled={busy}
-                      onClick={() => setDraft(d => (d ? { ...d, label: managingNode.nodeName } : d))}
-                    >
-                      恢复默认
-                    </button>
-                  )}
+                  <input type="text" aria-label="节点名称" className="grid-cfg-input" maxLength={64} placeholder={managingNode.nodeName} disabled={busy} value={draft.nodeName} onChange={e => setDraft(d => (d ? { ...d, nodeName: e.target.value } : d))} />
                 </div>
-                    <input type="text" aria-label="显示名称" className="grid-cfg-input" maxLength={128} placeholder={managingNode.nodeName} disabled={!managingNode.canEditSlots || busy} value={draft.label} onChange={e => setDraft(d => (d ? { ...d, label: e.target.value } : d))} />
-                  </div>
+              )}
 
                   <div className="grid-cfg-sec">
                     <div className="grid-cfg-sec-head">

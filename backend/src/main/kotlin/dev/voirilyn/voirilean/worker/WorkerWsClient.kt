@@ -142,8 +142,7 @@ class WorkerWsClient(
     ): T = retryTransientHttp(opName) {
         val resp = client.request("$httpBaseUrl$path") {
             this.method = method
-            header("X-User-UUID", workerConfig.userUuid)
-            header("X-Node-Name", workerConfig.nodeName)
+            header("X-Worker-Token", workerConfig.token)
             if (method == HttpMethod.Get) header(HttpHeaders.AcceptEncoding, "gzip")
             if (contentType != null) this.contentType(contentType)
             if (body != null) setBody(body)
@@ -315,8 +314,7 @@ class WorkerWsClient(
                             val staged = WorkerSelfUpdate.downloadVerifyAndStage(
                                 client = client,
                                 downloadUrl = "$httpBaseUrl/api/worker/jar",
-                                userUuid = workerConfig.userUuid,
-                                nodeName = workerConfig.nodeName,
+                                workerToken = workerConfig.token,
                                 expectedSha256 = req.expectedJarSha256,
                                 expectedSizeBytes = req.jarSizeBytes,
                                 targetJar = targetJar,
@@ -360,21 +358,17 @@ class WorkerWsClient(
 
     private suspend fun runConnection(scope: CoroutineScope): SessionExit {
         val (url, _) = WorkerServerUrls.resolveEndpoints(workerConfig.serverUrl)
-        logger.info("Connecting worker WebSocket to $url (node=${workerConfig.nodeName})")
+        logger.info("Connecting worker WebSocket to $url")
         var closedReason: CloseReason? = null
         var updateRequired: WorkerFrame.CentralUpdateRequired? = null
 
         client.webSocket(
             urlString = url,
-            request = {
-                header("X-User-UUID", workerConfig.userUuid)
-                header("X-Node-Name", workerConfig.nodeName)
-            }
+            request = { header("X-Worker-Token", workerConfig.token) }
         ) {
             val hw = systemSampler.hardwareInfo()
             val helloFrame = WorkerFrame.WorkerHello(
                 protocolVersion = 1,
-                nodeName = workerConfig.nodeName,
                 runtime = toolchainManager.runtimeSnapshot(),
                 hardware = hw,
                 runningJobIds = engine.runningJobIds(),
