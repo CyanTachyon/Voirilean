@@ -1087,6 +1087,7 @@ export class LeanBloomSceneController {
     const cone = this.activeFocusCone();
     this.refreshNodeAttributes(cone);
     this.rebuildFocusGeometry(cone, true);
+    if (!this.disposed) this.renderer.render(this.scene, this.camera);
   }
   public setColorMode(next: LeanColorMode) {
     if (this.colorMode === next) return;

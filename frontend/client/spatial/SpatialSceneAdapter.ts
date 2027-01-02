@@ -13,6 +13,7 @@ export interface SpatialSceneProps {
   universeGraphs: Record<string, UniverseCardGraph>;
   scope: SpatialScope;
   landingActive: boolean;
+  active?: boolean;
   suspended?: boolean;
   cameraCmd: SpatialCameraCommand | null;
   onConsumeCameraCmd?: (seq: number) => void;

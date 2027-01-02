@@ -3,7 +3,7 @@
 [data-theme="light"] { --vl-spatial-bg: oklch(0.982 0.002 250); }
 html:has(.vl-shell.is-spatial) { background: var(--vl-spatial-bg); color-scheme: inherit; }
 .vl-shell.is-spatial { background: var(--vl-spatial-bg); }
-.vl-spatial-fallback { width: 100%; height: 100dvh; background: var(--vl-spatial-bg); }
+.vl-spatial-fallback { position: relative; width: 100%; height: 100dvh; background: var(--vl-spatial-bg); }
 .dot-ink { background: var(--text-1); opacity: 0.72; }
 
 /* Theme toggle animated icon swap */

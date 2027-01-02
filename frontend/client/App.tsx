@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Code2, FolderOpen, Grid2x2, Layers, Moon, Network, Orbit, Search, Sparkles, Sun, Table2 } from "lucide-react";
 import { CreateCardModal } from "./admin/CreateCardModal";
@@ -10,6 +10,7 @@ import { toast, ToastHost } from "./ToastHost";
 import { compareProjects, isProjectAdmin } from "./domain";
 import { SlidingTabs } from "./FormControls";
 import { useMediaQuery } from "./hooks";
+import { LeanLoadingOverlay } from "./lean/LeanShared";
 import { prefersReducedMotion } from "./mathCore";
 import type { ResumeAgentTarget } from "./mission/AgentRunDrawer";
 import type { JobDrawerView } from "./mission/JobDetailDrawer";
@@ -49,7 +50,79 @@ const AgentRunDrawer = lazy(() => import("./mission/AgentRunDrawer").then(m => (
 const StartAgentModal = lazy(() => import("./mission/AgentRunDrawer").then(m => ({ default: m.StartAgentModal })));
 
 const THEME_KEY = "voirilean_theme";
-const THEME_TRANSITION_DURATION_MS = 480;
+const THEME_TRANSITION_DURATION_MS = 300;
+const STANDBY_REALM_EVICT_MS = 180_000;
+
+interface FrozenRealmSlotProps {
+  kind: ThemeMode;
+  active: boolean;
+  sceneProps: SpatialSceneProps;
+  fallback: ReactNode;
+}
+
+const FrozenRealmSlot = memo(function FrozenRealmSlot({ kind, active, sceneProps, fallback }: FrozenRealmSlotProps) {
+  const props: SpatialSceneProps = {
+    ...sceneProps,
+    active,
+    suspended: sceneProps.suspended || !active,
+    cameraCmd: active ? sceneProps.cameraCmd : null,
+  };
+  return (
+    <div className={`vl-spatial-slot ${active ? "is-active" : "is-inactive"}`} aria-hidden={!active} inert={!active || undefined}>
+      <Suspense fallback={active ? fallback : null}>
+        {kind === "light" ? <TopographyCanvas {...props} /> : <CosmosCanvas {...props} />}
+      </Suspense>
+    </div>
+  );
+}, (prev, next) => !prev.active && !next.active && prev.kind === next.kind);
+
+interface SpatialRealmHostProps {
+  theme: ThemeMode;
+  isMobile: boolean;
+  sceneProps: SpatialSceneProps;
+  fallback: ReactNode;
+  vtSuspendRef: { current: ((paused: boolean) => void) | null };
+  warmRealmsRef: { current: Record<ThemeMode, boolean> };
+}
+
+function SpatialRealmHost({ theme, isMobile, sceneProps, fallback, vtSuspendRef, warmRealmsRef }: SpatialRealmHostProps) {
+  const [vtSuspended, setVtSuspended] = useState(false);
+  const [warm, setWarm] = useState<Record<ThemeMode, boolean>>(() => ({ light: theme === "light", dark: theme === "dark" }));
+  const showLight = theme === "light" || (!isMobile && warm.light);
+  const showDark = theme === "dark" || (!isMobile && warm.dark);
+  warmRealmsRef.current = { light: showLight, dark: showDark };
+
+  useEffect(() => {
+    vtSuspendRef.current = setVtSuspended;
+    return () => {
+      vtSuspendRef.current = null;
+      warmRealmsRef.current = { light: false, dark: false };
+    };
+  }, [vtSuspendRef, warmRealmsRef]);
+
+  useEffect(() => {
+    if (isMobile) {
+      setWarm(prev => (prev.light === (theme === "light") && prev.dark === (theme === "dark") ? prev : { light: theme === "light", dark: theme === "dark" }));
+      return;
+    }
+    setWarm(prev => (prev[theme] ? prev : { ...prev, [theme]: true }));
+    const opposite: ThemeMode = theme === "light" ? "dark" : "light";
+    if (!warm[opposite]) return;
+    const timer = window.setTimeout(() => {
+      setWarm({ light: theme === "light", dark: theme === "dark" });
+    }, STANDBY_REALM_EVICT_MS);
+    return () => window.clearTimeout(timer);
+  }, [theme, isMobile, warm.light, warm.dark]);
+
+  const hostProps = useMemo(() => (vtSuspended ? { ...sceneProps, suspended: true } : sceneProps), [sceneProps, vtSuspended]);
+
+  return (
+    <div className="vl-spatial-stage-host">
+      {showLight && <FrozenRealmSlot kind="light" active={theme === "light"} sceneProps={hostProps} fallback={fallback} />}
+      {showDark && <FrozenRealmSlot kind="dark" active={theme === "dark"} sceneProps={hostProps} fallback={fallback} />}
+    </div>
+  );
+}
 
 const preloadSpatialRealm = (target: ThemeMode) =>
   target === "light"
@@ -117,8 +190,11 @@ export default function App() {
   const initialHasDeepLink = Boolean(initial.view !== "cosmos" || initialInGalaxy || initial.job);
 
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
-  const [themeTransitioning, setThemeTransitioning] = useState(false);
-  const themeTransitionActiveRef = useRef(false);
+  const activeTransitionRef = useRef<ViewTransition | null>(null);
+  const transitionSeqRef = useRef(0);
+  const spatialVtSuspendRef = useRef<((paused: boolean) => void) | null>(null);
+  const warmRealmsRef = useRef<Record<ThemeMode, boolean>>({ light: false, dark: false });
+  const preloadedRealmsRef = useRef<Record<ThemeMode, boolean>>({ light: false, dark: false });
   const [domain, setDomain] = useState<ViewId>(initial.view);
   const [accountTab, setAccountTab] = useState<AccountTab>(initial.accountTab);
   const [onboardingPane, setOnboardingPane] = useState<"workspace" | "mcp" | "worker" | null>(null);
@@ -229,9 +305,26 @@ export default function App() {
     }
   }, [theme]);
 
+  const preloadOppositeRealm = useCallback(() => {
+    if (!isSpatialStage) return;
+    const next: ThemeMode = theme === "dark" ? "light" : "dark";
+    if (preloadedRealmsRef.current[next]) return;
+    preloadedRealmsRef.current[next] = true;
+    void preloadSpatialRealm(next).catch(() => {
+      preloadedRealmsRef.current[next] = false;
+    });
+  }, [isSpatialStage, theme]);
+
   const toggleTheme = useCallback(
     async (origin?: { x: number; y: number }) => {
-      if (themeTransitionActiveRef.current) return;
+      const prevTransition = activeTransitionRef.current;
+      if (prevTransition) {
+        activeTransitionRef.current = null;
+        try {
+          prevTransition.skipTransition();
+        } catch {}
+      }
+      const seq = ++transitionSeqRef.current;
       const root = document.documentElement;
       const current: ThemeMode = root.getAttribute("data-theme") === "light" ? "light" : theme === "light" ? "light" : "dark";
       const next: ThemeMode = current === "dark" ? "light" : "dark";
@@ -245,24 +338,29 @@ export default function App() {
       };
 
       const cleanupTransition = () => {
+        if (seq !== transitionSeqRef.current) return;
         root.classList.remove("theme-transitioning");
         root.style.removeProperty("--vt-x");
         root.style.removeProperty("--vt-y");
         root.style.removeProperty("--vt-r");
         root.style.removeProperty("--vt-duration");
-        setThemeTransitioning(false);
-        themeTransitionActiveRef.current = false;
+        spatialVtSuspendRef.current?.(false);
       };
 
       if (!origin || prefersReducedMotion() || typeof document.startViewTransition !== "function") {
+        cleanupTransition();
         applyDomAndState();
         return;
       }
 
-      themeTransitionActiveRef.current = true;
+      const wasTargetWarm = isSpatialStage && warmRealmsRef.current[next];
       try {
-        if (isSpatialStage) {
-          await preloadSpatialRealm(next).catch(() => {});
+        if (isSpatialStage && !wasTargetWarm) {
+          preloadedRealmsRef.current[next] = true;
+          await preloadSpatialRealm(next).catch(() => {
+            preloadedRealmsRef.current[next] = false;
+          });
+          if (seq !== transitionSeqRef.current) return;
         }
         const { x, y } = origin;
         const radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
@@ -273,22 +371,27 @@ export default function App() {
         root.classList.add("theme-transitioning");
         const transition = document.startViewTransition(async () => {
           applyDomAndState();
-          if (isImmersive3D) await waitForNextFrames(2, 320);
+          if (isSpatialStage && !wasTargetWarm) await waitForNextFrames(1, 160);
         });
+        activeTransitionRef.current = transition;
         transition.ready
           .then(() => {
-            setThemeTransitioning(true);
+            if (seq === transitionSeqRef.current) spatialVtSuspendRef.current?.(true);
           })
           .catch(() => {});
         transition.finished
           .catch(() => {})
-          .finally(cleanupTransition);
+          .finally(() => {
+            if (activeTransitionRef.current === transition) activeTransitionRef.current = null;
+            cleanupTransition();
+          });
       } catch {
+        activeTransitionRef.current = null;
         cleanupTransition();
-        applyDomAndState();
+        if (seq === transitionSeqRef.current) applyDomAndState();
       }
     },
-    [theme, isSpatialStage, isImmersive3D],
+    [theme, isSpatialStage],
   );
 
   const handleThemeToggleClick = useCallback(
@@ -797,7 +900,7 @@ export default function App() {
       universeGraphs,
       scope: cosmosScope === "galaxy" ? "project" : "universe",
       landingActive: isUniverseOverview && landingActive,
-      suspended: spatialOccluded || themeTransitioning,
+      suspended: spatialOccluded,
       cameraCmd,
       onConsumeCameraCmd: consumeCameraCmd,
       onScopeChange: handleSpatialScopeChange,
@@ -818,7 +921,6 @@ export default function App() {
       isUniverseOverview,
       landingActive,
       spatialOccluded,
-      themeTransitioning,
       cameraCmd,
       consumeCameraCmd,
       handleSpatialScopeChange,
@@ -826,7 +928,12 @@ export default function App() {
     ],
   );
 
-  const spatialFallback = <div className="vl-spatial-fallback" aria-label="正在准备空间舞台" />;
+  const spatialLoadingLabel = theme === "light" ? "正在加载昼山全景…" : "正在加载星图空间…";
+  const spatialFallback = (
+    <div className="vl-spatial-fallback">
+      <LeanLoadingOverlay dark={theme === "dark"} label={spatialLoadingLabel} />
+    </div>
+  );
 
   return (
     <div className={`vl-shell${isImmersive3D ? " is-cosmos is-spatial" : ""}${isUniverseOverview && landingActive ? " is-landing" : ""}`}>
@@ -996,6 +1103,8 @@ export default function App() {
               type="button"
               className="icon-button vl-theme-toggle-btn"
               title={theme === "dark" ? "切换至浅色模式" : "切换至深色模式"}
+              onPointerEnter={preloadOppositeRealm}
+              onFocus={preloadOppositeRealm}
               onClick={handleThemeToggleClick}
               aria-label={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"}
             >
@@ -1061,16 +1170,21 @@ export default function App() {
           </div>
         )}
 
-        {/* Dual-Realm Spatial Canvas: Lazy-loads ONLY TopographyCanvas (light) or CosmosCanvas (dark) */}
+        {/* Dual-Realm Spatial Canvas: Lazy first mount, desktop warm-standby with 180s eviction */}
         {isSpatialStage && (
           <>
-            <Suspense fallback={spatialFallback}>
-              {theme === "light" ? (
-                <TopographyCanvas {...spatialSceneProps} />
-              ) : (
-                <CosmosCanvas {...spatialSceneProps} />
-              )}
-            </Suspense>
+            <SpatialRealmHost
+              theme={theme}
+              isMobile={isMobileViewport}
+              sceneProps={spatialSceneProps}
+              fallback={spatialFallback}
+              vtSuspendRef={spatialVtSuspendRef}
+              warmRealmsRef={warmRealmsRef}
+            />
+
+            {!projectsLoaded && !(isUniverseOverview && landingActive) && (
+              <LeanLoadingOverlay dark={theme === "dark"} label={spatialLoadingLabel} />
+            )}
 
             {isUniverseOverview && (
               <LandingOverlay

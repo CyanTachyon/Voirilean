@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { CARD_STATUS_META } from "../domain";
 import { middleTruncate } from "../format";
@@ -279,6 +279,7 @@ export function CosmosCanvas({
   universeGraphs,
   scope,
   landingActive,
+  active = true,
   suspended = false,
   cameraCmd,
   onConsumeCameraCmd,
@@ -306,6 +307,9 @@ export function CosmosCanvas({
   const previewRef = useRef<HTMLElement | null>(null);
   const previewBoxRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   const syncLoopRef = useRef<(() => void) | null>(null);
+  const forceDrawRef = useRef<(() => void) | null>(null);
+  const pendingResizeRef = useRef(false);
+  const prevActiveRef = useRef(active);
 
   const [webglError, setWebglError] = useState("");
   const [paused, setPaused] = useState(() => restoredView?.paused ?? false);
@@ -396,6 +400,7 @@ export function CosmosCanvas({
   const lastPortraitRef = useRef(typeof window !== "undefined" ? window.innerWidth < window.innerHeight : false);
   useEffect(() => {
     const onResize = () => {
+      if (!stateRef.current.active) return;
       const isPortrait = window.innerWidth < window.innerHeight;
       if (isPortrait === lastPortraitRef.current) return;
       lastPortraitRef.current = isPortrait;
@@ -426,6 +431,7 @@ export function CosmosCanvas({
 
   const stateRef = useRef({
     paused,
+    active,
     suspended,
     landingActive,
     reducedMotion,
@@ -445,6 +451,7 @@ export function CosmosCanvas({
 
   Object.assign(stateRef.current, {
     paused,
+    active,
     suspended,
     landingActive,
     reducedMotion,
@@ -668,6 +675,7 @@ export function CosmosCanvas({
 
   // Smoothly ease camera between serene landing framing and interactive L1/L2 view
   useEffect(() => {
+    if (!active) return;
     if (prevLandingRef.current === landingActive) return;
     prevLandingRef.current = landingActive;
     stateRef.current.hoveredHit = null;
@@ -715,7 +723,7 @@ export function CosmosCanvas({
   // Execute external camera commands dispatched from App (Topbar breadcrumb / ⌘K / Locate in 3D)
   const lastSeqRef = useRef(0);
   useEffect(() => {
-    if (landingActive || !cameraCmd || cameraCmd.seq === lastSeqRef.current) return;
+    if (!active || landingActive || !cameraCmd || cameraCmd.seq === lastSeqRef.current) return;
     lastSeqRef.current = cameraCmd.seq;
     callbacksRef.current.onConsumeCameraCmd?.(cameraCmd.seq);
     if (cameraCmd.kind === "universe") {
@@ -734,23 +742,23 @@ export function CosmosCanvas({
         pendingCardCmdRef.current = cameraCmd.cardCode;
       }
     }
-  }, [landingActive, cameraCmd, flyToBody, flyToGalaxyOverview, flyToUniverse]);
+  }, [active, landingActive, cameraCmd, flyToBody, flyToGalaxyOverview, flyToUniverse]);
 
   // Fulfill deferred card jump once that galaxy's card graph loads
   useEffect(() => {
     const code = pendingCardCmdRef.current;
-    if (landingActive || !code || !activeSystem) return;
+    if (!active || landingActive || !code || !activeSystem) return;
     const body = activeSystem.bodyById.get(code);
     if (body) {
       pendingCardCmdRef.current = null;
       flyToBody(activeSystem.galaxy.project.id, body, true);
     }
-  }, [landingActive, activeSystem, flyToBody]);
+  }, [active, landingActive, activeSystem, flyToBody]);
 
   // Keyboard shortcuts: Space (pause/resume), Backspace (ascend tier), Escape (close preview)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || stateRef.current.landingActive) return;
+      if (e.defaultPrevented || stateRef.current.landingActive || !stateRef.current.active || stateRef.current.suspended) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (isEditableTarget(e.target)) return;
       if (e.code === "Space" && tag !== "BUTTON") {
@@ -919,7 +927,7 @@ export function CosmosCanvas({
     releaseSelectedBodyRef.current = () => releaseBodyPivot(camRef.current);
 
     const renderFrame = (now: number, scheduleNext = true) => {
-      if (disposed || document.hidden || (scheduleNext && stateRef.current.suspended)) {
+      if (disposed || document.hidden || (scheduleNext && (stateRef.current.suspended || !stateRef.current.active))) {
         rafId = 0;
         return;
       }
@@ -1814,7 +1822,7 @@ export function CosmosCanvas({
             depth: h.depth,
             priority: h.galaxy?.project.totalCards ?? 0,
             isHot: h.id === hoveredGalaxyId || h.id === st.highlightedGalaxyId,
-            inViewport: h.x >= -24 && h.x <= cssW + 24 && h.y >= 40 && h.y <= cssH - bottomHudClear,
+            inViewport: h.x >= -24 && h.x <= cssW + 24 && h.y >= 32 && h.y <= cssH - 24,
             hit: h,
           })),
           prevVisibleGalaxies,
@@ -1827,7 +1835,7 @@ export function CosmosCanvas({
         };
         const galaxyCores = rankedGalaxies.map(({ item: { hit: gh } }) => ({ id: gh.id, x: gh.x, y: gh.y, r: gh.visualR! + 14 }));
         if (rankedGalaxies.length && apex.visible) {
-          galaxyCores.push({ id: "", x: apex.x, y: apex.y, r: Math.min(cssW, cssH) * 0.17 + 14 });
+          galaxyCores.push({ id: "", x: apex.x, y: apex.y, r: Math.min(64, Math.min(cssW, cssH) * 0.08 + 10) });
         }
         const placedGalaxyBoxes: { x: number; y: number; w: number; h: number }[] = [];
         const previewBox = previewBoxRef.current;
@@ -2057,18 +2065,23 @@ export function CosmosCanvas({
             }
             return pen;
           };
-          const defaultFlip = h.x + retR + 18 + calloutW > cssW - 10;
+          const belowCenter = apex.visible ? h.y > apex.y + 18 : h.y > cssH * 0.56;
+          const leftOfCenter = apex.visible ? h.x < apex.x : h.x < cssW * 0.5;
+          const defaultFlip = h.x + retR + 18 + calloutW > cssW - 10 || (leftOfCenter && h.x - retR - 16 - calloutW >= 10);
           const sides = [computeSide(defaultFlip), computeSide(!defaultFlip)];
-          const baseY = Math.max(minY, Math.min(maxY, h.y - retR - 12));
-          const yOffsets = isHot ? [0, 30, -30, 60, -60, 90, -90, 120, -120] : [0, 26, -26];
+          const prefY = Math.max(minY, Math.min(maxY, belowCenter ? h.y + retR * 0.65 + 10 : h.y - retR - 12));
+          const rawYs = belowCenter
+            ? [h.y + retR * 0.65 + 10, h.y + retR + 18, h.y + 8, h.y - retR * 0.35, h.y - retR - 12]
+            : [h.y - retR - 12, h.y - retR - 36, h.y - 8, h.y + retR * 0.45, h.y + retR + 14];
+          const yCandidates = isHot ? [...rawYs, prefY + 60, prefY - 60, prefY + 95, prefY - 95] : rawYs;
           let chosen = sides[0]!;
-          let y1 = baseY;
+          let y1 = prefY;
           let bestScore = Infinity;
           for (const side of sides) {
-            for (const off of yOffsets) {
-              const cand = Math.max(minY, Math.min(maxY, baseY + off));
+            for (const rawY of yCandidates) {
+              const cand = Math.max(minY, Math.min(maxY, rawY));
               if (overlapsBoxes(side.boxLeft, cand) || overlapsCores(side.boxLeft, cand)) continue;
-              const score = leaderPenalty(side.x1, cand) + Math.abs(cand - baseY);
+              const score = leaderPenalty(side.x1, cand) + Math.abs(cand - prefY);
               if (score < bestScore) {
                 bestScore = score;
                 chosen = side;
@@ -2085,7 +2098,7 @@ export function CosmosCanvas({
             for (const side of sides) {
               for (let cand = minY; cand <= maxY; cand += step) {
                 if (overlapsBoxes(side.boxLeft, cand)) continue;
-                const score = Math.abs(cand - baseY) + (overlapsCores(side.boxLeft, cand) ? 120 : 0);
+                const score = Math.abs(cand - prefY) + (overlapsCores(side.boxLeft, cand) ? 120 : 0);
                 if (score < bestScore) {
                   bestScore = score;
                   chosen = side;
@@ -2193,7 +2206,7 @@ export function CosmosCanvas({
 
     const syncLoop = () => {
       if (disposed) return;
-      if (document.hidden || stateRef.current.suspended) {
+      if (document.hidden || stateRef.current.suspended || !stateRef.current.active) {
         if (rafId) {
           cancelAnimationFrame(rafId);
           rafId = 0;
@@ -2205,6 +2218,11 @@ export function CosmosCanvas({
       }
     };
     syncLoopRef.current = syncLoop;
+    forceDrawRef.current = () => {
+      lastFrozenKey = "";
+      lastMs = performance.now();
+      renderFrame(lastMs, false);
+    };
     document.addEventListener("visibilitychange", syncLoop);
     if (canvasSizeRef.current.cssW <= 0 || canvasSizeRef.current.cssH <= 0) {
       canvasSizeRef.current = { cssW: canvas.clientWidth || window.innerWidth, cssH: canvas.clientHeight || window.innerHeight };
@@ -2515,6 +2533,7 @@ export function CosmosCanvas({
     return () => {
       disposed = true;
       syncLoopRef.current = null;
+      forceDrawRef.current = null;
       document.removeEventListener("visibilitychange", syncLoop);
       releaseSelectedBodyRef.current = null;
       cancelAnimationFrame(rafId);
@@ -2540,7 +2559,62 @@ export function CosmosCanvas({
 
   useEffect(() => {
     syncLoopRef.current?.();
-  }, [suspended]);
+  }, [active, suspended]);
+
+  useLayoutEffect(() => {
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (wasActive || !active) return;
+    const canvas = canvasRef.current;
+    if (canvas && (pendingResizeRef.current || canvasSizeRef.current.cssW <= 0 || canvasSizeRef.current.cssH <= 0)) {
+      pendingResizeRef.current = false;
+      canvasSizeRef.current = { cssW: canvas.clientWidth || window.innerWidth, cssH: canvas.clientHeight || window.innerHeight };
+    }
+    const { cssW, cssH } = canvasSizeRef.current;
+    const isPortrait = cssW > 0 && cssH > 0 ? cssW < cssH : lastPortraitRef.current;
+    lastPortraitRef.current = isPortrait;
+    const cam = camRef.current;
+    const drifted =
+      prevLandingRef.current !== landingActive ||
+      stateRef.current.reportedScope !== cosmosScope ||
+      (cosmosScope === "galaxy" && cam.focusProjectId !== activeProjectId);
+    if (drifted) {
+      cam.fly = null;
+      stateRef.current.hoveredHit = null;
+      pendingCardCmdRef.current = null;
+      prevLandingRef.current = landingActive;
+      stateRef.current.reportedScope = cosmosScope;
+      pivotRef.current.centering = false;
+      pivotRef.current.ceiling = 0;
+      if (landingActive) {
+        const frame = landingFrame(universeOverviewDist, isPortrait);
+        cam.distance = frame.distance;
+        cam.pitch = frame.pitch;
+        cam.target = [...frame.target];
+        cam.panOffset = [0, 0, 0];
+        cam.focusProjectId = null;
+        cam.focusBodyId = null;
+      } else if (cosmosScope === "universe") {
+        Object.assign(cam, universeAngles(isPortrait));
+        cam.distance = portraitUniverseDist(universeOverviewDist);
+        cam.target = universeFocusTarget(isPortrait);
+        cam.panOffset = [0, 0, 0];
+        cam.focusProjectId = null;
+        cam.focusBodyId = null;
+      } else if (activeSystem) {
+        cam.focusProjectId = activeProjectId;
+        cam.focusBodyId = null;
+        cam.target = galaxyOverviewTarget(activeSystem, stateRef.current.simTime);
+        cam.panOffset = [0, 0, 0];
+        cam.pitch = 0.28;
+        cam.distance = galaxyOverviewDistance(activeSystem.maxStarR);
+      }
+      setPreviewBodyId(null);
+      setHighlightedGalaxyId(null);
+      setFocusedBodyId(null);
+    }
+    forceDrawRef.current?.();
+  }, [active, landingActive, cosmosScope, activeProjectId, activeSystem, universeOverviewDist, landingFrame, portraitUniverseDist, universeFocusTarget]);
 
   const previewBody = previewBodyId && activeSystem ? activeSystem.bodyById.get(previewBodyId) || null : null;
   const previewNode: ProgressNode | null = previewBody?.node || null;
@@ -2553,6 +2627,10 @@ export function CosmosCanvas({
     if (!canvas) return;
 
     const updateBounds = () => {
+      if (!stateRef.current.active) {
+        pendingResizeRef.current = true;
+        return;
+      }
       canvasSizeRef.current = { cssW: canvas.clientWidth || window.innerWidth, cssH: canvas.clientHeight || window.innerHeight };
       const rect = preview?.getBoundingClientRect();
       if (!rect || rect.width <= 0 || rect.height <= 0) {

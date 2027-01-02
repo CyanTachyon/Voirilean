@@ -125,6 +125,8 @@ function placeTooltip(tag: HTMLElement, host: HTMLElement, x: number, y: number,
 
 export function TopographyCanvas(props: SpatialSceneProps) {
   const { projects, universeGraphs, snapshot, activeProjectId, scope, landingActive } = props;
+  const active = props.active !== false;
+  const suspended = Boolean(props.suspended);
   const stage = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const labels = useRef(new Map<string, HTMLButtonElement>());
@@ -157,8 +159,9 @@ export function TopographyCanvas(props: SpatialSceneProps) {
   const lastPillKeyRef = useRef("");
   const [pillFrame, setPillFrame] = useState<PillFrame>();
   const scaleCue = useRef<HTMLSpanElement>(null);
-  const latestRef = useRef({ landingActive, scope, activeProjectId });
-  latestRef.current = { landingActive, scope, activeProjectId };
+  const resizePendingRef = useRef(false);
+  const latestRef = useRef({ landingActive, scope, activeProjectId, active, suspended });
+  latestRef.current = { landingActive, scope, activeProjectId, active, suspended };
   const portrait = stageSize.w > 0 && stageSize.h > 0 && stageSize.w / stageSize.h < 0.85;
   const valleyDepth = portrait && projects.length > 1 && projects.length <= 4 ? Math.min(2.6, Math.max(1, (stageSize.h / stageSize.w) * 1.14)) : 1;
   const fallbackSnapshot = snapshot && !universeGraphs[snapshot.project.id] ? snapshot : null;
@@ -186,7 +189,12 @@ export function TopographyCanvas(props: SpatialSceneProps) {
     const el = host.current;
     if (!el) return;
     const syncSize = () => {
+      if (!latestRef.current.active) {
+        resizePendingRef.current = true;
+        return;
+      }
       const next = { w: el.clientWidth, h: el.clientHeight };
+      if (next.w === stageSizeRef.current.w && next.h === stageSizeRef.current.h) return;
       stageSizeRef.current = next;
       labelSizes.current.clear();
       pillSizes.current.clear();
@@ -197,6 +205,18 @@ export function TopographyCanvas(props: SpatialSceneProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+  useLayoutEffect(() => {
+    if (!active || !resizePendingRef.current) return;
+    resizePendingRef.current = false;
+    const el = host.current;
+    if (!el) return;
+    const next = { w: el.clientWidth, h: el.clientHeight };
+    if (next.w === stageSizeRef.current.w && next.h === stageSizeRef.current.h) return;
+    stageSizeRef.current = next;
+    labelSizes.current.clear();
+    pillSizes.current.clear();
+    setStageSize(next);
+  }, [active]);
   useLayoutEffect(() => {
     let current: ProgressNode | undefined;
     try {
@@ -327,7 +347,7 @@ export function TopographyCanvas(props: SpatialSceneProps) {
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || latestRef.current.landingActive) return;
+      if (e.defaultPrevented || latestRef.current.landingActive || !latestRef.current.active || latestRef.current.suspended) return;
       if (isEditableTarget(e.target, true)) return;
       if (e.key === "Backspace" && latestRef.current.scope === "project") {
         e.preventDefault();

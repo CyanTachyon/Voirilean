@@ -1625,12 +1625,14 @@ export class TopographySceneController {
     this.resize();
   }
   private pageHidden = typeof document !== "undefined" && document.hidden;
+  private active = true;
   private suspended = false;
+  private pendingResize = false;
   private lastInteractionTs = performance.now();
   private lastDrawTs = 0;
   private syncLoopState() {
     if (this.events.signal.aborted) return;
-    if (this.pageHidden || this.suspended) {
+    if (this.pageHidden || this.suspended || !this.active) {
       if (this.frame) {
         cancelAnimationFrame(this.frame);
         this.frame = 0;
@@ -2269,6 +2271,17 @@ export class TopographySceneController {
     } catch { fallback(); }
   }
   update(props: SpatialSceneProps, layout: TopoLayoutResult) {
+    const nextActive = props.active !== false;
+    const waking = !this.active && nextActive;
+    this.active = nextActive;
+    if (!nextActive) {
+      this.syncLoopState();
+      return;
+    }
+    if (waking && this.pendingResize) {
+      this.pendingResize = false;
+      this.resize();
+    }
     const first = !this.layout;
     const prevProps = this.props;
     const cmd = props.cameraCmd && props.cameraCmd.seq !== this.command ? props.cameraCmd : undefined;
@@ -2365,8 +2378,8 @@ export class TopographySceneController {
           if (this.isFocusReady(focused.project.id)) this.terrain.focus!.syncStatus(focused);
           else this.ensureFocusBaked(focused, false);
         } else {
-          // Only cold initial deep-link renders bake synchronously so the very first frame is complete.
-          this.ensureFocusBaked(focused, first && !props.landingActive && this.reportedScope === "project");
+          // Always bake the 768^2 focus field asynchronously in the worker so cold entry never freezes the main thread.
+          this.ensureFocusBaked(focused, false);
         }
         if (this.hovered?.node && this.isFocusReady(focused.project.id)) {
           const idx = this.terrain.focus!.cardIndex.get(this.hovered.node.id);
@@ -2389,7 +2402,13 @@ export class TopographySceneController {
       } else {
         this.snapToCurrentView();
       }
-      this.draw(performance.now());
+      this.draw(performance.now(), waking);
+    } else if (waking) {
+      if (landingChanged || scopeChanged || focusChanged || layoutChanged || resolvedPendingCard) {
+        this.pivotLock = null;
+        this.zoomLatch = null;
+        this.snapToCurrentView();
+      }
     } else if (landingChanged || cmd || (scopeChanged && !matchesSelfReported) || resolvedPendingCard) {
       this.pivotLock = null;
       this.zoomLatch = null;
@@ -2399,8 +2418,18 @@ export class TopographySceneController {
       this.command = cmd.seq;
       props.onConsumeCameraCmd?.(cmd.seq);
     }
+    if (waking && !first) {
+      this.lastTime = 0;
+      this.dirty = true;
+      this.draw(performance.now(), true);
+      this.syncLoopState();
+    }
   }
   private resize = () => {
+    if (!this.active) {
+      this.pendingResize = true;
+      return;
+    }
     this.invalidate();
     this.width = Math.max(1, this.host.clientWidth);
     this.height = Math.max(1, this.host.clientHeight);
@@ -3130,14 +3159,14 @@ export class TopographySceneController {
       } : undefined);
     } else this.projection.hover(undefined, 0, 0);
   }
-  private draw = (now: number) => {
-    if (this.pageHidden || this.suspended) {
+  private draw = (now: number, force = false) => {
+    if (!force && (this.pageHidden || this.suspended || !this.active)) {
       this.frame = 0;
       return;
     }
     const u = this.terrain.uniforms, still = this.motion.matches;
     // Render the static rings once before skipping idle frames.
-    if (still && !this.dirty && u.uTime.value === 0) {
+    if (!force && still && !this.dirty && u.uTime.value === 0) {
       this.lastTime = now;
       this.frame = requestAnimationFrame(this.draw);
       return;
@@ -3155,7 +3184,7 @@ export class TopographySceneController {
       u.uGrowthMix.value >= 1 &&
       Math.abs(goalIdle - u.uFocusMix.value) < 0.002 &&
       now - this.lastInteractionTs > 450;
-    if (isTrulyIdle && now - this.lastDrawTs < 42) {
+    if (!force && isTrulyIdle && now - this.lastDrawTs < 42) {
       this.frame = requestAnimationFrame(this.draw);
       return;
     }
@@ -3238,7 +3267,11 @@ export class TopographySceneController {
     this.positionTooltip();
     this.renderer.render(this.scene, camera);
     if (this.retired.children.length) disposeTree(this.retired);
-    this.frame = requestAnimationFrame(this.draw);
+    if (!this.pageHidden && !this.suspended && this.active && !this.events.signal.aborted) {
+      this.frame = requestAnimationFrame(this.draw);
+    } else {
+      this.frame = 0;
+    }
   };
   dispose() {
     cancelAnimationFrame(this.frame);

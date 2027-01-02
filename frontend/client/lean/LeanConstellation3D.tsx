@@ -307,7 +307,7 @@ export function LeanConstellation3D({
   }, []);
   useEffect(() => { controllerRef.current?.setSuspended(suspended); }, [suspended]);
   useEffect(() => { controllerRef.current?.setLayout(layout); }, [layout]);
-  useEffect(() => { controllerRef.current?.setTheme(theme); }, [theme]);
+  useLayoutEffect(() => { controllerRef.current?.setTheme(theme); }, [theme]);
   useEffect(() => { controllerRef.current?.setColorMode(colorMode); }, [colorMode]);
   useEffect(() => { controllerRef.current?.setSelectedId(selectedModId); }, [selectedModId]);
   useLayoutEffect(() => { controllerRef.current?.requestOverlaySync(); }, [landmarkNodes, detailedSelected, selectedModId]);
