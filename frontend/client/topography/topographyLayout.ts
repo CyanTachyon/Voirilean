@@ -3,6 +3,7 @@ import { clamp, GOLDEN_ANGLE, lerp } from "../math";
 import { buildCardHierarchy, hashStr, isDebrisNode, type CardHierarchyMoon, type CardHierarchyStar } from "../spatial/cardHierarchy";
 import type { ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
+import { computeMountainCorePivot } from "./topographyTransition";
 
 export interface XZ { x: number; z: number }
 export interface TopoRidge extends XZ {
@@ -163,12 +164,13 @@ export function focusView(centre: XZ, ridges: TopoRidge[], sites: XZ[], aspect =
   }
   for (const p of sites) include(p, 0.15);
   if (measure) ({ left, right, low, high } = measure(azimuth));
-  const span = Math.max((right - left) / (aspect * 0.72), (high - low) / 0.60);
-  const u = (left + right) / 2;
-  const v = clamp((low + high) * 0.5 - span * 0.055, high - span * 0.34, low + span * 0.27);
-  const aimY = ridges[0].fullHeight * 0.68;
-  const depth = (aimY * cos - v) / sin;
-  return { aimX: u * c + depth * s, aimY, aimZ: depth * c - u * s, span, azimuth };
+  const [aimX, aimY, aimZ] = computeMountainCorePivot(centre, ridges[1] ?? centre, ridges[0].fullHeight, ridges[1]?.fullHeight ?? 0);
+  const u0 = aimX * c - aimZ * s;
+  const v0 = aimY * cos - (aimX * s + aimZ * c) * sin;
+  const halfU = Math.max(u0 - left, right - u0);
+  const halfV = Math.max(v0 - low, high - v0);
+  const span = Math.max((halfU * 2) / (aspect * 0.78), (halfV * 2) / 0.68);
+  return { aimX, aimY, aimZ, span, azimuth };
 }
 
 const polar = (p: XZ, angle: number, r: number) => offset(p, r * Math.cos(angle), r * Math.sin(angle));

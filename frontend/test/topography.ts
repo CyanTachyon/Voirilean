@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { ProgressNode, ProjectSummary } from "../client/schema";
 import { buildCardHierarchy, SYNTHETIC_TERMINAL_ID } from "../client/spatial/cardHierarchy";
 import { buildTopographyLayout, focusView, type TopoProjectLayout, type XZ } from "../client/topography/topographyLayout";
-import { computeMarkerWorldScale, computeMistFocusMix, computeOrthographicReanchor, computeUniverseLabelAlpha, computeZoomThresholds, createFlight, evaluateFlight, resolveZoomAnchor, ZOOM_LATCH_WINDOW_MS } from "../client/topography/topographyTransition";
+import { computeMarkerWorldScale, computeMistFocusMix, computeMountainCorePivot, computeUniverseLabelAlpha, computeZoomThresholds, createFlight, evaluateFlight, resolveZoomAnchor, smoothClearanceArc, ZOOM_LATCH_WINDOW_MS } from "../client/topography/topographyTransition";
 import type { UniverseCardGraph } from "../client/useSnapshot";
 
 function node(id: string, overrides: Partial<ProgressNode> = {}): ProgressNode { return { id, title: id, cardKind: "PROOF", status: "completed", priority: 10, splitDepth: 0, ...overrides }; }
@@ -321,32 +321,31 @@ assert(Math.abs(computeMarkerWorldScale(0.002, 5.5, 11, 0.032) - 0.022) < 1e-9);
 assert(Math.abs(computeMarkerWorldScale(0.0005, 5.5, 11, 0.032) - 0.0055) < 1e-9);
 assert(Math.abs(computeMarkerWorldScale(0.02, 5.5, 11, 0.032) - 0.11) < 1e-9);
 
-// Orthographic pivot re-anchor moves camera & target along the view ray with zero projected drift.
+// Mountain-core pivot is growth-invariant and anchored strictly inside the summit/centre segment.
 {
-  const camPos: [number, number, number] = [4, 12, 18];
-  const oldTarget: [number, number, number] = [1, 0.8, -2];
-  const fx = oldTarget[0] - camPos[0], fy = oldTarget[1] - camPos[1], fz = oldTarget[2] - camPos[2];
-  const len = Math.hypot(fx, fy, fz);
-  const fwd: [number, number, number] = [fx / len, fy / len, fz / len];
-  // Point sitting directly on the optical axis ahead of oldTarget (e.g. a sloped hillside).
-  const hit: [number, number, number] = [oldTarget[0] - fwd[0] * 3.2, oldTarget[1] - fwd[1] * 3.2, oldTarget[2] - fwd[2] * 3.2];
-  const orbitDist = 19;
-  const re = computeOrthographicReanchor(camPos, oldTarget, hit, orbitDist);
-  assert.deepEqual(re.target, hit);
-  const actualDist = Math.hypot(re.cameraPos[0] - re.target[0], re.cameraPos[1] - re.target[1], re.cameraPos[2] - re.target[2]);
-  assert(Math.abs(actualDist - orbitDist) < 1e-9, `expected orbitDist ${orbitDist}, got ${actualDist}`);
-  // Verify screen-plane projection (dot with camera right & up basis) is unchanged for any 3D sample.
-  const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-  const norm = (v: number[]) => { const m = Math.hypot(v[0], v[1], v[2]); return [v[0] / m, v[1] / m, v[2] / m]; };
-  const right = norm(cross(fwd, [0, 1, 0]));
-  const up = cross(right, fwd);
-  const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  for (const sample of [[0, 0, 0], [3.5, 2.2, -1.7], [-2.1, 1.4, 4.3]]) {
-    const oldRel = [sample[0] - oldTarget[0], sample[1] - oldTarget[1], sample[2] - oldTarget[2]];
-    const newRel = [sample[0] - re.target[0], sample[1] - re.target[1], sample[2] - re.target[2]];
-    assert(Math.abs(dot(oldRel, right) - dot(newRel, right)) < 1e-9);
-    assert(Math.abs(dot(oldRel, up) - dot(newRel, up)) < 1e-9);
-  }
+  const core = computeMountainCorePivot({ x: -2, z: 3 }, { x: -2.2, z: 2.7 }, 1.0, 2.4);
+  const t = (core[0] - -2) / (-2.2 - -2);
+  assert(t > 0.7 && t < 0.74, `core pivot should lie near summit inside mountain mass, got t=${t}`);
+  assert(Math.abs(core[2] - (2.7 * 0.72 + 3 * 0.28)) < 1e-9);
+  assert(Math.abs(core[1] - (1.0 * 0.55 + 2.4 * 0.22)) < 1e-9);
+  const focusedView = focusView(focused.centre, focused.ridges, focused.cards);
+  const expectedCore = computeMountainCorePivot(focused.centre, focused.ridges[1], focused.ridges[0].fullHeight, focused.ridges[1].fullHeight);
+  assert(Math.abs(focusedView.aimX - expectedCore[0]) < 1e-9);
+  assert(Math.abs(focusedView.aimY - expectedCore[1]) < 1e-9);
+  assert(Math.abs(focusedView.aimZ - expectedCore[2]) < 1e-9);
+}
+
+// Smooth clearance arc pins both endpoints, clears every floor height, and suppresses near-endpoint spikes.
+{
+  const n = 33;
+  const ys = Array.from({ length: n }, (_, i) => i / (n - 1));
+  const floorYs = ys.map((y, i) => (i === 2 ? y + 0.35 : y - 0.1));
+  const smoothed = smoothClearanceArc(ys, floorYs, 24);
+  assert.equal(smoothed[0], ys[0]);
+  assert.equal(smoothed[n - 1], ys[n - 1]);
+  for (let i = 1; i < n - 1; i++) assert(smoothed[i] >= floorYs[i] - 1e-12, `interior sample ${i} fell below floor`);
+  const peak = Math.max(...smoothed.map((y, i) => y - ys[i]));
+  assert(peak < 0.5, `expected bounded smooth lift without spike, got ${peak}`);
 }
 
 console.log(`Topography PASS (1, 314, 1,282 cards + transitions; 1,282-card layout ${ms.toFixed(2)} ms)`);

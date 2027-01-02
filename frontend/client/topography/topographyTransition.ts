@@ -39,20 +39,39 @@ export function computeMarkerWorldScale(pixelWorld: number, minPx: number, maxPx
 }
 
 /**
- * Orthographic zero-jump pivot re-anchor:
- * Given a surface intersection point lying on the current camera optical axis NDC (0,0),
- * move both target and camera along the view direction so the orbit pivot lands on
- * the surface while every projected screen coordinate remains unchanged.
+ * Growth-invariant mountain-core orbit pivot anchored strictly inside the
+ * mountain mass (never shifted by valley mouth, skirts, or outer markers).
  */
-export function computeOrthographicReanchor(cameraPos: Vec3Tuple, target: Vec3Tuple, surfaceHit: Vec3Tuple, orbitDistance: number): { target: Vec3Tuple; cameraPos: Vec3Tuple } {
-  const fx = target[0] - cameraPos[0];
-  const fy = target[1] - cameraPos[1];
-  const fz = target[2] - cameraPos[2];
-  const len = Math.hypot(fx, fy, fz) || 1;
-  const dx = fx / len;
-  const dy = fy / len;
-  const dz = fz / len;
-  return { target: [surfaceHit[0], surfaceHit[1], surfaceHit[2]], cameraPos: [surfaceHit[0] - dx * orbitDistance, surfaceHit[1] - dy * orbitDistance, surfaceHit[2] - dz * orbitDistance] };
+export function computeMountainCorePivot(
+  centre: { x: number; z: number },
+  summit: { x: number; z: number },
+  baseFullHeight: number,
+  summitFullHeight: number,
+): Vec3Tuple {
+  return [
+    summit.x * 0.72 + centre.x * 0.28,
+    baseFullHeight * 0.55 + summitFullHeight * 0.22,
+    summit.z * 0.72 + centre.z * 0.28,
+  ];
+}
+
+/**
+ * Smoothly raises interior samples of an arc to clear terrain floor heights
+ * while keeping both endpoints strictly pinned and avoiding near-endpoint spikes.
+ */
+export function smoothClearanceArc(ys: readonly number[], floorYs: readonly number[], iterations = 24): number[] {
+  const n = ys.length;
+  const out = ys.slice();
+  if (n <= 2) return out;
+  for (let i = 1; i < n - 1; i++) out[i] = Math.max(out[i], floorYs[i]);
+  const next = out.slice();
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let i = 1; i < n - 1; i++) {
+      next[i] = Math.max(floorYs[i], 0.25 * out[i - 1] + 0.5 * out[i] + 0.25 * out[i + 1]);
+    }
+    for (let i = 1; i < n - 1; i++) out[i] = next[i];
+  }
+  return out;
 }
 
 function shortestAzimuthTarget(fromAzimuth: number, rawToAzimuth: number): number { return fromAzimuth + Math.atan2(Math.sin(rawToAzimuth - fromAzimuth), Math.cos(rawToAzimuth - fromAzimuth)); }
