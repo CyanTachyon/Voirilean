@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Info, RefreshCw, Search, X } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
-import { compactDateTime, durationMs, errorMessage, fmtShare, formatDateTime, matchesQuery, middleTruncate } from "./format";
+import { compactDateTime, compactDuration, durationMs, errorMessage, fmtShare, formatDateTime, matchesQuery } from "./format";
 import { MetricPopover, PaginationBar, SegmentedBar, SortTh, TableSkeletonRows, VlSelect } from "./FormControls";
 import { toggleSortState, type SortDir } from "./hooks";
 import type { ComputeLeaderboardEntry, ComputeLeaderboardResponse, LeaderboardEntry, LeaderboardResponse, LeaderboardTaskItem, ProjectSummary, Slice, UserProfile } from "./schema";
@@ -284,7 +284,7 @@ function ContributorDossierDrawer({ entry, totalCompleted, scopeLabel, taskData,
                                 onClose();
                                 onSelectCard(item.cardCode, item.projectId);
                               }}>
-                              <code>{middleTruncate(item.cardCode, 28)}</code>
+                              <code>{item.cardCode}</code>
                             </button>
                           </td>
                           <td data-label="标题" title={item.title}>
@@ -296,7 +296,7 @@ function ContributorDossierDrawer({ entry, totalCompleted, scopeLabel, taskData,
                               <span>{CARD_KIND_LABELS[item.kind] || item.kind}</span>
                             </span>
                           </td>
-                          <td data-label="耗时" className="vlm-mono" style={{ whiteSpace: "nowrap" }}>{item.durationMs != null ? durationMs(item.durationMs) : "—"}</td>
+                          <td data-label="耗时" className="vlm-mono" style={{ whiteSpace: "nowrap" }}>{item.durationMs != null ? compactDuration(item.durationMs < 1000 && item.durationMs > 0 ? 1 : item.durationMs / 1000) : "—"}</td>
                           <td data-label="完成时间">
                             <span className="vl-lb-time vlm-mono" title={formatDateTime(item.completedAt)}>{compactDateTime(item.completedAt)}</span>
                           </td>

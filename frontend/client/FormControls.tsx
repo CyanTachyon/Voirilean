@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Maximize2, Minus, Plus, Search, X } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Maximize2, Minus, Plus, Search, X } from "lucide-react";
 import { acquireBodyScrollLock } from "./browser";
 import { sortAriaValue, sortGlyph, useBackdropDismiss, useMediaQuery, type SortDir } from "./hooks";
 
@@ -646,7 +646,7 @@ export function PaginationBar({
   style?: React.CSSProperties;
 }) {
   const [jumpVal, setJumpVal] = useState("");
-  const pageNums = totalPages > 2 ? buildPageNumbers(page, totalPages) : null;
+  const pageNums = totalPages > 1 ? buildPageNumbers(page, totalPages) : null;
   const submitJump = (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number.parseInt(jumpVal.trim(), 10);
@@ -657,38 +657,64 @@ export function PaginationBar({
   };
   return (
     <div className="leaderboard-pagination" style={style}>
-      <button
-        type="button"
-        className="vlm-btn vlm-btn-sm"
-        disabled={disabled || page <= 1}
-        onClick={() => onPageChange(Math.max(1, page - 1))}
-      >上一页</button>
-      {pageNums && (
-        <div className="vl-page-nums mono" role="navigation" aria-label="页码快速跳转">
-          {pageNums.map((item, idx) =>
-            item === "ellipsis" ? (
-              <span key={`e-${idx}`} className="vl-page-ellipsis" aria-hidden="true">…</span>
-            ) : (
-              <button
-                key={item}
-                type="button"
-                className={`vl-page-num-btn${item === page ? " active" : ""}`}
-                disabled={disabled}
-                aria-current={item === page ? "page" : undefined}
-                onClick={() => onPageChange(item)}
-              >
-                {item}
-              </button>
-            ),
+      <span className="leaderboard-page-info">
+        <span className="vl-page-total">共 {total.toLocaleString()} {unit}</span>
+        <span className="vl-page-compact-pos">{page.toLocaleString()} / {totalPages.toLocaleString()} 页 · 共 {total.toLocaleString()} {unit}</span>
+      </span>
+      <div className="vl-page-controls">
+        <nav className="vl-page-nav" aria-label="分页导航">
+          <button
+            type="button"
+            className="vl-page-step-btn"
+            disabled={disabled || page <= 1}
+            aria-label="上一页"
+            title="上一页"
+            onClick={() => onPageChange(Math.max(1, page - 1))}
+          >
+            <ChevronLeft size={14} aria-hidden="true" />
+          </button>
+          {pageNums && (
+            <div className="vl-page-nums">
+              {pageNums.map((item, idx) =>
+                item === "ellipsis" ? (
+                  <span key={`e-${idx}`} className="vl-page-ellipsis" aria-hidden="true">…</span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    className={`vl-page-num-btn${item === page ? " active" : ""}`}
+                    disabled={disabled}
+                    aria-label={`第 ${item} 页`}
+                    aria-current={item === page ? "page" : undefined}
+                    onClick={() => onPageChange(item)}
+                  >
+                    {item}
+                  </button>
+                ),
+              )}
+            </div>
           )}
-          {totalPages > 7 && (
+          <button
+            type="button"
+            className="vl-page-step-btn"
+            disabled={disabled || page >= totalPages}
+            aria-label="下一页"
+            title="下一页"
+            onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+          >
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </nav>
+        {totalPages > 7 && (
+          <>
+            <span className="vl-page-sep" aria-hidden="true" />
             <form className="vl-page-jump" onSubmit={submitJump}>
               <input
                 type="number"
                 min={1}
                 max={totalPages}
                 disabled={disabled}
-                className="vl-page-jump-input mono"
+                className="vl-page-jump-input"
                 value={jumpVal}
                 onChange={e => setJumpVal(e.target.value)}
                 placeholder="页码"
@@ -704,18 +730,9 @@ export function PaginationBar({
                 跳转
               </button>
             </form>
-          )}
-        </div>
-      )}
-      <span className="leaderboard-page-info">
-        {page.toLocaleString()} / {totalPages.toLocaleString()} 页 · {total.toLocaleString()} {unit}
-      </span>
-      <button
-        type="button"
-        className="vlm-btn vlm-btn-sm"
-        disabled={disabled || page >= totalPages}
-        onClick={() => onPageChange(Math.min(totalPages, page + 1))}
-      >下一页</button>
+          </>
+        )}
+      </div>
     </div>
   );
 }
