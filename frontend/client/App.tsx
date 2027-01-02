@@ -1241,10 +1241,20 @@ export default function App() {
             <LeanAtlasView
               snapshot={snapshot}
               loading={effectiveSnapshotLoading}
+              theme={theme}
               mode={leanMode}
+              suspended={spatialOccluded}
               onChangeMode={m => setViewMode(fromLeanMode(m))}
               onOpenFile={openLeanPath}
               onOpenCardDossier={code => openCardDossier(code)}
+              onOpenOverview={() => {
+                setCosmosScope("galaxy");
+                setSubview("overview");
+              }}
+              onOpenDocs={() => {
+                setCosmosScope("galaxy");
+                setSubview("docs");
+              }}
             />
           )}
 

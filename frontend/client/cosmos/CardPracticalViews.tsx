@@ -428,7 +428,7 @@ export function CardPracticalViews({
 
       {!snapshot || loading ? (
         <div style={{ position: "relative", minHeight: 360, flex: 1 }}>
-          <LeanLoadingOverlay />
+          <LeanLoadingOverlay label="正在加载项目卡片视图…" />
         </div>
       ) : mode === "dag" ? (
         <div className={`ca-dag-stage-wrap${isTouchLike ? " is-mobile-dag" : ""}`}>
