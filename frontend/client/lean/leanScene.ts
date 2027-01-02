@@ -2,45 +2,17 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { prefersReducedMotion } from "../math";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
-import {
-  computeDirectionalCone,
-  resolveLeanNodeRgb,
-  type DirectionalCone,
-  type LeanBloomEdge,
-  type LeanBloomLayout,
-  type LeanBloomNode,
-  type LeanColorMode,
-} from "./leanLayout";
+import { computeDirectionalCone, resolveLeanNodeRgb, type DirectionalCone, type LeanBloomEdge, type LeanBloomLayout, type LeanBloomNode, type LeanColorMode } from "./leanLayout";
 
-interface LeanProjectedLandmark {
-  node: LeanBloomNode;
-  x: number;
-  y: number;
-}
+interface LeanProjectedLandmark { node: LeanBloomNode; x: number; y: number; }
 
-interface LeanProjectedSector {
-  key: string;
-  x: number;
-  y: number;
-}
+interface LeanProjectedSector { key: string; x: number; y: number; }
 
-export interface LeanHoverState {
-  node: LeanBloomNode;
-  x: number;
-  y: number;
-}
+export interface LeanHoverState { node: LeanBloomNode; x: number; y: number; }
 
-export interface LeanOverlayFrame {
-  width: number;
-  height: number;
-  landmarks: LeanProjectedLandmark[];
-  sectors: LeanProjectedSector[];
-}
+export interface LeanOverlayFrame { width: number; height: number; landmarks: LeanProjectedLandmark[]; sectors: LeanProjectedSector[]; }
 
-export interface LeanCameraPose {
-  pos: [number, number, number];
-  target: [number, number, number];
-}
+export interface LeanCameraPose { pos: [number, number, number]; target: [number, number, number]; }
 
 interface LeanBloomSceneCallbacks {
   onSelect: (modId: string | null) => void;
@@ -50,24 +22,12 @@ interface LeanBloomSceneCallbacks {
   onWebglError: (err: string) => void;
 }
 
-interface FocusGeoEntry {
-  upGeo: THREE.BufferGeometry | null;
-  downGeo: THREE.BufferGeometry | null;
-  beadGeo: THREE.BufferGeometry | null;
-}
+interface FocusGeoEntry { upGeo: THREE.BufferGeometry | null; downGeo: THREE.BufferGeometry | null; beadGeo: THREE.BufferGeometry | null; }
 
 const MAX_CONE_CACHE = 64;
 const MAX_FOCUS_GEO_CACHE = 16;
 
-interface CurveSpec {
-  p0: THREE.Vector3;
-  p1: THREE.Vector3;
-  p2: THREE.Vector3;
-  d0: number;
-  d1: number;
-  jitter: number;
-  rel: "idle" | "up" | "down";
-}
+interface CurveSpec { p0: THREE.Vector3; p1: THREE.Vector3; p2: THREE.Vector3; d0: number; d1: number; jitter: number; rel: "idle" | "up" | "down"; }
 
 const EDGE_SEGMENTS = 14;
 const TRAVEL_OVERVIEW_SEC = 6.8;
@@ -75,29 +35,19 @@ const TRAVEL_FOCUS_SEC = 4.4;
 const SPARK_LAGS = [0.0, 0.11, 0.22] as const;
 const SPARK_SIZE_MULS = [1.0, 0.76, 0.56] as const;
 const SPARK_ALPHA_MULS = [1.0, 0.78, 0.56] as const;
-const REALM_BG = {
-  light: 0xf6f7f9,
-  dark: 0x0c0d10,
-};
+const REALM_BG = { light: 0xf6f7f9, dark: 0x0c0d10 };
 
 function evalWaveProgress(p: number): number {
   const eased = p * 0.82 + (1 - (1 - p) * (1 - p)) * 0.18;
   return -0.04 + 1.26 * eased;
 }
 
-function computePulseWaves(
-  elapsedSec: number,
-  travelSec: number,
-): { w1: number; w2: number; launchFrac: number } {
+function computePulseWaves(elapsedSec: number, travelSec: number): { w1: number; w2: number; launchFrac: number } {
   const p1 = (elapsedSec % travelSec) / travelSec;
   const p2 = (p1 + 0.5) % 1;
   const halfPhase = (p1 * 2) % 1;
   const launchFrac = halfPhase < 0.42 ? halfPhase / 0.42 : -1.0;
-  return {
-    w1: evalWaveProgress(p1),
-    w2: evalWaveProgress(p2),
-    launchFrac,
-  };
+  return { w1: evalWaveProgress(p1), w2: evalWaveProgress(p2), launchFrac };
 }
 
 const POINT_VS = /* glsl */ `
@@ -332,22 +282,11 @@ function hashJitter(seed: number): number {
   return (s - Math.floor(s)) * 0.045;
 }
 
-function buildCurveSpec(
-  a: LeanBloomNode,
-  b: LeanBloomNode,
-  edge: LeanBloomEdge,
-  rel: CurveSpec["rel"],
-  seed: number,
-  liftBase: number,
-): CurveSpec {
+function buildCurveSpec(a: LeanBloomNode, b: LeanBloomNode, edge: LeanBloomEdge, rel: CurveSpec["rel"], seed: number, liftBase: number): CurveSpec {
   const p0 = new THREE.Vector3(a.x, a.y, a.z);
   const p2 = new THREE.Vector3(b.x, b.y, b.z);
   const archLift = liftBase + Math.min(26, edge.depthSpan * 4.8);
-  const p1 = new THREE.Vector3(
-    (a.x + b.x) * 0.42,
-    (a.y + b.y) * 0.5 + archLift,
-    (a.z + b.z) * 0.42,
-  );
+  const p1 = new THREE.Vector3((a.x + b.x) * 0.42, (a.y + b.y) * 0.5 + archLift, (a.z + b.z) * 0.42);
   const d0 = edge.fromDepthNorm;
   const d1 = Math.max(d0 + 0.095, edge.toDepthNorm);
   return { p0, p1, p2, d0, d1, jitter: hashJitter(seed), rel };
@@ -358,11 +297,7 @@ function evalQuad(spec: CurveSpec, t: number, out: THREE.Vector3): THREE.Vector3
   const a = inv * inv;
   const b = 2 * inv * t;
   const c = t * t;
-  return out.set(
-    a * spec.p0.x + b * spec.p1.x + c * spec.p2.x,
-    a * spec.p0.y + b * spec.p1.y + c * spec.p2.y,
-    a * spec.p0.z + b * spec.p1.z + c * spec.p2.z,
-  );
+  return out.set(a * spec.p0.x + b * spec.p1.x + c * spec.p2.x, a * spec.p0.y + b * spec.p1.y + c * spec.p2.y, a * spec.p0.z + b * spec.p1.z + c * spec.p2.z);
 }
 
 function buildSilkFlowGeometry(curves: readonly CurveSpec[]): THREE.BufferGeometry {
@@ -373,28 +308,30 @@ function buildSilkFlowGeometry(curves: readonly CurveSpec[]): THREE.BufferGeomet
   const tmpA = new THREE.Vector3();
   const tmpB = new THREE.Vector3();
   let vIdx = 0;
-
   for (const spec of curves) {
     for (let s = 0; s < EDGE_SEGMENTS; s++) {
       const t0 = s / EDGE_SEGMENTS;
       const t1 = (s + 1) / EDGE_SEGMENTS;
       evalQuad(spec, t0, tmpA);
       evalQuad(spec, t1, tmpB);
-
       const pOff = vIdx * 3;
-      pos[pOff] = tmpA.x; pos[pOff + 1] = tmpA.y; pos[pOff + 2] = tmpA.z;
-      pos[pOff + 3] = tmpB.x; pos[pOff + 4] = tmpB.y; pos[pOff + 5] = tmpB.z;
-
+      pos[pOff] = tmpA.x;
+      pos[pOff + 1] = tmpA.y;
+      pos[pOff + 2] = tmpA.z;
+      pos[pOff + 3] = tmpB.x;
+      pos[pOff + 4] = tmpB.y;
+      pos[pOff + 5] = tmpB.z;
       aT[vIdx] = t0;
       aT[vIdx + 1] = t1;
-
-      aSpan[pOff] = spec.d0; aSpan[pOff + 1] = spec.d1; aSpan[pOff + 2] = spec.jitter;
-      aSpan[pOff + 3] = spec.d0; aSpan[pOff + 4] = spec.d1; aSpan[pOff + 5] = spec.jitter;
-
+      aSpan[pOff] = spec.d0;
+      aSpan[pOff + 1] = spec.d1;
+      aSpan[pOff + 2] = spec.jitter;
+      aSpan[pOff + 3] = spec.d0;
+      aSpan[pOff + 4] = spec.d1;
+      aSpan[pOff + 5] = spec.jitter;
       vIdx += 2;
     }
   }
-
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   geo.setAttribute("aT", new THREE.BufferAttribute(aT, 1));
@@ -402,11 +339,7 @@ function buildSilkFlowGeometry(curves: readonly CurveSpec[]): THREE.BufferGeomet
   return geo;
 }
 
-function buildCascadeBeadGeometry(
-  curves: readonly CurveSpec[],
-  isDark: boolean,
-  isFocused: boolean,
-): THREE.BufferGeometry {
+function buildCascadeBeadGeometry(curves: readonly CurveSpec[], isDark: boolean, isFocused: boolean): THREE.BufferGeometry {
   // Two staggered wave slots x three clustered sparks per edge for continuous overlapping volleys
   const perEdge = SPARK_LAGS.length;
   const count = curves.length * perEdge * 2;
@@ -418,14 +351,12 @@ function buildCascadeBeadGeometry(
   const spark = new Float32Array(count * 3);
   const col = new Float32Array(count * 3);
   const size = new Float32Array(count);
-
   const cRoot = srgbColor(isDark ? 0xf6c873 : 0xb86422);
   const cMid = srgbColor(isDark ? 0x89d9fa : 0x1f5b7d);
   const cCrown = srgbColor(isDark ? 0x73f2ce : 0x156e59);
   const cFocusUp = srgbColor(isDark ? 0x9be2ff : 0x1f5b7d);
   const cFocusDown = srgbColor(isDark ? 0x7df5d4 : 0x156e59);
   const tmpColor = new THREE.Color();
-
   const baseSz = isFocused ? 2.25 : 1.75;
   let ptr = 0;
   for (const sp of curves) {
@@ -444,18 +375,29 @@ function buildCascadeBeadGeometry(
     for (let waveSlot = 0; waveSlot < 2; waveSlot++) {
       for (let slot = 0; slot < perEdge; slot++) {
         const o3 = ptr * 3;
-        p0[o3] = sp.p0.x; p0[o3 + 1] = sp.p0.y; p0[o3 + 2] = sp.p0.z;
-        p1[o3] = sp.p1.x; p1[o3 + 1] = sp.p1.y; p1[o3 + 2] = sp.p1.z;
-        p2[o3] = sp.p2.x; p2[o3 + 1] = sp.p2.y; p2[o3 + 2] = sp.p2.z;
-        span[o3] = sp.d0; span[o3 + 1] = sp.d1; span[o3 + 2] = sp.jitter;
-        spark[o3] = SPARK_LAGS[slot]!; spark[o3 + 1] = SPARK_ALPHA_MULS[slot]!; spark[o3 + 2] = waveSlot;
-        col[o3] = tmpColor.r; col[o3 + 1] = tmpColor.g; col[o3 + 2] = tmpColor.b;
+        p0[o3] = sp.p0.x;
+        p0[o3 + 1] = sp.p0.y;
+        p0[o3 + 2] = sp.p0.z;
+        p1[o3] = sp.p1.x;
+        p1[o3 + 1] = sp.p1.y;
+        p1[o3 + 2] = sp.p1.z;
+        p2[o3] = sp.p2.x;
+        p2[o3 + 1] = sp.p2.y;
+        p2[o3 + 2] = sp.p2.z;
+        span[o3] = sp.d0;
+        span[o3 + 1] = sp.d1;
+        span[o3 + 2] = sp.jitter;
+        spark[o3] = SPARK_LAGS[slot]!;
+        spark[o3 + 1] = SPARK_ALPHA_MULS[slot]!;
+        spark[o3 + 2] = waveSlot;
+        col[o3] = tmpColor.r;
+        col[o3 + 1] = tmpColor.g;
+        col[o3 + 2] = tmpColor.b;
         size[ptr] = baseSz * SPARK_SIZE_MULS[slot]!;
         ptr += 1;
       }
     }
   }
-
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(dummyPos, 3));
   geo.setAttribute("aP0", new THREE.BufferAttribute(p0, 3));
@@ -477,14 +419,12 @@ export class LeanBloomSceneController {
   private readonly controls: OrbitControls;
   private readonly resizeObserver: ResizeObserver;
   private readonly reducedMotion: boolean;
-
   private layout: LeanBloomLayout;
   private theme: ThemeMode;
   private colorMode: LeanColorMode;
   private selectedId: string | null = null;
   private hoveredIndex: number | null = null;
   private searchMatchIds: Set<string> | null = null;
-
   private guideGroup = new THREE.Group();
   private nodePoints: THREE.Points | null = null;
   private nodeMat: THREE.ShaderMaterial | null = null;
@@ -501,16 +441,13 @@ export class LeanBloomSceneController {
   private rippleMat: THREE.LineBasicMaterial | null = null;
   private launchRing: THREE.LineLoop | null = null;
   private launchRingMat: THREE.LineBasicMaterial | null = null;
-
   private idleCurves: CurveSpec[] = [];
   private screenHits: Array<{ index: number; x: number; y: number; r: number }> = [];
   private hitsDirty = true;
   private domRect: DOMRect | null = null;
-
   private coneCache = new Map<number, DirectionalCone>();
   private focusGeoCache = new Map<number, FocusGeoEntry>();
   private appliedFocusIdx: number | null | undefined = undefined;
-
   private rafId = 0;
   private disposed = false;
   private suspended = false;
@@ -522,26 +459,10 @@ export class LeanBloomSceneController {
   private pointerDownPos = { x: 0, y: 0 };
   private pointerMoved = false;
   private lastCamKey = "";
-
-  private fly: {
-    startTs: number;
-    duration: number;
-    fromPos: THREE.Vector3;
-    toPos: THREE.Vector3;
-    fromTarget: THREE.Vector3;
-    toTarget: THREE.Vector3;
-  } | null = null;
-
+  private fly: { startTs: number; duration: number; fromPos: THREE.Vector3; toPos: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3 } | null = null;
   private tmpProj = new THREE.Vector3();
   private tmpOffset = new THREE.Vector3();
-
-  constructor(
-    host: HTMLElement,
-    initialLayout: LeanBloomLayout,
-    initialTheme: ThemeMode,
-    initialColorMode: LeanColorMode,
-    callbacks: LeanBloomSceneCallbacks,
-  ) {
+  constructor(host: HTMLElement, initialLayout: LeanBloomLayout, initialTheme: ThemeMode, initialColorMode: LeanColorMode, callbacks: LeanBloomSceneCallbacks) {
     this.host = host;
     this.layout = initialLayout;
     this.theme = initialTheme;
@@ -549,31 +470,21 @@ export class LeanBloomSceneController {
     this.callbacks = callbacks;
     this.reducedMotion = prefersReducedMotion();
     this.reveal = this.reducedMotion ? 1 : 0;
-
-    try {
-      this.renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: false,
-        powerPreference: "default",
-      });
-    } catch (err) {
+    try { this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "default" }); } catch (err) {
       const msg = err instanceof Error ? err.message : "WebGL 初始化失败";
       callbacks.onWebglError(msg);
       throw err;
     }
-
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(host.clientWidth || 800, host.clientHeight || 600);
     this.renderer.domElement.className = "lean-bloom-canvas";
     this.renderer.domElement.setAttribute("aria-label", "Lean 3D 依赖拓扑图");
     host.appendChild(this.renderer.domElement);
-
     this.scene = new THREE.Scene();
     const bgHex = REALM_BG[initialTheme];
     this.scene.background = new THREE.Color(bgHex);
     this.scene.fog = new THREE.FogExp2(bgHex, initialTheme === "dark" ? 0.00105 : 0.00095);
-
     const w = host.clientWidth || 800;
     const h = host.clientHeight || 600;
     this.camera = new THREE.PerspectiveCamera(44, w / Math.max(1, h), 4, 2400);
@@ -589,30 +500,23 @@ export class LeanBloomSceneController {
       this.fly = null;
       this.isDragging = true;
     });
-    this.controls.addEventListener("end", () => {
-      this.isDragging = false;
-    });
-
+    this.controls.addEventListener("end", () => { this.isDragging = false; });
     this.scene.add(this.guideGroup);
     this.initRippleRing();
     this.initPersistentFocusObjects();
     this.rebuildGeometry();
     this.placeCameraImmediate();
-
     const dom = this.renderer.domElement;
     dom.addEventListener("pointerenter", this.onPointerEnter);
     dom.addEventListener("pointerdown", this.onPointerDown);
     dom.addEventListener("pointermove", this.onPointerMove);
     dom.addEventListener("pointerup", this.onPointerUp);
     dom.addEventListener("pointerleave", this.onPointerLeave);
-
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(host);
-
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     this.syncLoopState();
   }
-
   private syncLoopState() {
     if (this.disposed) return;
     if (document.hidden || this.suspended) {
@@ -620,9 +524,7 @@ export class LeanBloomSceneController {
         cancelAnimationFrame(this.rafId);
         this.rafId = 0;
       }
-      if (this.hiddenAt === 0) {
-        this.hiddenAt = performance.now();
-      }
+      if (this.hiddenAt === 0) this.hiddenAt = performance.now();
     } else if (!this.rafId) {
       if (this.hiddenAt > 0) {
         const pausedMs = Math.max(0, performance.now() - this.hiddenAt);
@@ -634,41 +536,24 @@ export class LeanBloomSceneController {
       this.rafId = requestAnimationFrame(this.tick);
     }
   }
-
   public setSuspended(next: boolean) {
     if (this.suspended === next) return;
     this.suspended = next;
     this.syncLoopState();
   }
-
-  private onVisibilityChange = () => {
-    this.syncLoopState();
-  };
-
+  private onVisibilityChange = () => { this.syncLoopState(); };
   private initPersistentFocusObjects() {
     const isDark = this.theme === "dark";
-    this.upLineMat = this.createSilkMaterial(
-      isDark ? 0x6f98b8 : 0x4a6b82,
-      isDark ? 0xd0e6f8 : 0x2a4f69,
-      isDark ? 0.36 : 0.34,
-      isDark ? 0.62 : 0.56,
-    );
+    this.upLineMat = this.createSilkMaterial(isDark ? 0x6f98b8 : 0x4a6b82, isDark ? 0xd0e6f8 : 0x2a4f69, isDark ? 0.36 : 0.34, isDark ? 0.62 : 0.56);
     this.upLines = new THREE.LineSegments(new THREE.BufferGeometry(), this.upLineMat);
     this.upLines.visible = false;
     this.upLines.renderOrder = 2;
     this.scene.add(this.upLines);
-
-    this.downLineMat = this.createSilkMaterial(
-      isDark ? 0x4a9e8b : 0x2f7d6d,
-      isDark ? 0xa5ecd9 : 0x1a6354,
-      isDark ? 0.40 : 0.38,
-      isDark ? 0.64 : 0.58,
-    );
+    this.downLineMat = this.createSilkMaterial(isDark ? 0x4a9e8b : 0x2f7d6d, isDark ? 0xa5ecd9 : 0x1a6354, isDark ? 0.4 : 0.38, isDark ? 0.64 : 0.58);
     this.downLines = new THREE.LineSegments(new THREE.BufferGeometry(), this.downLineMat);
     this.downLines.visible = false;
     this.downLines.renderOrder = 3;
     this.scene.add(this.downLines);
-
     this.beadMat = new THREE.ShaderMaterial({
       vertexShader: CASCADE_BEAD_VS,
       fragmentShader: CASCADE_BEAD_FS,
@@ -690,7 +575,6 @@ export class LeanBloomSceneController {
     this.beadPoints.renderOrder = 5;
     this.scene.add(this.beadPoints);
   }
-
   private clearFocusGeoCache() {
     const activeUp = this.upLines?.geometry ?? null;
     const activeDown = this.downLines?.geometry ?? null;
@@ -717,7 +601,6 @@ export class LeanBloomSceneController {
     for (const g of toDispose) g.dispose();
     this.appliedFocusIdx = undefined;
   }
-
   private getCone(focusIdx: number): DirectionalCone {
     const cached = this.coneCache.get(focusIdx);
     if (cached) {
@@ -733,7 +616,6 @@ export class LeanBloomSceneController {
     }
     return cone;
   }
-
   private putFocusGeoCache(focusIdx: number, entry: FocusGeoEntry) {
     this.focusGeoCache.delete(focusIdx);
     this.focusGeoCache.set(focusIdx, entry);
@@ -744,13 +626,7 @@ export class LeanBloomSceneController {
       const curBead = this.beadPoints?.geometry;
       for (const [k, v] of this.focusGeoCache) {
         if (k === focusIdx) continue;
-        if (
-          (v.upGeo && v.upGeo === curUp) ||
-          (v.downGeo && v.downGeo === curDown) ||
-          (v.beadGeo && v.beadGeo === curBead)
-        ) {
-          continue;
-        }
+        if ((v.upGeo && v.upGeo === curUp) || (v.downGeo && v.downGeo === curDown) || (v.beadGeo && v.beadGeo === curBead)) continue;
         evictKey = k;
         break;
       }
@@ -762,7 +638,6 @@ export class LeanBloomSceneController {
       evicted?.beadGeo?.dispose();
     }
   }
-
   private initRippleRing() {
     const segs = 48;
     const pts: number[] = [];
@@ -772,17 +647,11 @@ export class LeanBloomSceneController {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-    this.rippleMat = new THREE.LineBasicMaterial({
-      color: this.theme === "dark" ? 0xeef1f5 : 0x1d232b,
-      transparent: true,
-      opacity: 0.48,
-      depthWrite: false,
-    });
+    this.rippleMat = new THREE.LineBasicMaterial({ color: this.theme === "dark" ? 0xeef1f5 : 0x1d232b, transparent: true, opacity: 0.48, depthWrite: false });
     this.rippleRing = new THREE.LineLoop(geo, this.rippleMat);
     this.rippleRing.visible = false;
     this.rippleRing.renderOrder = 4;
     this.scene.add(this.rippleRing);
-
     const launchSegs = 96;
     const launchPts: number[] = [];
     for (let i = 0; i < launchSegs; i++) {
@@ -791,18 +660,12 @@ export class LeanBloomSceneController {
     }
     const launchGeo = new THREE.BufferGeometry();
     launchGeo.setAttribute("position", new THREE.Float32BufferAttribute(launchPts, 3));
-    this.launchRingMat = new THREE.LineBasicMaterial({
-      color: this.theme === "dark" ? 0xdfa55b : 0xa6632a,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    });
+    this.launchRingMat = new THREE.LineBasicMaterial({ color: this.theme === "dark" ? 0xdfa55b : 0xa6632a, transparent: true, opacity: 0, depthWrite: false });
     this.launchRing = new THREE.LineLoop(launchGeo, this.launchRingMat);
     this.launchRing.visible = false;
     this.launchRing.renderOrder = 3;
     this.scene.add(this.launchRing);
   }
-
   private disposeObj(obj: THREE.Object3D | null) {
     if (!obj) return;
     this.scene.remove(obj);
@@ -813,7 +676,6 @@ export class LeanBloomSceneController {
       else if (mat) mat.dispose();
     });
   }
-
   private clearGroup(group: THREE.Group) {
     while (group.children.length > 0) {
       const child = group.children[0]!;
@@ -824,14 +686,12 @@ export class LeanBloomSceneController {
       else if (mat) mat.dispose();
     }
   }
-
   private rebuildGuides() {
     this.clearGroup(this.guideGroup);
     const { outerRadius, minY, maxY, sectors } = this.layout;
     const baseY = minY - 4;
     const guideColor = this.theme === "dark" ? 0xeef1f5 : 0x1d232b;
-
-    [0.36, 0.70, 1.0].forEach((f, idx) => {
+    [0.36, 0.7, 1.0].forEach((f, idx) => {
       const r = outerRadius * f;
       const segs = 96;
       const pts: number[] = [];
@@ -841,15 +701,9 @@ export class LeanBloomSceneController {
       }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-      const mat = new THREE.LineBasicMaterial({
-        color: guideColor,
-        transparent: true,
-        opacity: idx === 1 ? 0.085 : 0.055,
-        depthWrite: false,
-      });
+      const mat = new THREE.LineBasicMaterial({ color: guideColor, transparent: true, opacity: idx === 1 ? 0.085 : 0.055, depthWrite: false });
       this.guideGroup.add(new THREE.LineLoop(geo, mat));
     });
-
     const segPos: number[] = [];
     if (sectors.length > 1) {
       for (const s of sectors) {
@@ -863,26 +717,14 @@ export class LeanBloomSceneController {
     segPos.push(0, baseY, 0, 0, maxY + 10, 0);
     const divGeo = new THREE.BufferGeometry();
     divGeo.setAttribute("position", new THREE.Float32BufferAttribute(segPos, 3));
-    const divMat = new THREE.LineBasicMaterial({
-      color: guideColor,
-      transparent: true,
-      opacity: this.theme === "dark" ? 0.075 : 0.065,
-      depthWrite: false,
-    });
+    const divMat = new THREE.LineBasicMaterial({ color: guideColor, transparent: true, opacity: this.theme === "dark" ? 0.075 : 0.065, depthWrite: false });
     this.guideGroup.add(new THREE.LineSegments(divGeo, divMat));
-
     if (this.launchRing && this.launchRingMat) {
       this.launchRing.position.set(0, baseY, 0);
       this.launchRingMat.color.setHex(this.theme === "dark" ? 0xdfa55b : 0xa6632a);
     }
   }
-
-  private createSilkMaterial(
-    baseHex: number,
-    pulseHex: number,
-    baseAlpha: number,
-    pulseAlpha: number,
-  ): THREE.ShaderMaterial {
+  private createSilkMaterial(baseHex: number, pulseHex: number, baseAlpha: number, pulseAlpha: number): THREE.ShaderMaterial {
     return new THREE.ShaderMaterial({
       vertexShader: SILK_FLOW_VS,
       fragmentShader: SILK_FLOW_FS,
@@ -900,7 +742,6 @@ export class LeanBloomSceneController {
       blending: THREE.NormalBlending,
     });
   }
-
   private rebuildGeometry() {
     this.disposeObj(this.nodePoints);
     this.nodePoints = null;
@@ -908,18 +749,14 @@ export class LeanBloomSceneController {
     this.disposeObj(this.idleLines);
     this.idleLines = null;
     this.idleLineMat = null;
-
     this.rebuildGuides();
-
     const { nodes, edges, outerRadius } = this.layout;
     this.controls.minDistance = Math.max(44, outerRadius * 0.36);
     this.controls.maxDistance = Math.max(520, outerRadius * 4.4);
-
     if (nodes.length === 0) {
       this.rebuildFocusGeometry();
       return;
     }
-
     const pos = new Float32Array(nodes.length * 3);
     const col = new Float32Array(nodes.length * 3);
     const size = new Float32Array(nodes.length);
@@ -927,7 +764,6 @@ export class LeanBloomSceneController {
     const depthNorm = new Float32Array(nodes.length);
     const emphasis = new Float32Array(nodes.length);
     const isolated = new Float32Array(nodes.length);
-
     for (let i = 0; i < nodes.length; i++) {
       const nd = nodes[i]!;
       pos[i * 3] = nd.x;
@@ -936,7 +772,6 @@ export class LeanBloomSceneController {
       depthNorm[i] = nd.depthNorm;
       isolated[i] = nd.isolated ? 1 : 0;
     }
-
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     geo.setAttribute("aColor", new THREE.BufferAttribute(col, 3));
@@ -945,7 +780,6 @@ export class LeanBloomSceneController {
     geo.setAttribute("aDepthNorm", new THREE.BufferAttribute(depthNorm, 1));
     geo.setAttribute("aEmphasis", new THREE.BufferAttribute(emphasis, 1));
     geo.setAttribute("aIsolated", new THREE.BufferAttribute(isolated, 1));
-
     const isDark = this.theme === "dark";
     this.nodeMat = new THREE.ShaderMaterial({
       vertexShader: POINT_VS,
@@ -962,45 +796,28 @@ export class LeanBloomSceneController {
       depthWrite: false,
       blending: THREE.NormalBlending,
     });
-
     this.nodePoints = new THREE.Points(geo, this.nodeMat);
     this.nodePoints.renderOrder = 6;
     this.scene.add(this.nodePoints);
-
     // Build GPU traveling-wave backbone silk filaments
-    this.idleCurves = edges
-      .filter(e => e.backbone)
-      .map((e, i) => buildCurveSpec(nodes[e.fromIndex]!, nodes[e.toIndex]!, e, "idle", i + 1, 5));
-
+    this.idleCurves = edges.filter(e => e.backbone).map((e, i) => buildCurveSpec(nodes[e.fromIndex]!, nodes[e.toIndex]!, e, "idle", i + 1, 5));
     const idleGeo = buildSilkFlowGeometry(this.idleCurves);
-    this.idleLineMat = this.createSilkMaterial(
-      isDark ? 0x8ea9c2 : 0x455b6e,
-      isDark ? 0xbce8ff : 0x1d5b7a,
-      this.idleBaseAlpha(),
-      this.idlePulseAlpha(),
-    );
+    this.idleLineMat = this.createSilkMaterial(isDark ? 0x8ea9c2 : 0x455b6e, isDark ? 0xbce8ff : 0x1d5b7a, this.idleBaseAlpha(), this.idlePulseAlpha());
     this.idleLines = new THREE.LineSegments(idleGeo, this.idleLineMat);
     this.idleLines.renderOrder = 1;
     this.scene.add(this.idleLines);
-
     this.idleBeadGeo?.dispose();
-    this.idleBeadGeo =
-      !this.reducedMotion && this.idleCurves.length > 0
-        ? buildCascadeBeadGeometry(this.idleCurves, isDark, false)
-        : null;
-
+    this.idleBeadGeo = !this.reducedMotion && this.idleCurves.length > 0 ? buildCascadeBeadGeometry(this.idleCurves, isDark, false) : null;
     this.clearFocusGeoCache();
     this.coneCache.clear();
     const cone = this.activeFocusCone();
     this.refreshNodeAttributes(cone);
     this.rebuildFocusGeometry(cone, true);
   }
-
   private activeFocusCone(): DirectionalCone | null {
     const focusIdx = this.activeFocusIndex();
     return focusIdx !== null ? this.getCone(focusIdx) : null;
   }
-
   private syncFocusThemeUniforms() {
     const isDark = this.theme === "dark";
     if (this.upLineMat) {
@@ -1012,7 +829,7 @@ export class LeanBloomSceneController {
     if (this.downLineMat) {
       this.downLineMat.uniforms.uBaseColor.value.setHex(isDark ? 0x4a9e8b : 0x2f7d6d, THREE.LinearSRGBColorSpace);
       this.downLineMat.uniforms.uPulseColor.value.setHex(isDark ? 0xa5ecd9 : 0x1a6354, THREE.LinearSRGBColorSpace);
-      this.downLineMat.uniforms.uBaseAlpha.value = isDark ? 0.40 : 0.38;
+      this.downLineMat.uniforms.uBaseAlpha.value = isDark ? 0.4 : 0.38;
       this.downLineMat.uniforms.uPulseAlpha.value = isDark ? 0.64 : 0.58;
     }
     if (this.beadMat) {
@@ -1024,12 +841,10 @@ export class LeanBloomSceneController {
       }
     }
   }
-
   private pointScaleFactor(): number {
     const n = this.layout.nodes.length;
     return n > 700 ? 2550 : n > 280 ? 2950 : 3500;
   }
-
   private idleBaseAlpha(): number {
     const n = this.layout.nodes.length;
     const hasFocus = this.selectedId !== null || this.hoveredIndex !== null;
@@ -1038,13 +853,11 @@ export class LeanBloomSceneController {
     if (n > 180) return this.theme === "dark" ? 0.095 : 0.082;
     return this.theme === "dark" ? 0.13 : 0.11;
   }
-
   private idlePulseAlpha(): number {
     const hasFocus = this.selectedId !== null || this.hoveredIndex !== null;
     if (hasFocus) return 0.032;
     return this.theme === "dark" ? 0.72 : 0.56;
   }
-
   private activeFocusIndex(): number | null {
     if (this.hoveredIndex !== null) return this.hoveredIndex;
     if (this.selectedId !== null) {
@@ -1053,7 +866,6 @@ export class LeanBloomSceneController {
     }
     return null;
   }
-
   private refreshNodeAttributes(coneInput?: DirectionalCone | null) {
     if (!this.nodePoints) return;
     const geo = this.nodePoints.geometry;
@@ -1061,42 +873,31 @@ export class LeanBloomSceneController {
     const sizeAttr = geo.getAttribute("aSize") as THREE.BufferAttribute;
     const alphaAttr = geo.getAttribute("aAlpha") as THREE.BufferAttribute;
     const emphAttr = geo.getAttribute("aEmphasis") as THREE.BufferAttribute;
-
     const { nodes } = this.layout;
     const dense = nodes.length > 320;
     const focusIdx = this.activeFocusIndex();
     const cone = coneInput !== undefined ? coneInput : focusIdx !== null ? this.getCone(focusIdx) : null;
     const searchSet = this.searchMatchIds;
-
     for (let i = 0; i < nodes.length; i++) {
       const nd = nodes[i]!;
       const [r, g, b] = resolveLeanNodeRgb(nd, this.colorMode, this.theme);
       colAttr.setXYZ(i, r, g, b);
-
       const isFocus = focusIdx === i;
       const inCone = !cone || isFocus || cone.upstreamNodes.has(i) || cone.downstreamNodes.has(i);
       const inSearch = !searchSet || searchSet.has(nd.id);
       const isHub = nd.hubScore > 0.84;
-
       const baseSize = dense ? 1.2 : 1.65;
       sizeAttr.setX(i, baseSize + nd.sizeWeight * (dense ? 1.75 : 2.15) + (isFocus ? 1.65 : 0));
-
-      let a = nd.isolated ? 0.44 : 0.90;
-      if (searchSet) {
-        a = inSearch ? 0.96 : 0.14;
-      }
-      if (focusIdx !== null) {
-        a = isFocus ? 1 : inCone ? Math.min(0.96, a * 1.05) : 0.12;
-      }
+      let a = nd.isolated ? 0.44 : 0.9;
+      if (searchSet) a = inSearch ? 0.96 : 0.14;
+      if (focusIdx !== null) a = isFocus ? 1 : inCone ? Math.min(0.96, a * 1.05) : 0.12;
       alphaAttr.setX(i, a);
       emphAttr.setX(i, isFocus ? 2 : isHub && inCone && inSearch ? 1 : 0);
     }
-
     colAttr.needsUpdate = true;
     sizeAttr.needsUpdate = true;
     alphaAttr.needsUpdate = true;
     emphAttr.needsUpdate = true;
-
     if (this.idleLineMat) {
       const isDark = this.theme === "dark";
       this.idleLineMat.uniforms.uBaseColor.value.setHex(isDark ? 0x8ea9c2 : 0x455b6e, THREE.LinearSRGBColorSpace);
@@ -1109,15 +910,12 @@ export class LeanBloomSceneController {
       this.nodeMat.uniforms.uScaleFactor.value = this.pointScaleFactor();
     }
   }
-
   private rebuildFocusGeometry(coneInput?: DirectionalCone | null, force = false) {
     const { nodes } = this.layout;
     const focusIdx = this.activeFocusIndex();
     const isDark = this.theme === "dark";
-
     if (!force && this.appliedFocusIdx === focusIdx) return;
     this.appliedFocusIdx = focusIdx;
-
     if (focusIdx !== null) {
       let entry = this.focusGeoCache.get(focusIdx);
       if (entry) {
@@ -1143,7 +941,6 @@ export class LeanBloomSceneController {
         };
         this.putFocusGeoCache(focusIdx, entry);
       }
-
       if (this.upLines) {
         if (entry.upGeo) {
           this.upLines.geometry = entry.upGeo;
@@ -1184,7 +981,6 @@ export class LeanBloomSceneController {
         }
       }
     }
-
     if (this.rippleRing && this.rippleMat) {
       if (focusIdx !== null && nodes[focusIdx]) {
         const nd = nodes[focusIdx]!;
@@ -1196,21 +992,15 @@ export class LeanBloomSceneController {
       }
     }
   }
-
   private applyFocusUpdate() {
     const focusIdx = this.activeFocusIndex();
     const cone = focusIdx !== null ? this.getCone(focusIdx) : null;
     this.refreshNodeAttributes(cone);
     this.rebuildFocusGeometry(cone);
   }
-
   public exportView(): LeanCameraPose {
-    return {
-      pos: [this.camera.position.x, this.camera.position.y, this.camera.position.z],
-      target: [this.controls.target.x, this.controls.target.y, this.controls.target.z],
-    };
+    return { pos: [this.camera.position.x, this.camera.position.y, this.camera.position.z], target: [this.controls.target.x, this.controls.target.y, this.controls.target.z] };
   }
-
   public restoreView(pose: LeanCameraPose) {
     this.fly = null;
     this.camera.position.set(pose.pos[0], pose.pos[1], pose.pos[2]);
@@ -1221,13 +1011,11 @@ export class LeanBloomSceneController {
     this.lastCamKey = "";
     this.hitsDirty = true;
   }
-
   public requestOverlaySync() {
     if (this.disposed) return;
     this.lastCamKey = "";
     this.projectOverlays();
   }
-
   private defaultCameraPose(): { pos: THREE.Vector3; target: THREE.Vector3 } {
     const r = this.layout.outerRadius;
     const midY = (this.layout.minY + this.layout.maxY) * 0.42;
@@ -1235,23 +1023,17 @@ export class LeanBloomSceneController {
     const dist = r * (portrait ? 3.55 : 2.82);
     const elev = 0.64;
     return {
-      pos: new THREE.Vector3(
-        Math.sin(0.52) * Math.cos(elev) * dist,
-        midY + Math.sin(elev) * dist,
-        Math.cos(0.52) * Math.cos(elev) * dist,
-      ),
+      pos: new THREE.Vector3(Math.sin(0.52) * Math.cos(elev) * dist, midY + Math.sin(elev) * dist, Math.cos(0.52) * Math.cos(elev) * dist),
       // Lift the projected dome and launch ring cleanly above the bottom telemetry dock
       target: new THREE.Vector3(0, midY - r * 0.16, 0),
     };
   }
-
   private placeCameraImmediate() {
     const pose = this.defaultCameraPose();
     this.camera.position.copy(pose.pos);
     this.controls.target.copy(pose.target);
     this.controls.update();
   }
-
   public resetCamera() {
     const pose = this.defaultCameraPose();
     if (this.reducedMotion) {
@@ -1259,16 +1041,8 @@ export class LeanBloomSceneController {
       this.placeCameraImmediate();
       return;
     }
-    this.fly = {
-      startTs: performance.now(),
-      duration: 620,
-      fromPos: this.camera.position.clone(),
-      toPos: pose.pos,
-      fromTarget: this.controls.target.clone(),
-      toTarget: pose.target,
-    };
+    this.fly = { startTs: performance.now(), duration: 620, fromPos: this.camera.position.clone(), toPos: pose.pos, fromTarget: this.controls.target.clone(), toTarget: pose.target };
   }
-
   public focusModule(modId: string, inspectorOpen = true) {
     const idx = this.layout.nodeIndexById.get(modId);
     if (idx === undefined) return;
@@ -1289,23 +1063,13 @@ export class LeanBloomSceneController {
       this.controls.update();
       return;
     }
-    this.fly = {
-      startTs: performance.now(),
-      duration: 680,
-      fromPos: this.camera.position.clone(),
-      toPos,
-      fromTarget: this.controls.target.clone(),
-      toTarget: target,
-    };
+    this.fly = { startTs: performance.now(), duration: 680, fromPos: this.camera.position.clone(), toPos, fromTarget: this.controls.target.clone(), toTarget: target };
   }
-
   public setLayout(next: LeanBloomLayout) {
     if (this.layout === next) return;
     this.layout = next;
     this.fly = null;
-    if (this.selectedId && !next.nodeIndexById.has(this.selectedId)) {
-      this.selectedId = null;
-    }
+    if (this.selectedId && !next.nodeIndexById.has(this.selectedId)) this.selectedId = null;
     if (this.hoveredIndex !== null) {
       this.hoveredIndex = null;
       this.callbacks.onHoverChange(null);
@@ -1317,7 +1081,6 @@ export class LeanBloomSceneController {
     this.rebuildGeometry();
     this.placeCameraImmediate();
   }
-
   public setTheme(next: ThemeMode) {
     if (this.theme === next) return;
     this.theme = next;
@@ -1332,32 +1095,25 @@ export class LeanBloomSceneController {
     this.syncFocusThemeUniforms();
     this.clearFocusGeoCache();
     this.idleBeadGeo?.dispose();
-    this.idleBeadGeo =
-      !this.reducedMotion && this.idleCurves.length > 0
-        ? buildCascadeBeadGeometry(this.idleCurves, isDark, false)
-        : null;
+    this.idleBeadGeo = !this.reducedMotion && this.idleCurves.length > 0 ? buildCascadeBeadGeometry(this.idleCurves, isDark, false) : null;
     const cone = this.activeFocusCone();
     this.refreshNodeAttributes(cone);
     this.rebuildFocusGeometry(cone, true);
   }
-
   public setColorMode(next: LeanColorMode) {
     if (this.colorMode === next) return;
     this.colorMode = next;
     this.refreshNodeAttributes();
   }
-
   public setSelectedId(id: string | null) {
     if (this.selectedId === id) return;
     this.selectedId = id;
     this.applyFocusUpdate();
   }
-
   public setSearchMatchIds(ids: Set<string> | null) {
     this.searchMatchIds = ids;
     this.refreshNodeAttributes();
   }
-
   public resize() {
     if (this.disposed) return;
     const w = this.host.clientWidth || 800;
@@ -1373,7 +1129,6 @@ export class LeanBloomSceneController {
     this.lastCamKey = "";
     this.hitsDirty = true;
   }
-
   private ensureScreenHits() {
     if (!this.hitsDirty) return;
     this.hitsDirty = false;
@@ -1389,15 +1144,9 @@ export class LeanBloomSceneController {
       const sx = (this.tmpProj.x * 0.5 + 0.5) * w;
       const sy = (0.5 - this.tmpProj.y * 0.5) * h;
       if (sx < -24 || sx > w + 24 || sy < -24 || sy > h + 24) continue;
-      this.screenHits.push({
-        index: i,
-        x: sx,
-        y: sy,
-        r: hitDense ? 8 + nd.sizeWeight * 6 : 11 + nd.sizeWeight * 7,
-      });
+      this.screenHits.push({ index: i, x: sx, y: sy, r: hitDense ? 8 + nd.sizeWeight * 6 : 11 + nd.sizeWeight * 7 });
     }
   }
-
   private pickAt(clientX: number, clientY: number): { index: number; x: number; y: number } | null {
     this.ensureScreenHits();
     const rect = this.domRect ?? (this.domRect = this.renderer.domElement.getBoundingClientRect());
@@ -1406,27 +1155,18 @@ export class LeanBloomSceneController {
     let best: { index: number; x: number; y: number; dist: number } | null = null;
     for (const hit of this.screenHits) {
       const d = Math.hypot(mx - hit.x, my - hit.y);
-      if (d <= hit.r && (!best || d < best.dist)) {
-        best = { index: hit.index, x: hit.x, y: hit.y, dist: d };
-      }
+      if (d <= hit.r && (!best || d < best.dist)) best = { index: hit.index, x: hit.x, y: hit.y, dist: d };
     }
     return best ? { index: best.index, x: best.x, y: best.y } : null;
   }
-
-  private onPointerEnter = () => {
-    this.domRect = this.renderer.domElement.getBoundingClientRect();
-  };
-
+  private onPointerEnter = () => { this.domRect = this.renderer.domElement.getBoundingClientRect(); };
   private onPointerDown = (e: PointerEvent) => {
     this.domRect = this.renderer.domElement.getBoundingClientRect();
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
     this.pointerMoved = false;
   };
-
   private onPointerMove = (e: PointerEvent) => {
-    if (Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) > 6) {
-      this.pointerMoved = true;
-    }
+    if (Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) > 6) this.pointerMoved = true;
     if (this.isDragging) return;
     const hit = this.pickAt(e.clientX, e.clientY);
     const nextIdx = hit ? hit.index : null;
@@ -1436,11 +1176,8 @@ export class LeanBloomSceneController {
       this.applyFocusUpdate();
       this.callbacks.onHoverChange(nextIdx !== null ? this.layout.nodes[nextIdx] || null : null);
     }
-    if (hit) {
-      this.callbacks.onHoverMove(hit.x, hit.y);
-    }
+    if (hit) this.callbacks.onHoverMove(hit.x, hit.y);
   };
-
   private onPointerUp = (e: PointerEvent) => {
     if (this.pointerMoved) return;
     const hit = this.pickAt(e.clientX, e.clientY);
@@ -1450,48 +1187,33 @@ export class LeanBloomSceneController {
       this.callbacks.onSelect(null);
     }
   };
-
-  private onPointerLeave = () => {
-    if (this.hoveredIndex !== null) {
-      this.hoveredIndex = null;
-      this.applyFocusUpdate();
-      this.callbacks.onHoverChange(null);
-    }
-  };
-
+  private onPointerLeave = () => { if (this.hoveredIndex !== null) { this.hoveredIndex = null; this.applyFocusUpdate(); this.callbacks.onHoverChange(null); } };
   private syncWaveUniforms(mat: THREE.ShaderMaterial | null, w1: number, w2: number) {
     if (!mat) return;
     mat.uniforms.uWave1.value = w1;
     mat.uniforms.uWave2.value = w2;
   }
-
   private tick = (now: number) => {
     if (this.disposed || document.hidden || this.suspended) {
       this.rafId = 0;
       return;
     }
     this.rafId = requestAnimationFrame(this.tick);
-
     const dt = this.lastTickTs > 0 ? Math.min(0.05, Math.max(0.001, (now - this.lastTickTs) * 0.001)) : 1 / 60;
     this.lastTickTs = now;
-
     if (this.reveal < 1) {
       this.reveal = Math.min(1, (now - this.startTs) / 850);
       if (this.nodeMat) this.nodeMat.uniforms.uReveal.value = this.reveal;
     }
-
     // Two slower, continuously overlapping staggered waves: a new volley launches from D0 before the previous reaches the crown
     const elapsedSec = (now - this.startTs) * 0.001;
     const isFocused = this.selectedId !== null || this.hoveredIndex !== null;
-    const pulseState = this.reducedMotion
-      ? { w1: -1, w2: -1, launchFrac: -1 }
-      : computePulseWaves(elapsedSec, isFocused ? TRAVEL_FOCUS_SEC : TRAVEL_OVERVIEW_SEC);
+    const pulseState = this.reducedMotion ? { w1: -1, w2: -1, launchFrac: -1 } : computePulseWaves(elapsedSec, isFocused ? TRAVEL_FOCUS_SEC : TRAVEL_OVERVIEW_SEC);
     this.syncWaveUniforms(this.nodeMat, pulseState.w1, pulseState.w2);
     this.syncWaveUniforms(this.idleLineMat, pulseState.w1, pulseState.w2);
     this.syncWaveUniforms(this.upLineMat, pulseState.w1, pulseState.w2);
     this.syncWaveUniforms(this.downLineMat, pulseState.w1, pulseState.w2);
     this.syncWaveUniforms(this.beadMat, pulseState.w1, pulseState.w2);
-
     if (this.launchRing && this.launchRingMat) {
       if (!this.reducedMotion && !isFocused && pulseState.launchFrac >= 0) {
         const easeOut = 1 - (1 - pulseState.launchFrac) * (1 - pulseState.launchFrac);
@@ -1504,26 +1226,18 @@ export class LeanBloomSceneController {
         this.launchRing.visible = false;
       }
     }
-
     if (this.fly) {
       const t = Math.min(1, (now - this.fly.startTs) / this.fly.duration);
       const ease = 1 - Math.pow(1 - t, 3);
       this.camera.position.lerpVectors(this.fly.fromPos, this.fly.toPos, ease);
       this.controls.target.lerpVectors(this.fly.fromTarget, this.fly.toTarget, ease);
       if (t >= 1) this.fly = null;
-    } else if (
-      !this.reducedMotion &&
-      !this.isDragging &&
-      this.hoveredIndex === null &&
-      this.selectedId === null
-    ) {
+    } else if (!this.reducedMotion && !this.isDragging && this.hoveredIndex === null && this.selectedId === null) {
       this.tmpOffset.copy(this.camera.position).sub(this.controls.target);
       this.tmpOffset.applyAxisAngle(THREE.Object3D.DEFAULT_UP, 0.0168 * dt);
       this.camera.position.copy(this.controls.target).add(this.tmpOffset);
     }
-
     this.controls.update();
-
     if (this.rippleRing && this.rippleRing.visible && this.rippleMat) {
       if (this.reducedMotion) {
         this.rippleRing.scale.setScalar(8);
@@ -1534,21 +1248,17 @@ export class LeanBloomSceneController {
         this.rippleMat.opacity = (1 - pulse) * 0.48;
       }
     }
-
     this.renderer.render(this.scene, this.camera);
     this.projectOverlays();
   };
-
   private projectOverlays() {
     const w = this.host.clientWidth || 800;
     const h = this.host.clientHeight || 600;
     const nodes = this.layout.nodes;
-
     const camKey = `${Math.round(this.camera.position.x * 2)},${Math.round(this.camera.position.y * 2)},${Math.round(this.camera.position.z * 2)},${w}x${h},${this.selectedId || ""},${this.hoveredIndex ?? ""}`;
     if (camKey === this.lastCamKey) return;
     this.lastCamKey = camKey;
     this.hitsDirty = true;
-
     const candidateIndices = new Set<number>(this.layout.landmarkIndices);
     if (this.selectedId !== null) {
       const si = this.layout.nodeIndexById.get(this.selectedId);
@@ -1560,18 +1270,13 @@ export class LeanBloomSceneController {
       if (!nd) continue;
       this.tmpProj.set(nd.x, nd.y, nd.z).project(this.camera);
       if (this.tmpProj.z < -1 || this.tmpProj.z > 1) continue;
-      landmarks.push({
-        node: nd,
-        x: (this.tmpProj.x * 0.5 + 0.5) * w,
-        y: (0.5 - this.tmpProj.y * 0.5) * h,
-      });
+      landmarks.push({ node: nd, x: (this.tmpProj.x * 0.5 + 0.5) * w, y: (0.5 - this.tmpProj.y * 0.5) * h });
     }
     landmarks.sort((a, b) => {
       const aSel = a.node.id === this.selectedId ? 1 : 0;
       const bSel = b.node.id === this.selectedId ? 1 : 0;
       return bSel - aSel || b.node.hubScore - a.node.hubScore;
     });
-
     const sectors: LeanProjectedSector[] = [];
     const dist = this.camera.position.distanceTo(this.controls.target);
     if (dist > this.layout.outerRadius * 1.15 && this.layout.sectors.length > 1) {
@@ -1581,17 +1286,11 @@ export class LeanBloomSceneController {
         if (s.key === "其他") continue;
         this.tmpProj.set(Math.cos(s.midAngle) * tagR, baseY, Math.sin(s.midAngle) * tagR).project(this.camera);
         if (this.tmpProj.z < -1 || this.tmpProj.z > 1) continue;
-        sectors.push({
-          key: s.key,
-          x: (this.tmpProj.x * 0.5 + 0.5) * w,
-          y: (0.5 - this.tmpProj.y * 0.5) * h,
-        });
+        sectors.push({ key: s.key, x: (this.tmpProj.x * 0.5 + 0.5) * w, y: (0.5 - this.tmpProj.y * 0.5) * h });
       }
     }
-
     this.callbacks.onOverlayFrame({ width: w, height: h, landmarks, sectors });
   }
-
   public dispose() {
     this.disposed = true;
     document.removeEventListener("visibilitychange", this.onVisibilityChange);

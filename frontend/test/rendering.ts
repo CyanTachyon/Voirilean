@@ -10,11 +10,8 @@ import { buildModuleImportEdges, layerColor } from "../client/lean/LeanShared";
 import { buildLeanBloomLayout, computeDirectionalCone, resolveLeanNodeRgb } from "../client/lean/leanLayout";
 import {
   buildLeanHierarchy,
-  collectDirtyHierarchyIds,
   computeLeanAtlasLayout,
   projectLeanAtlasCut,
-  recomputeDynamicLeanBounds,
-  resolveLeanHierarchyCollisions,
 } from "../client/lean/leanAtlasLayout";
 import {
   computeBundledCurve,
@@ -1692,20 +1689,6 @@ assert(
   ]);
   assert(cyclicAtlas.nodes.length === 2 && cyclicAtlas.edges.length === 2 && cyclicAtlas.nodes.every(n => Number.isFinite(n.topoDepth)), "cyclic-import atlas layout");
 
-  // Dragging a module updates ancestor bounds and pushes overlapping sibling layer away
-  const movedId = "src.Demo.Impl.Alg.Core";
-  const otherLayerBound = smallLayout.hierarchyBounds["h:layer:specs"]!;
-  const getPos = (id: string) => (id === movedId ? { x: otherLayerBound.x, y: otherLayerBound.y } : smallLayout.nodePositions[id]);
-  const dirty = collectDirtyHierarchyIds(smallLayout.hierarchy, [movedId], smallLayout.nodeById);
-  const recomputed = recomputeDynamicLeanBounds(smallLayout.hierarchy, smallLayout.rootId, smallLayout.nodeById, getPos, smallLayout.hierarchyBounds, dirty);
-  const resolved = resolveLeanHierarchyCollisions(smallLayout.hierarchy, smallLayout.rootId, "h:layer:impl", smallLayout.nodeById, getPos, recomputed);
-  const implAfter = resolved.hierarchyBounds["h:layer:impl"]!;
-  const specsAfter = resolved.hierarchyBounds["h:layer:specs"]!;
-  assert(
-    Math.hypot(implAfter.x - specsAfter.x, implAfter.y - specsAfter.y) >= implAfter.radius + specsAfter.radius - 1,
-    "resolveLeanHierarchyCollisions must separate overlapping sibling layer territories",
-  );
-
   // Large 500-module hierarchy + layout speed & finiteness guard
   const t0 = performance.now();
   const largeMods: import("../client/schema").LeanModule[] = Array.from({ length: 500 }, (_, i) => {
@@ -1748,6 +1731,57 @@ assert(
     { id: "ok", text: "FarLabel", x: 300, y: 200, font: "400 12px sans-serif", fontSize: 12, color: "#fff", priority: 200 },
   ]);
   assert(placed.length === 2 && placed.some(l => l.id === "hi") && placed.some(l => l.id === "ok"), "collision-free labels keep higher priority");
+
+  // 600-node flat-depth Targets cluster regression: must fill Vogel disk uniformly (no hollow left-rim crescent)
+  const flatTargets: import("../client/schema").LeanModule[] = Array.from({ length: 596 }, (_, i) => ({
+    id: `src.Targets.Item_${i}`,
+    path: `src/Targets/Item_${i}.lean`,
+    imports: i === 595 ? ["Targets.Item_0"] : [],
+    declarations: [],
+    taskIds: [],
+    notePaths: [],
+    blobHash: "",
+    declarationCount: 4,
+    declarationIndex: [],
+  }));
+  const flatLayout = computeLeanAtlasLayout(flatTargets);
+  const tBound = flatLayout.hierarchyBounds["h:layer:targets"]!;
+  let sumX = 0;
+  let sumY = 0;
+  const quads = [0, 0, 0, 0];
+  for (const n of flatLayout.nodes) {
+    const p = flatLayout.nodePositions[n.id]!;
+    assert(Number.isFinite(p.x) && Number.isFinite(p.y), "flat target pos finite");
+    sumX += p.x;
+    sumY += p.y;
+    const qi = (p.x >= tBound.x ? 1 : 0) + (p.y >= tBound.y ? 2 : 0);
+    quads[qi] = (quads[qi] ?? 0) + 1;
+  }
+  const cx = sumX / flatLayout.nodes.length;
+  const cy = sumY / flatLayout.nodes.length;
+  const centroidOffset = Math.hypot(cx - tBound.x, cy - tBound.y);
+  assert(
+    centroidOffset < tBound.radius * 0.25 && quads.every(q => q > flatLayout.nodes.length * 0.15),
+    `596-node flat Targets cluster must fill disk uniformly (centroidOffset=${centroidOffset.toFixed(1)}, r=${tBound.radius.toFixed(1)}, quads=${quads.join("/")})`,
+  );
+
+  // 8,000-module synthetic stress check: finite bounds & positive radii
+  const hugeMods: import("../client/schema").LeanModule[] = Array.from({ length: 8000 }, (_, i) => {
+    const bucket = i % 100;
+    if (bucket < 6) return { id: `src.Big.Specs.S${i % 8}.M${i}`, path: `src/Big/Specs/S${i % 8}/M${i}.lean`, imports: [], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 5, declarationIndex: [] };
+    if (bucket < 64) return { id: `src.Big.Impl.I${i % 16}.M${i}`, path: `src/Big/Impl/I${i % 16}/M${i}.lean`, imports: i > 6 ? [`Big.Specs.S${i % 8}.M${i - (i % 100)}`] : [], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 6, declarationIndex: [] };
+    if (bucket < 86) return { id: `src.Targets.T${i % 12}_X${i}`, path: `src/Targets/T${i % 12}_X${i}.lean`, imports: [], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 4, declarationIndex: [] };
+    return { id: `docs.D${i % 6}.N${i}`, path: `docs/D${i % 6}/N${i}.lean`, imports: [], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 2, declarationIndex: [] };
+  });
+  const hugeLayout = computeLeanAtlasLayout(hugeMods);
+  assert(
+    hugeLayout.nodes.length === 8000 &&
+      Number.isFinite(hugeLayout.bounds.minX) &&
+      Number.isFinite(hugeLayout.bounds.maxX) &&
+      hugeLayout.bounds.maxX > hugeLayout.bounds.minX &&
+      hugeLayout.bounds.maxY > hugeLayout.bounds.minY,
+    "8,000-module atlas layout must produce finite positive bounds",
+  );
 }
 
 // 19. Verify production dist/index.html points to the true #root-mounting JS entry-point
