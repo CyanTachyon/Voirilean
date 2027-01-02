@@ -234,6 +234,9 @@ class LeanExecutor(
                             key = "sync_cache",
                             status = "running",
                             detail = "本地种子命中 ($seedInfo)",
+                            progressCurrent = seedRes.matchedModules.toLong(),
+                            progressTotal = seedRes.seedModules.toLong(),
+                            progressUnit = "modules",
                         ),
                     )
                 } else {
