@@ -313,13 +313,12 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
 
     suspend fun updateConfig(id: WorkerNodeId, req: UpdateWorkerConfigRequest): WorkerNodeRecord? = query {
         val hasChange = listOf(
-            req.label, req.configuredSlots, req.trusted, req.allowDiagnostic, req.allowTypecheck, req.allowAcceptance, req.preferRemoteForDiagnostic, req.enabled,
+            req.configuredSlots, req.trusted, req.allowDiagnostic, req.allowTypecheck, req.allowAcceptance, req.preferRemoteForDiagnostic, req.enabled,
             req.allowAgentSandbox, req.agentSandboxSlots, req.agentSandboxMemoryMb, req.agentSandboxCpuCores, req.agentSandboxPidsLimit,
             req.capacity,
         ).any { it != null }
         if (hasChange) {
             update({ table.id eq id }) {
-                req.label?.let { v -> it[table.label] = v }
                 req.configuredSlots?.let { v -> it[table.configuredSlots] = v }
                 req.trusted?.let { v -> it[table.trusted] = v }
                 req.allowDiagnostic?.let { v -> it[table.allowDiagnostic] = v }

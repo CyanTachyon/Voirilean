@@ -1359,15 +1359,14 @@ stateDiagram-v2
 #### 1) `POST /api/workers/{id}/provision` — 手动触发工具链供给
 - `POST /api/workers/{id}/provision`（`ADMIN` 或节点所有者）：指定 `projectId`（或默认全部活跃项目），通过 `JobDispatcher.provisionNode(..., force = true)` 立即重试失败环境并下发 `central.prepare_runtime`（对内置 `central` 节点直接异步调用本地 `ToolchainManager`）。
 
-#### 2) `PATCH /api/workers/{id}` — 统一修改算力节点显示名称、槽位、容量配额、角色与启停
+#### 2) `PATCH /api/workers/{id}` — 统一修改算力节点槽位、容量配额、角色与启停
 - **认证**：JWT Bearer
 - **权限**：
-  - 修改 `label`（1–128 字符面板展示名称）、`configuredSlots` 与 `capacity`（`WorkerCapacityConfig` 算力配额与本地缓存上限）：**节点所有者（`worker.ownerUserId == loginUser.id`）或 `ADMIN`**（其他人返回 `403/2002`；内置 `central` 仅限 `ADMIN`）。
+  - 修改 `configuredSlots` 与 `capacity`（`WorkerCapacityConfig` 算力配额与本地缓存上限）：**节点所有者（`worker.ownerUserId == loginUser.id`）或 `ADMIN`**（其他人返回 `403/2002`；内置 `central` 仅限 `ADMIN`）。
   - 含 `trusted` / `allowDiagnostic` / `allowTypecheck` / `allowAcceptance` / `preferRemoteForDiagnostic` / `enabled` / `allowAgentSandbox` / `agentSandbox*` 任一角色、沙箱或启停字段：**仅 `ADMIN`**。
 - **Request Body**（`UpdateWorkerConfigRequest`，所有字段可选，局部更新）：
 ```json
 {
-  "label": "主力编译机",
   "configuredSlots": 3,
   "capacity": { "memoryFraction": 0.9, "remoteCacheSyncMinGapModules": 5 },
   "trusted": true,
@@ -1378,7 +1377,7 @@ stateDiagram-v2
   "enabled": true
 }
 ```
-  - 校验：`label`（若传入）经 `trim()` 后须为 1–128 字符、`configuredSlots >= 1`、`capacity.validate()`（`memoryFraction` 在 `(0, 1]`，各上限/计数不小于允许最小值，无硬性小上限）；最终 `trusted=false` 时禁止将 `allowTypecheck` 或 `allowAcceptance` 置为 `true`（返回 `400`），显式将 `trusted` 置为 `false` 时自动联动清零 `allowTypecheck` 与 `allowAcceptance`。
+  - 校验：`configuredSlots >= 1`、`capacity.validate()`（`memoryFraction` 在 `(0, 1]`，各上限/计数不小于允许最小值，无硬性小上限）；最终 `trusted=false` 时禁止将 `allowTypecheck` 或 `allowAcceptance` 置为 `true`（返回 `400`），显式将 `trusted` 置为 `false` 时自动联动清零 `allowTypecheck` 与 `allowAcceptance`。
   - 落库后若节点在线，中央立即推送 `central.config_update`（含最新 `capacity`，内置节点与远程 Worker 均即时热更新 `ConfigLoader.activeCapacity`；离线节点在下次重连 `central.welcome` 时自动下发）并广播 `workers_changed` SSE 事件；若节点从停用切为启用且在线则自动触发工具链预热。
 - **Response (`200`)**：`HttpStatus.OK`。
 

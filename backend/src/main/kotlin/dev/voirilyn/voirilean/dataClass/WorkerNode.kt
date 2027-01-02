@@ -83,7 +83,6 @@ data class WorkerNodeRecord(
 
 @Serializable
 data class UpdateWorkerConfigRequest(
-    val label: String? = null,
     val configuredSlots: Int? = null,
     val trusted: Boolean? = null,
     val allowDiagnostic: Boolean? = null,
