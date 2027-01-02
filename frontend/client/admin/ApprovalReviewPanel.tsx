@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { ExternalLink, FileCode, Loader2, Lock, RefreshCw } from "lucide-react";
 import { adminCardRollbackAction, apiFetch, approveTerminalCard } from "../api";
-import { CodeViewer, CopyButton } from "../CodeViewer";
+import { CodeViewer } from "../CodeViewer";
 import { CARD_STATUS_NAMES, FEEDBACK_KIND_LABELS, GIVE_UP_REASON_LABELS } from "../domain";
 import { errorMessage, middleTruncatePath } from "../format";
-import { isLongExpandableText, SearchInput, VlSelect } from "../FormControls";
+import { CopyButton, isLongExpandableText, SearchInput, VlSelect } from "../FormControls";
 import type { ApprovalReviewFile, CardApprovalContext, ProjectCardItem } from "../schema";
 
 const SPEC_CHIP_CAP = 36;
@@ -108,12 +108,7 @@ export function ApprovalReviewPanel({
 
   const approveTerminal = (cardCode: string, approved: boolean) =>
     runReviewAction(cardCode, async reason => {
-      await approveTerminalCard(
-        projectId,
-        cardCode,
-        approved,
-        reason || (approved ? "审批通过" : "审批拒绝"),
-      );
+      await approveTerminalCard(projectId, cardCode, approved, reason || (approved ? "审批通过" : "审批拒绝"));
       return approved ? `已审批通过 TERMINAL (${cardCode})` : "已拒绝并将项目退回 GENESIS";
     });
 
@@ -126,9 +121,9 @@ export function ApprovalReviewPanel({
   if (targets.length === 0) return null;
 
   return (
-    <div>
-      <h4>待人工审批 / 异常干预（含完整 TCB 代码核验）</h4>
-      <div className="vl-review-stack">
+    <div className="vlm-stack vlm-gap-sm">
+      <h4 className="gov-sub-h" style={{ margin: 0 }}>待人工审批 / 异常干预（含完整 TCB 代码核验）</h4>
+      <div className="gov-review-stack">
         {targets.map(c => {
           const key = cacheKey(c.code);
           const isApproval = c.status === "pending_approval";
@@ -144,25 +139,23 @@ export function ApprovalReviewPanel({
           const activeItem = reviewFiles.find(x => x.file.path === chosenPath) || reviewFiles[0] || null;
 
           return (
-            <article className="vl-review-panel" key={key}>
-              <div className="vl-project-item-head">
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px", minWidth: 0 }}>
+            <article className="gov-review-item" key={key}>
+              <div className="vlm-row-between vlm-row-wrap">
+                <div className="vlm-row-wrap vlm-gap-sm">
                   <strong>{c.code} · {c.title}</strong>
                   {ctx?.card.targetPath && (
-                    <code className="vl-badge mono">{ctx.card.targetPath}</code>
+                    <code className="vlm-stamp vlm-mono">{ctx.card.targetPath}</code>
                   )}
                 </div>
-                <span className="vl-badge tone-warn" style={{ flexShrink: 0 }}>{isApproval ? "待人工审批" : "需人工复核"}</span>
+                <span className="vlm-stamp vlm-tone-ochre">{isApproval ? "待人工审批" : "需人工复核"}</span>
               </div>
 
               {readOnly ? (
-                <div className="vl-review-reason-row">
-                  <span className="vl-readonly-badge">
-                    <Lock size={12} /> 仅全局管理员或本项目管理员可执行审批或干预操作
-                  </span>
-                </div>
+                <span className="gov-readonly">
+                  <Lock size={12} /> 仅全局管理员或本项目管理员可执行审批或干预操作
+                </span>
               ) : (
-                <div className="vl-review-reason-row">
+                <div className="gov-review-bar">
                   <input
                     type="text"
                     className="vl-input"
@@ -170,7 +163,7 @@ export function ApprovalReviewPanel({
                     value={reasons[key] || ""}
                     onChange={e => setReasons(prev => ({ ...prev, [key]: e.target.value }))}
                   />
-                  <div className="vl-project-item-actions">
+                  <div className="gov-actions">
                     {isApproval ? (
                       <>
                         <button type="button" className="vlm-btn vlm-btn-cta" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
@@ -194,7 +187,7 @@ export function ApprovalReviewPanel({
                 const isLong = isLongExpandableText(desc) || isLongExpandableText(review);
                 const openMeta = Boolean(expandedMeta[key]);
                 return (
-                  <div className="vl-review-meta">
+                  <div className="gov-review-meta">
                     {desc && (
                       <p className={isLong && !openMeta ? "vl-text-clamp-4" : undefined} style={{ whiteSpace: "pre-wrap" }}>
                         {desc}
@@ -237,39 +230,28 @@ export function ApprovalReviewPanel({
                         <SearchInput
                           value={specFilterByCard[key] || ""}
                           onChange={v => setSpecFilterByCard(prev => ({ ...prev, [key]: v }))}
-                          clearable
                           iconSize={12}
                           paddingLeft={28}
                           placeholder="筛选 SPEC 卡片代号…"
                         />
                       </div>
                     )}
-                    <div className="vl-review-spec-chips">
+                    <div className="gov-spec-chips">
                       {visibleSpecs.map(sc => {
                         const chipTitle = sc.ownedPaths.filter(p => /^src\/[^/]+\/Specs\//.test(p)).join(", ") || sc.code;
                         const chipText = `${sc.code} (${CARD_STATUS_NAMES[sc.status.toLowerCase()] || sc.status})`;
                         return onSelectCard ? (
-                          <button
-                            type="button"
-                            className="vl-badge vl-badge-btn"
-                            key={sc.code}
-                            title={chipTitle}
-                            onClick={() => onSelectCard(sc.code)}
-                          >
+                          <button type="button" className="vlm-stamp is-btn" key={sc.code} title={chipTitle} onClick={() => onSelectCard(sc.code)}>
                             {chipText}
                           </button>
                         ) : (
-                          <span className="vl-badge" key={sc.code} title={chipTitle}>
+                          <span className="vlm-stamp" key={sc.code} title={chipTitle}>
                             {chipText}
                           </span>
                         );
                       })}
                       {hiddenSpecs > 0 && (
-                        <button
-                          type="button"
-                          className="vlm-btn vlm-btn-sm"
-                          onClick={() => setSpecShowAll(prev => ({ ...prev, [key]: true }))}
-                        >
+                        <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setSpecShowAll(prev => ({ ...prev, [key]: true }))}>
                           展开其余 {hiddenSpecs.toLocaleString()} 张 SPEC 卡
                         </button>
                       )}
@@ -289,8 +271,8 @@ export function ApprovalReviewPanel({
               )}
 
               {reviewFiles.length > 0 ? (
-                <div className="vl-review-code-box">
-                  <div className="vl-review-tabs">
+                <div className="gov-code-box">
+                  <div className={reviewFiles.length > 6 ? "gov-code-head" : "gov-code-tabs"}>
                     {reviewFiles.length > 6 ? (
                       <>
                         <div style={{ flex: "1 1 360px", minWidth: 0 }}>
@@ -307,7 +289,7 @@ export function ApprovalReviewPanel({
                             onChange={v => setActiveFileByCard(prev => ({ ...prev, [key]: v }))}
                           />
                         </div>
-                        <span className="vl-badge mono" style={{ flexShrink: 0 }}>
+                        <span className="vlm-stamp vlm-mono">
                           共 {reviewFiles.length.toLocaleString()} 个文件
                         </span>
                       </>
@@ -316,7 +298,7 @@ export function ApprovalReviewPanel({
                         <button
                           key={file.path}
                           type="button"
-                          className={`vl-review-tab ${activeItem?.file.path === file.path ? "active" : ""}`}
+                          className={`vlm-utab${activeItem?.file.path === file.path ? " is-active" : ""}`}
                           onClick={() => setActiveFileByCard(prev => ({ ...prev, [key]: file.path }))}
                         >
                           <FileCode size={13} />
@@ -329,16 +311,16 @@ export function ApprovalReviewPanel({
 
                   {activeItem && (
                     <>
-                      <div className="vl-drive-preview-head" style={{ padding: "8px 12px" }}>
+                      <div className="gov-code-head">
                         <code style={{ overflowWrap: "anywhere", minWidth: 0 }}>{activeItem.file.path}</code>
-                        <div className="vl-drive-actions">
+                        <div className="gov-actions">
                           <CopyButton text={activeItem.file.content} label="复制代码" iconSize={12} onError={onError} />
-                          <button type="button" className="vlm-btn" onClick={() => onOpenProjectFile(activeItem.file.path)}>
+                          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => onOpenProjectFile(activeItem.file.path)}>
                             <ExternalLink size={12} /> 在项目文件中查看
                           </button>
                         </div>
                       </div>
-                      <CodeViewer content={activeItem.file.content} path={activeItem.file.path} className="vl-review-viewer" />
+                      <CodeViewer content={activeItem.file.content} path={activeItem.file.path} className="gov-review-viewer" />
                     </>
                   )}
                 </div>
@@ -352,11 +334,11 @@ export function ApprovalReviewPanel({
               )}
 
               {ctx && ctx.card.feedbacks.length > 0 && (
-                <div className="vl-review-feedbacks">
+                <div className="gov-feedbacks">
                   <strong>历史反馈 / 报错依据：</strong>
                   {ctx.card.feedbacks.map(fb => (
-                    <div className="vl-review-fb-item" key={fb.id}>
-                      <span className="vl-badge">
+                    <div className="gov-fb-item" key={fb.id}>
+                      <span className="vlm-stamp">
                         {FEEDBACK_KIND_LABELS[fb.kind] || fb.kind}
                         {fb.reason && fb.reason !== fb.kind ? ` · ${GIVE_UP_REASON_LABELS[fb.reason] || fb.reason}` : ""}
                       </span>

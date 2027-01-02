@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiFetch } from "../api";
 import { CARD_STATUS_NAMES } from "../domain";
-import { errorMessage } from "../format";
+import { splitDelimitedList } from "../format";
 import { VlSelect } from "../FormControls";
+import { useAsyncStatus } from "../hooks";
 import { Modal } from "../Modal";
 import type { ProjectCardItem, ProjectSummary } from "../schema";
 
 type CreateCardKind = "PROOF" | "SPEC" | "MAINTENANCE";
-const splitPathList = (raw: string) => raw.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
 
 function suggestRepairCode(targetCode: string, existingCodes: Set<string>): string {
   const base = `FIX_${targetCode}`;
@@ -44,8 +44,9 @@ export function CreateCardModal({
   const [cardPaths, setCardPaths] = useState(defaultImplPath);
   const [cardTargetCode, setCardTargetCode] = useState("");
   const [cardDesc, setCardDesc] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [error, setError] = useState("");
+  const createSt = useAsyncStatus();
+  const creating = createSt.busy;
+  const error = createSt.error;
 
   const existingCodeSet = useMemo(() => new Set(existingCards.map(c => c.code)), [existingCards]);
   const repairableTargets = useMemo(() => {
@@ -58,7 +59,7 @@ export function CreateCardModal({
 
   useEffect(() => {
     if (!open) return;
-    setError("");
+    createSt.clear();
     const repair = prefillTargetCard?.targetPath ? prefillTargetCard : null;
     setCardKind(repair ? "MAINTENANCE" : "PROOF");
     setCardCode(repair ? suggestRepairCode(repair.code, existingCodeSet) : "");
@@ -68,11 +69,11 @@ export function CreateCardModal({
     setCardPaths(repair ? repair.targetPath! : defaultImplPath);
     setCardTargetCode("");
     setCardDesc(repair ? `修复卡片 ${repair.code} (${repair.title}) 的锁定目标文件 ${repair.targetPath}。` : "");
-  }, [open, prefillTargetCard, existingCodeSet, defaultImplPath]);
+  }, [open, prefillTargetCard, existingCodeSet, defaultImplPath, createSt.clear]);
 
   if (!project) return null;
 
-  const selectedPaths = splitPathList(cardPaths);
+  const selectedPaths = splitDelimitedList(cardPaths);
   const selectedPathSet = new Set(selectedPaths);
 
   const toggleTargetPath = (targetCard: ProjectCardItem) => {
@@ -91,11 +92,9 @@ export function CreateCardModal({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (creating) return;
-    setCreating(true);
-    setError("");
-    try {
-      const code = cardCode.trim();
-      const prio = Number.parseInt(cardPriority.trim(), 10);
+    const code = cardCode.trim();
+    const prio = Number.parseInt(cardPriority.trim(), 10);
+    const ok = await createSt.run(async () => {
       await apiFetch("/api/admin/cards", {
         method: "POST",
         body: JSON.stringify({
@@ -113,17 +112,16 @@ export function CreateCardModal({
       setCardCode(""); setCardTitle(""); setCardDeps("");
       setCardTargetCode(""); setCardDesc("");
       await onCreated(code);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setCreating(false);
-    }
+      return true;
+    });
+    void ok;
   };
 
   return (
     <Modal
       open={open}
       wide
+      modalClassName="gov-modal-lg"
       title={prefillTargetCard ? `为 ${project.id}:${prefillTargetCard.code} 创建修复维护卡` : `在项目 ${project.id} 创建独立任务卡`}
       ariaLabel={prefillTargetCard ? `修复 ${prefillTargetCard.code} 目标契约` : "创建任务卡"}
       onClose={onClose}
@@ -168,34 +166,35 @@ export function CreateCardModal({
           </label>
         </div>
 
-        <div className="vl-bundle-meta-grid">
+        <div className="vl-stat-row">
           <label><span>前置依赖（逗号分隔代号）</span><input value={cardDeps} onChange={e => setCardDeps(e.target.value)} placeholder="如 C01, C02" /></label>
           <label><span>优先级 Priority</span><input type="number" value={cardPriority} onChange={e => setCardPriority(e.target.value)} /></label>
         </div>
 
         {cardKind === "MAINTENANCE" && (
-          <div className="vl-maint-picker">
-            <span>快捷选择待修复的目标卡片</span>
+          <div className="gov-form-sec">
+            <span style={{ fontSize: 12, fontWeight: 500, color: "var(--vl-m-muted)" }}>快捷选择待修复的目标卡片</span>
             {repairableTargets.length > 0 ? (
-              <div className="vl-maint-chips">
+              <div className="gov-chip-strip">
                 {repairableTargets.map(c => {
                   const active = Boolean(c.targetPath && selectedPathSet.has(c.targetPath));
                   return (
                     <button
                       key={c.code}
                       type="button"
-                      className={`vl-chip-btn${active ? " active" : ""}`}
+                      className={`gov-chip${active ? " is-active" : ""}`}
                       onClick={() => toggleTargetPath(c)}
                       title={`${c.title} (${CARD_STATUS_NAMES[c.status] || c.status})`}
                     >
+                      <span className={`vl-dot dot-${c.status}`} />
                       <code>{c.code}</code>
-                      <span>{CARD_STATUS_NAMES[c.status] || c.status}</span>
+                      <small>{CARD_STATUS_NAMES[c.status] || c.status}</small>
                     </button>
                   );
                 })}
               </div>
             ) : (
-              <p className="muted">当前项目暂无带锁定目标文件的已有卡片，可直接填写 <code>src/{modRoot}/Specs/</code>、<code>src/{modRoot}/Impl/</code> 或 <code>OVERVIEW.md</code>。</p>
+              <p className="gov-sec-sub">当前项目暂无带锁定目标文件的已有卡片，可直接填写 <code>src/{modRoot}/Specs/</code>、<code>src/{modRoot}/Impl/</code> 或 <code>OVERVIEW.md</code>。</p>
             )}
           </div>
         )}

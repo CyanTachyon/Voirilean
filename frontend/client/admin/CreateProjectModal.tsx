@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiFetch } from "../api";
-import { errorMessage } from "../format";
+import { useAsyncStatus } from "../hooks";
 import { Modal } from "../Modal";
 import type { ProjectGitConfig, ProjectSummary } from "../schema";
 import { cleanGitConfig, DEFAULT_GIT_CONFIG, GitConfigFields } from "./ProjectGitTab";
@@ -35,12 +35,7 @@ function deriveModuleRootFromSlug(slug: string): string {
   return out;
 }
 
-interface ExternalDepRow {
-  name: string;
-  git: string;
-  rev: string;
-  subDir: string;
-}
+interface ExternalDepRow { name: string; git: string; rev: string; subDir: string; }
 
 const EXTERNAL_DEP_PRESETS: Array<{ label: string; name: string; git: string }> = [
   { label: "+ Mathlib", name: "mathlib", git: "https://github.com/leanprover-community/mathlib4.git" },
@@ -75,19 +70,17 @@ export function CreateProjectModal({
   const [selectedDepIds, setSelectedDepIds] = useState<string[]>([]);
   const [gitConfig, setGitConfig] = useState<ProjectGitConfig>(DEFAULT_GIT_CONFIG);
   const [policy, setPolicy] = useState<EditableProjectPolicy>(DEFAULT_POLICY);
-  const [creating, setCreating] = useState(false);
-  const [error, setError] = useState("");
+  const createSt = useAsyncStatus();
+  const creating = createSt.busy;
+  const error = createSt.error;
 
-  useEffect(() => { if (open) setError(""); }, [open]);
+  useEffect(() => { if (open) createSt.clear(); }, [open, createSt.clear]);
 
   const effectiveModuleRoot = moduleRootTouched
     ? moduleRoot
     : (slug.trim() ? deriveModuleRootFromSlug(slug) : "");
 
-  const nonArchivedProjects = useMemo(
-    () => existingProjects.filter(p => p.status !== "ARCHIVED"),
-    [existingProjects],
-  );
+  const nonArchivedProjects = useMemo(() => existingProjects.filter(p => p.status !== "ARCHIVED"), [existingProjects]);
 
   const primaryDepProject = useMemo(
     () => (selectedDepIds.length > 0 ? nonArchivedProjects.find(p => p.id === selectedDepIds[0]) || null : null),
@@ -118,10 +111,8 @@ export function CreateProjectModal({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (creating) return;
-    setCreating(true);
-    setError("");
-    try {
-      const created = await apiFetch<ProjectSummary>("/api/admin/projects", {
+    const created = await createSt.run(() =>
+      apiFetch<ProjectSummary>("/api/admin/projects", {
         method: "POST",
         body: JSON.stringify({
           slug: slug.trim(),
@@ -131,30 +122,21 @@ export function CreateProjectModal({
           leanToolchain: effectiveToolchain.trim(),
           externalDependencies: externalDeps
             .filter(d => d.name.trim() || d.git.trim() || d.rev.trim())
-            .map(d => ({
-              name: d.name.trim(),
-              git: d.git.trim(),
-              rev: d.rev.trim(),
-              subDir: d.subDir.trim() || null,
-            })),
+            .map(d => ({ name: d.name.trim(), git: d.git.trim(), rev: d.rev.trim(), subDir: d.subDir.trim() || null })),
           dependencies: selectedDepIds.map(id => ({ dependsOnProjectId: id })),
           config: { ...policy },
           gitConfig: gitConfig.enabled ? cleanGitConfig(gitConfig) : null,
         }),
-      });
-      resetForm();
-      onCreated(created);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setCreating(false);
-    }
+      }),
+    );
+    if (created) { resetForm(); onCreated(created); }
   };
 
   return (
     <Modal
       open={open}
       wide
+      modalClassName="gov-modal-lg"
       title="新建形式化项目（自动初始化模块布局与 GENESIS 卡）"
       ariaLabel="新建形式化项目"
       onClose={onClose}
@@ -182,22 +164,17 @@ export function CreateProjectModal({
           <label><span>项目标题</span><input required value={projTitle} onChange={e => setProjTitle(e.target.value)} placeholder="如 Zagier Two-Squares" /></label>
           <label>
             <span>Lean 工具链</span>
-              <input
-                required
-                disabled={Boolean(primaryDepProject)}
-                value={effectiveToolchain}
-                onChange={e => setProjToolchain(e.target.value)}
-              />
+              <input required disabled={Boolean(primaryDepProject)} value={effectiveToolchain} onChange={e => setProjToolchain(e.target.value)} />
           </label>
         </div>
         <label><span>总目标描述 (Goal)</span><textarea required rows={2} value={projGoal} onChange={e => setProjGoal(e.target.value)} placeholder="简述最终需要形式化的核心数学定理..." /></label>
 
         {nonArchivedProjects.length > 0 && (
-          <div className="vl-dep-box">
-            <div className="vl-dep-head">
+          <div className="gov-form-sec">
+            <div className="gov-form-head">
               <div>
                 <strong>上游项目依赖（可选，支持进行中 / 已完成项目）</strong>
-                <p className="vl-dep-hint">
+                <p className="gov-sec-sub">
                   选择上游项目后将锁定相同的 Lean 工具链并自动合并其外部依赖，同时仍可在下方继续追加其他外部 Lean 依赖。
                 </p>
               </div>
@@ -207,19 +184,16 @@ export function CreateProjectModal({
                 </button>
               )}
             </div>
-            <div className="vl-dep-chip-list">
+            <div className="gov-chip-strip">
               {nonArchivedProjects.map(p => {
                 const selected = selectedDepIds.includes(p.id);
-                const toolchainMismatch = Boolean(
-                  primaryDepProject &&
-                  p.leanToolchain.trim() !== primaryDepProject.leanToolchain.trim(),
-                );
+                const toolchainMismatch = Boolean(primaryDepProject && p.leanToolchain.trim() !== primaryDepProject.leanToolchain.trim());
                 return (
                   <button
                     key={p.id}
                     type="button"
                     disabled={toolchainMismatch && !selected}
-                    className={`vl-chip-btn${selected ? " active" : ""}`}
+                    className={`gov-chip${selected ? " is-active" : ""}`}
                     onClick={() => toggleUpstreamDep(p)}
                     title={
                       toolchainMismatch
@@ -235,24 +209,24 @@ export function CreateProjectModal({
               })}
             </div>
             {primaryDepProject && (
-              <p className="vl-dep-hint">
+              <p className="gov-sec-sub">
                 已锁定工具链 <code>{primaryDepProject.leanToolchain}</code>；已选上游项目的外部依赖将自动合并继承，创建后自动在 <code>lakefile.toml</code> 中维护内部依赖段。
               </p>
             )}
           </div>
         )}
 
-        <div className="vl-dep-box">
-          <div className="vl-dep-head">
+        <div className="gov-form-sec">
+          <div className="gov-form-head">
             <div>
               <strong>外部 Lean 依赖（可选）</strong>
-              <p className="vl-dep-hint">
+              <p className="gov-sec-sub">
                 {primaryDepProject
                   ? "已选上游项目已有的外部依赖将在创建时自动合并继承，可在此继续追加其他外部 Lean 依赖（同名包版本须与上游一致）。"
                   : "通过下方预设或输入框添加外部 Git 依赖（仅允许 https://），由平台自动生成规范 lakefile.toml。"}
               </p>
             </div>
-            <div className="vl-drive-actions">
+            <div className="gov-actions">
               {EXTERNAL_DEP_PRESETS.map(preset => (
                 <button
                   key={preset.name}
@@ -271,39 +245,32 @@ export function CreateProjectModal({
           </div>
 
           {externalDeps.length > 0 && (
-            <div className="vl-ext-dep-list">
+            <div className="gov-ext-list">
               {externalDeps.map((dep, idx) => (
-                <div key={idx} className="vl-ext-dep-row">
-                  {([
-                    ["name", "包名 (name)", "如 mathlib", true],
-                    ["git", "Git 地址 (https://)", "https://github.com/...", true],
-                    ["rev", "版本 Tag / Commit", "如 v4.16.0", true],
-                    ["subDir", "子目录 (可选)", "可选", false],
-                  ] as const).map(([field, label, placeholder, req]) => (
-                    <label key={field}>
-                      <span>{label}</span>
-                      <input
-                        required={req}
-                        value={dep[field]}
-                        onChange={e => updateExternalDep(idx, { [field]: e.target.value })}
-                        placeholder={placeholder}
-                      />
-                    </label>
-                  ))}
-                  <button
-                    type="button"
-                    className="vlm-btn is-danger vlm-btn-sm"
-                    onClick={() => setExternalDeps(prev => prev.filter((_, i) => i !== idx))}
-                  >
-                    移除
-                  </button>
+                <div key={idx} className="gov-ext-item">
+                  <div className="gov-ext-row">
+                    {([
+                      ["name", "包名 (name)", "如 mathlib", true],
+                      ["git", "Git 地址 (https://)", "https://github.com/...", true],
+                      ["rev", "版本 Tag / Commit", "如 v4.16.0", true],
+                      ["subDir", "子目录 (可选)", "可选", false],
+                    ] as const).map(([field, label, placeholder, req]) => (
+                      <label key={field}>
+                        <span>{label}</span>
+                        <input required={req} value={dep[field]} onChange={e => updateExternalDep(idx, { [field]: e.target.value })} placeholder={placeholder} />
+                      </label>
+                    ))}
+                    <button type="button" className="vlm-btn is-danger vlm-btn-sm" onClick={() => setExternalDeps(prev => prev.filter((_, i) => i !== idx))}>
+                      移除
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
           )}
 
           {externalDeps.some(d => d.name.trim().toLowerCase() === "mathlib") && (
-            <p className="vl-dep-hint">
+            <p className="gov-sec-sub">
               算力节点（含中央内置执行器）在拉取工具链与依赖后，会自动执行 <code>lake update --keep-toolchain</code> 与 <code>lake exe cache get</code> 拉取预编译 <code>.olean</code> 缓存，避免从零编译 Mathlib。
             </p>
           )}

@@ -1,31 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import {
-  ChevronRight,
-  Download,
-  Edit3,
-  File as FileIcon,
-  FileCode,
-  FilePlus,
-  FileText,
-  Folder,
-  FolderPlus,
-  Image as ImageIcon,
-  Lock,
-  RefreshCw,
-  Save,
-  Trash2,
-  UploadCloud,
-} from "lucide-react";
+import { ChevronRight, Download, Edit3, File as FileIcon, FileCode, FilePlus, FileText, Folder, FolderPlus, Image as ImageIcon, Lock, RefreshCw, Save, Trash2, UploadCloud } from "lucide-react";
 import { apiFetch, apiFetchRaw, fetchDocument } from "./api";
 import { triggerBlobDownload } from "./browser";
-import { CodeViewer, CopyButton } from "./CodeViewer";
+import { CodeViewer } from "./CodeViewer";
 import { confirmDialog, promptDialog } from "./DialogHost";
-import { SearchInput, SlidingTabs } from "./FormControls";
+import { CopyButton, SearchInput, TabStrip } from "./FormControls";
 import { errorMessage, formatBytes } from "./format";
-import { useMediaQuery } from "./hooks";
+import { useAbortableLoader, useMediaQuery } from "./hooks";
 import { detectRenderableDocKind, RenderedMathView, useRenderedMath } from "./RenderedMathView";
 import type { DocsFileEntry } from "./schema";
 import { toast } from "./ToastHost";
+import "./admin/governance.css";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]);
 const CODE_EXTS = new Set(["lean", "json", "toml", "yaml", "yml", "py", "sh"]);
@@ -82,13 +67,13 @@ function classifyFileKind(path: string): FilePreviewKind {
 }
 
 function renderEntryIcon(entry: { type: "FILE" | "DIRECTORY"; name: string }) {
-  if (entry.type === "DIRECTORY") return <Folder size={16} className="vl-drive-icon-dir" />;
+  if (entry.type === "DIRECTORY") return <Folder size={15} className="gov-ic-dir" />;
   const ext = extOf(entry.name);
-  if (IMAGE_EXTS.has(ext)) return <ImageIcon size={16} className="vl-drive-icon-img" />;
-  if (ext === "pdf") return <FileText size={16} className="vl-drive-icon-pdf" />;
-  if (CODE_EXTS.has(ext)) return <FileCode size={16} className="vl-drive-icon-code" />;
-  if (ext === "md" || ext === "tex" || ext === "txt" || ext === "bib") return <FileText size={16} />;
-  return <FileIcon size={16} />;
+  if (IMAGE_EXTS.has(ext)) return <ImageIcon size={15} className="gov-ic-img" />;
+  if (ext === "pdf") return <FileText size={15} className="gov-ic-pdf" />;
+  if (CODE_EXTS.has(ext)) return <FileCode size={15} className="gov-ic-code" />;
+  if (ext === "md" || ext === "tex" || ext === "txt" || ext === "bib") return <FileText size={15} />;
+  return <FileIcon size={15} />;
 }
 
 export function ProjectDocsDrive({
@@ -109,7 +94,6 @@ export function ProjectDocsDrive({
   onChanged: () => void;
 }) {
   const [entries, setEntries] = useState<DocsFileEntry[]>([]);
-  const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [cwd, setCwd] = useState(() => (initialPath ? parentDirOf(initialPath) : "")); // "" means project root
@@ -136,7 +120,6 @@ export function ProjectDocsDrive({
   onSelectFileRef.current = onSelectFile;
   const lastInitialTargetRef = useRef<string | null>(null);
   const autoOpenedRef = useRef(false);
-  const entriesSeqRef = useRef(0);
   const openReqRef = useRef(0);
   const dirtyRef = useRef(false);
 
@@ -153,27 +136,15 @@ export function ProjectDocsDrive({
 
   useEffect(() => () => {
     revokeBlob();
-    entriesSeqRef.current += 1;
     openReqRef.current += 1;
   }, [revokeBlob]);
 
-  const loadEntries = useCallback(async () => {
-    const seq = ++entriesSeqRef.current;
-    setLoading(true);
-    setError("");
-    try {
-      const list = await apiFetch<DocsFileEntry[]>(
-        `/api/projects/${encodeURIComponent(projectId)}/files`,
-      );
-      if (seq !== entriesSeqRef.current) return;
-      setEntries(list || []);
-    } catch (err) {
-      if (seq !== entriesSeqRef.current) return;
-      setError(errorMessage(err));
-    } finally {
-      if (seq === entriesSeqRef.current) setLoading(false);
-    }
-  }, [projectId]);
+  const { loading, load: runLoadEntries } = useAbortableLoader(
+    signal => apiFetch<DocsFileEntry[]>(`/api/projects/${encodeURIComponent(projectId)}/files`, { signal }),
+    list => setEntries(list || []),
+    setError,
+  );
+  const loadEntries = useCallback(async () => { setError(""); await runLoadEntries(); }, [runLoadEntries]);
 
   useEffect(() => {
     openReqRef.current++;
@@ -248,38 +219,23 @@ export function ProjectDocsDrive({
   }, [entries, readOnly, moduleRoot]);
 
   const selectedKind = selectedPath ? classifyFileKind(selectedPath) : null;
-  const isSelectedPdf = selectedKind === "pdf";
-  const isSelectedImage = selectedKind === "image";
   const isSelectedText = selectedKind === "text";
   const isSelectedEditable = !readOnly && Boolean(selectedPath && selectedPath.startsWith("docs/"));
-  const renderKind = useMemo(
-    () => (isSelectedText && selectedPath ? detectRenderableDocKind(selectedPath) : null),
-    [isSelectedText, selectedPath],
-  );
+  const renderKind = useMemo(() => (isSelectedText && selectedPath ? detectRenderableDocKind(selectedPath) : null), [isSelectedText, selectedPath]);
   const effectiveViewMode: "preview" | "source" | "edit" =
     viewMode === "edit" && isSelectedEditable
       ? "edit"
       : viewMode === "preview" && renderKind
         ? "preview"
         : "source";
-  const renderedDoc = useRenderedMath(
-    isSelectedText && effectiveViewMode === "preview" ? textContent : null,
-    renderKind,
-    undefined,
-    projectId,
-  );
+  const renderedDoc = useRenderedMath(isSelectedText && effectiveViewMode === "preview" ? textContent : null, renderKind, undefined, projectId);
   const isDirty = isSelectedText && isSelectedEditable && textContent !== savedContent;
   dirtyRef.current = isDirty;
 
   const confirmDiscardIfDirty = useCallback(async (nextPath?: string) => {
     if (!dirtyRef.current) return true;
     if (nextPath && nextPath === selectedPathRef.current) return true;
-    return confirmDialog({
-      title: "放弃未保存修改",
-      message: "当前文档有未保存的修改，确定放弃修改并继续吗？",
-      confirmLabel: "放弃修改",
-      danger: true,
-    });
+    return confirmDialog({ title: "放弃未保存修改", message: "当前文档有未保存的修改，确定放弃修改并继续吗？", confirmLabel: "放弃修改", danger: true });
   }, []);
 
   const changeDir = useCallback(async (nextDir: string) => {
@@ -299,15 +255,7 @@ export function ProjectDocsDrive({
     setSelectedPath(entry.path);
     setActiveTargetLine(targetLine);
     onSelectFileRef.current?.(entry.path, targetLine);
-    setViewMode(
-      openMode === "edit"
-        ? "edit"
-        : targetLine != null
-          ? "source"
-          : detectRenderableDocKind(entry.path)
-            ? "preview"
-            : "source",
-    );
+    setViewMode(openMode === "edit" ? "edit" : targetLine != null ? "source" : detectRenderableDocKind(entry.path) ? "preview" : "source");
     if (!skipDirtyCheck && window.matchMedia("(max-width: 768px)").matches) {
       shouldScrollPreviewRef.current = true;
     }
@@ -552,18 +500,18 @@ export function ProjectDocsDrive({
   const pagedFiles = filteredFiles.slice(0, listLimit);
 
   return (
-    <div className="vl-drive">
-      <div className="vl-drive-toolbar">
-        <div className="vl-drive-breadcrumbs" aria-label="项目目录导航">
-          <button type="button" className="vl-crumb" onClick={() => changeDir("")}>
+    <div className="gov-drive">
+      <div className="gov-toolbar">
+        <div className="gov-crumbs" aria-label="项目目录导航">
+          <button type="button" className="gov-crumb" onClick={() => changeDir("")}>
             {projectId}
           </button>
           {breadcrumbs.map((seg, idx) => {
             const target = breadcrumbs.slice(0, idx + 1).join("/");
             return (
-              <span className="vl-crumb-seg" key={target}>
+              <span className="gov-crumb-seg" key={target}>
                 <ChevronRight size={13} />
-                <button type="button" className="vl-crumb" onClick={() => changeDir(target)}>
+                <button type="button" className="gov-crumb" onClick={() => changeDir(target)}>
                   {seg}
                 </button>
               </span>
@@ -571,7 +519,7 @@ export function ProjectDocsDrive({
           })}
         </div>
 
-        <div className="vl-drive-actions">
+        <div className="gov-actions">
           {!readOnly && (
             <input
               ref={fileInputRef}
@@ -587,7 +535,7 @@ export function ProjectDocsDrive({
             />
           )}
           {readOnly ? (
-            <span className="vl-readonly-badge">
+            <span className="gov-readonly">
               <Lock size={12} /> 只读浏览模式
             </span>
           ) : canEditDocs ? (
@@ -607,7 +555,7 @@ export function ProjectDocsDrive({
             </>
           ) : (
             <>
-              <span className="vl-readonly-badge">
+              <span className="gov-readonly">
                 <Lock size={12} /> 只读目录（仅 docs/ 可编辑）
               </span>
               <button type="button" className="vlm-btn" onClick={() => changeDir("docs")}>
@@ -615,25 +563,18 @@ export function ProjectDocsDrive({
               </button>
             </>
           )}
-          <button
-            type="button"
-            className="vlm-btn"
-            disabled={loading}
-            aria-label="刷新文件列表"
-            title="刷新文件列表"
-            onClick={() => void loadEntries()}
-          >
+          <button type="button" className="vlm-btn" disabled={loading} aria-label="刷新文件列表" title="刷新文件列表" onClick={() => void loadEntries()}>
             <RefreshCw size={14} />
           </button>
         </div>
       </div>
 
-      <div className="vl-quick-paths">
+      <div className="gov-qpaths">
         {quickDirs.map(q => (
           <button
             key={q.path || "__root__"}
             type="button"
-            className={`vl-quick-path ${cwd === q.path ? "active" : ""}`}
+            className={`gov-qpath${cwd === q.path ? " is-active" : ""}`}
             onClick={() => changeDir(q.path)}
           >
             {q.label}
@@ -643,9 +584,9 @@ export function ProjectDocsDrive({
 
       {error && <p className="vl-error" role="alert">{error}</p>}
 
-      <div className="vl-drive-split">
+      <div className="gov-drive-split">
         <div
-          className={`vl-drive-dropzone ${dragging && canEditDocs ? "dragging" : ""}`}
+          className={`gov-drive-tree${dragging && canEditDocs ? " is-dragging" : ""}`}
           onDragOver={e => {
             if (!canEditDocs) return;
             e.preventDefault();
@@ -657,8 +598,8 @@ export function ProjectDocsDrive({
           }}
           onDrop={handleDrop}
         >
-          <div className="vl-drive-drop-hint">
-            {canEditDocs ? <UploadCloud size={15} /> : <Lock size={14} />}
+          <div className="gov-drive-hint">
+            {canEditDocs ? <UploadCloud size={14} style={{ flexShrink: 0 }} /> : <Lock size={13} style={{ flexShrink: 0 }} />}
             <span>{getDropHint(readOnly, canEditDocs, inSharedDocs, cwd, dirPrefix, isTouchLike)}</span>
           </div>
 
@@ -667,7 +608,6 @@ export function ProjectDocsDrive({
               <SearchInput
                 value={listQuery}
                 onChange={v => { setListQuery(v); setListLimit(80); }}
-                clearable
                 iconSize={12}
                 paddingLeft={26}
                 placeholder={`筛选当前目录 (${totalEntryCount.toLocaleString()} 项)…`}
@@ -676,16 +616,12 @@ export function ProjectDocsDrive({
             </div>
           )}
 
-          <div className="vl-drive-list">
+          <div className="gov-drive-list">
             {cwd && (
-              <div className="vl-drive-row dir">
-                <button
-                  type="button"
-                  className="vl-drive-row-main"
-                  onClick={() => changeDir(breadcrumbs.slice(0, -1).join("/"))}
-                >
-                  <Folder size={16} className="vl-drive-icon-dir" />
-                  <span className="vl-drive-name">.. （返回上级目录）</span>
+              <div className="gov-drive-row dir">
+                <button type="button" className="gov-drive-row-main" onClick={() => changeDir(breadcrumbs.slice(0, -1).join("/"))}>
+                  <Folder size={15} className="gov-ic-dir" />
+                  <span className="gov-drive-name">.. （返回上级目录）</span>
                 </button>
               </div>
             )}
@@ -699,23 +635,18 @@ export function ProjectDocsDrive({
                   ? "可编辑目录"
                   : "只读目录";
               return (
-                <div key={dir.path} className="vl-drive-row dir">
-                  <button
-                    type="button"
-                    className="vl-drive-row-main"
-                    title={dir.name}
-                    onClick={() => changeDir(dir.path)}
-                  >
+                <div key={dir.path} className="gov-drive-row dir">
+                  <button type="button" className="gov-drive-row-main" title={dir.name} onClick={() => changeDir(dir.path)}>
                     {renderEntryIcon(dir)}
-                    <span className="vl-drive-name">{dir.name}/</span>
-                    <span className="vl-drive-size">{dirLabel}</span>
+                    <span className="gov-drive-name">{dir.name}/</span>
+                    <span className="gov-drive-size">{dirLabel}</span>
                   </button>
                   {canEditDir && (
-                    <span className="vl-drive-row-btns">
-                      <button type="button" className="icon-button" title="重命名/移动" onClick={() => void renameEntry(dir)}>
+                    <span className="gov-drive-btns">
+                      <button type="button" className="vlm-btn vlm-btn-icon vlm-btn-ghost" title="重命名/移动" onClick={() => void renameEntry(dir)}>
                         <Edit3 size={13} />
                       </button>
-                      <button type="button" className="icon-button" title="删除文件夹" onClick={() => void deleteEntry(dir)}>
+                      <button type="button" className="vlm-btn vlm-btn-icon vlm-btn-ghost" title="删除文件夹" onClick={() => void deleteEntry(dir)}>
                         <Trash2 size={13} />
                       </button>
                     </span>
@@ -729,28 +660,23 @@ export function ProjectDocsDrive({
               return (
                 <div
                   key={file.path}
-                  className={`vl-drive-row file ${selectedPath === file.path ? "active" : ""}`}
+                  className={`gov-drive-row${selectedPath === file.path ? " is-active" : ""}`}
                 >
-                  <button
-                    type="button"
-                    className="vl-drive-row-main"
-                    title={file.name}
-                    onClick={() => void openFile(file)}
-                  >
+                  <button type="button" className="gov-drive-row-main" title={file.name} onClick={() => void openFile(file)}>
                     {renderEntryIcon(file)}
-                    <span className="vl-drive-name">{file.name}</span>
-                    <span className="vl-drive-size">{formatBytes(file.size, true)}</span>
+                    <span className="gov-drive-name">{file.name}</span>
+                    <span className="gov-drive-size">{formatBytes(file.size, true)}</span>
                   </button>
-                  <span className="vl-drive-row-btns">
-                    <button type="button" className="icon-button" title="下载到本地" onClick={() => void downloadFile(file.path)}>
+                  <span className="gov-drive-btns">
+                    <button type="button" className="vlm-btn vlm-btn-icon vlm-btn-ghost" title="下载到本地" onClick={() => void downloadFile(file.path)}>
                       <Download size={13} />
                     </button>
                     {canEditFile && (
                       <>
-                        <button type="button" className="icon-button" title="重命名/移动" onClick={() => void renameEntry(file)}>
+                        <button type="button" className="vlm-btn vlm-btn-icon vlm-btn-ghost" title="重命名/移动" onClick={() => void renameEntry(file)}>
                           <Edit3 size={13} />
                         </button>
-                        <button type="button" className="icon-button" title="删除文件" onClick={() => void deleteEntry(file)}>
+                        <button type="button" className="vlm-btn vlm-btn-icon vlm-btn-ghost" title="删除文件" onClick={() => void deleteEntry(file)}>
                           <Trash2 size={13} />
                         </button>
                       </>
@@ -762,18 +688,14 @@ export function ProjectDocsDrive({
 
             {filteredFiles.length > listLimit && (
               <div style={{ padding: "8px 6px 4px", display: "flex", justifyContent: "center" }}>
-                <button
-                  type="button"
-                  className="vlm-btn vlm-btn-sm"
-                  onClick={() => setListLimit(n => n + 120)}
-                >
+                <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setListLimit(n => n + 120)}>
                   显示更多（已展示 {listLimit.toLocaleString()} / {filteredFiles.length.toLocaleString()} 个文件）
                 </button>
               </div>
             )}
 
             {filteredDirs.length === 0 && filteredFiles.length === 0 && (
-              <p className="muted" style={{ padding: "18px 12px", margin: 0 }}>
+              <p className="muted" style={{ padding: "18px 12px", margin: 0, fontSize: 12.5 }}>
                 {loading
                   ? "正在加载项目文件树…"
                   : normalizedListQuery
@@ -786,10 +708,10 @@ export function ProjectDocsDrive({
           </div>
         </div>
 
-        <div className="vl-drive-preview" ref={previewRef}>
+        <div className="gov-drive-preview" ref={previewRef}>
           {!selectedPath ? (
-            <div className="vl-drive-empty">
-              <FileText size={26} />
+            <div className="gov-drive-empty">
+              <FileText size={24} />
               <p>点击文件列表中的任意文件进行预览 / 下载{canEditDocs ? " / 在线编辑" : ""}。</p>
               <small className="muted">
                 可自由查看 <code>docs/</code>、<code>{moduleRoot ? `src/${moduleRoot}/Specs/` : "src/<ModuleRoot>/Specs/"}</code>、<code>{moduleRoot ? `src/${moduleRoot}/Impl/` : "src/<ModuleRoot>/Impl/"}</code>、<code>src/Targets/</code>、<code>.deps/</code>、<code>notes/</code> 与 <code>OVERVIEW.md</code>
@@ -798,29 +720,26 @@ export function ProjectDocsDrive({
             </div>
           ) : (
             <>
-              <div className="vl-drive-preview-head">
-                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "nowrap", flex: "1 1 240px", minWidth: 0, overflow: "hidden" }}>
-                  <code
-                    title={selectedPath}
-                    style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
-                  >
+              <div className="gov-drive-head">
+                <div className="vlm-row" style={{ flex: "1 1 240px", overflow: "hidden" }}>
+                  <code className="vlm-trunc" title={selectedPath} style={{ fontSize: 12.5 }}>
                     {selectedPath}
                   </code>
                   {isSelectedEditable ? (
-                    <span className="vl-badge" title={isSharedDocsPath(selectedPath) ? "Agent 共享资料区（可编辑）" : "可编辑 (docs/)"}>
+                    <span className="vlm-stamp vlm-tone-celadon" title={isSharedDocsPath(selectedPath) ? "Agent 共享资料区（可编辑）" : "可编辑 (docs/)"}>
                       {isSharedDocsPath(selectedPath) ? "共享可编辑" : "可编辑 (docs/)"}
                     </span>
                   ) : isSharedDocsPath(selectedPath) ? (
-                    <span className="vl-readonly-badge" title="Agent 共享资料区（只读浏览）"><Lock size={11} /> 只读共享</span>
+                    <span className="gov-readonly" title="Agent 共享资料区（只读浏览）"><Lock size={11} /> 只读共享</span>
                   ) : (
-                    <span className="vl-readonly-badge"><Lock size={11} /> 只读</span>
+                    <span className="gov-readonly"><Lock size={11} /> 只读</span>
                   )}
-                  {isDirty && <span className="vl-badge">未保存</span>}
+                  {isDirty && <span className="vlm-stamp vlm-tone-ochre">未保存</span>}
                 </div>
-                <div className="vl-drive-actions">
+                <div className="gov-actions">
                   {isSelectedText && (renderKind !== null || isSelectedEditable) && (
-                    <SlidingTabs<"preview" | "source" | "edit">
-                      variant="sm"
+                    <TabStrip<"preview" | "source" | "edit">
+                      variant="seg"
                       ariaLabel="查看模式"
                       value={effectiveViewMode}
                       onChange={setViewMode}
@@ -834,58 +753,48 @@ export function ProjectDocsDrive({
                   {isSelectedText && (
                     <CopyButton text={textContent} onError={setError} />
                   )}
-                  <button type="button" className="vlm-btn" onClick={() => void downloadFile(selectedPath)}>
+                  <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void downloadFile(selectedPath)}>
                     <Download size={13} /> 下载
                   </button>
                   {isSelectedText && isSelectedEditable && (effectiveViewMode === "edit" || isDirty) && (
-                    <button
-                      type="button"
-                      className="vlm-btn vlm-btn-cta"
-                      disabled={savingFile || !isDirty}
-                      onClick={() => void saveTextFile()}
-                    >
+                    <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-cta" disabled={savingFile || !isDirty} onClick={() => void saveTextFile()}>
                       <Save size={13} /> {savingFile ? "保存中…" : "保存修改"}
                     </button>
                   )}
                 </div>
               </div>
 
-              <div className="vl-drive-preview-body">
+              <div className="gov-drive-body">
                 {loadingFile ? (
                   <p className="muted" style={{ padding: 16 }}>正在读取文件内容…</p>
-                ) : isSelectedPdf ? (
+                ) : selectedKind === "pdf" ? (
                   previewBlobUrl ? (
-                    <div className="vl-drive-pdf-wrap">
-                      <div className="vl-drive-pdf-bar">
+                    <div className="gov-pdf-wrap">
+                      <div className="gov-pdf-bar">
                         <span className="muted" style={{ fontSize: 12 }}>PDF 预览（若内置预览为空白，可点击右侧在新标签页打开或下载）</span>
                         <a className="vlm-btn vlm-btn-sm" href={previewBlobUrl} target="_blank" rel="noopener noreferrer">
                           新标签页打开 ↗
                         </a>
                       </div>
-                      <iframe ref={pdfIframeRef} className="vl-drive-pdf-frame" src={previewBlobUrl} title={selectedPath} />
+                      <iframe ref={pdfIframeRef} className="gov-pdf-frame" src={previewBlobUrl} title={selectedPath} />
                     </div>
                   ) : (
                     <p className="muted" style={{ padding: 16 }}>PDF 预览加载失败，请点击右上角「下载」。</p>
                   )
-                ) : isSelectedImage ? (
+                ) : selectedKind === "image" ? (
                   previewBlobUrl ? (
-                    <div className="vl-drive-img-wrap">
-                      <img className="vl-drive-img-preview" src={previewBlobUrl} alt={selectedPath} />
+                    <div className="gov-img-wrap">
+                      <img className="gov-img" src={previewBlobUrl} alt={selectedPath} />
                     </div>
                   ) : null
                 ) : isSelectedText && effectiveViewMode === "edit" ? (
-                  <textarea
-                    className="vl-drive-editor"
-                    value={textContent}
-                    onChange={e => setTextContent(e.target.value)}
-                    spellCheck={false}
-                  />
+                  <textarea className="gov-editor" value={textContent} onChange={e => setTextContent(e.target.value)} spellCheck={false} />
                 ) : isSelectedText && effectiveViewMode === "preview" && renderedDoc && renderKind ? (
                   <RenderedMathView
                     rendered={renderedDoc}
                     renderKind={renderKind}
                     currentPath={selectedPath}
-                    className="vl-drive-rendered"
+                    className="gov-drive-rendered"
                     onNavigate={async (nextPath) => {
                       if (!(await confirmDiscardIfDirty(nextPath))) return;
                       openFileByPath(nextPath);
@@ -899,7 +808,7 @@ export function ProjectDocsDrive({
                     ariaLabel={`文件源码 ${selectedPath}`}
                   />
                 ) : (
-                  <div className="vl-drive-empty">
+                  <div className="gov-drive-empty">
                     <FileIcon size={24} />
                     <p>该文件为二进制格式，暂不支持网页内联预览。</p>
                     <button type="button" className="vlm-btn vlm-btn-cta" onClick={() => void downloadFile(selectedPath)}>
