@@ -1,18 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
-import {
-  ArrowUpRight,
-  Check,
-  ChevronDown,
-  Cpu,
-  DownloadCloud,
-  Eye,
-  EyeOff,
-  Monitor,
-  RefreshCw,
-  Settings2,
-  Trash2,
-  User,
-} from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, Cpu, DownloadCloud, Eye, EyeOff, Monitor, RefreshCw, Settings2, Trash2, User } from "lucide-react";
 import { apiFetch } from "../api";
 import { confirmDialog } from "../DialogHost";
 import { JOB_PHASE_LABELS, jobKindShortLabel } from "../domain";
@@ -21,14 +8,7 @@ import { SkeletonLines, VlCheckbox, VlSelect } from "../FormControls";
 import { useKeyedAction, usePopoverDismiss } from "../hooks";
 import { Modal } from "../Modal";
 import { replaceQueryParams } from "../navigation";
-import type {
-  MonitorNode,
-  MonitorPoint,
-  MonitorSnapshot,
-  ProjectSummary,
-  UserProfile,
-  WorkerCapacityConfig,
-} from "../schema";
+import type { MonitorNode, MonitorPoint, MonitorSnapshot, ProjectSummary, UserProfile, WorkerCapacityConfig } from "../schema";
 import { useSseResource } from "../useSseEvents";
 import "./computeGrid.css";
 
@@ -54,22 +34,23 @@ const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFin
 
 function formatLeanEnvTag(raw: string): string {
   const idx = raw.lastIndexOf(":");
-  if (idx > 0 && idx < raw.length - 1) return raw.slice(idx + 1);
-  return raw;
+  return idx > 0 && idx < raw.length - 1 ? raw.slice(idx + 1) : raw;
 }
 
-function LeanEnvControl({
-  nodeName,
-  readyEnvs,
-  preparingEnvs,
-  failedEnvs,
-  envVersions,
-}: {
-  nodeName: string;
-  readyEnvs: string[];
-  preparingEnvs: string[];
-  failedEnvs: Record<string, string>;
-  envVersions: Record<string, string>;
+function GridStatBar({ label, extra, value, unit, barPct, barCls }: {
+  label: string; extra?: React.ReactNode; value: number; unit: string; barPct: number; barCls: string;
+}) {
+  return (
+    <div className="vlm-stack grid-stat-item">
+      <span className="vlm-row vlm-gap-sm grid-stat-k">{label}{extra}</span>
+      <span className="vlm-kpi-val vlm-mono grid-stat-v">{value}<span className="grid-stat-unit">{unit}</span></span>
+      <span className="grid-stat-bar" aria-hidden="true"><i className={barCls} style={{ width: `${barPct}%` }} /></span>
+    </div>
+  );
+}
+
+function LeanEnvControl({ nodeName, readyEnvs, preparingEnvs, failedEnvs, envVersions }: {
+  nodeName: string; readyEnvs: string[]; preparingEnvs: string[]; failedEnvs: Record<string, string>; envVersions: Record<string, string>;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -91,18 +72,9 @@ function LeanEnvControl({
   const summaryText = summaryParts.join(" · ");
 
   const items: Array<{ key: string; status: "ready" | "preparing" | "failed"; label: string; full: string; reason?: string }> = [
-    ...failedEntries.map(([env, reason]) => {
-      const full = envVersions[env] || env;
-      return { key: `f-${env}`, status: "failed" as const, label: formatLeanEnvTag(full), full, reason };
-    }),
-    ...preparingEnvs.map(env => {
-      const full = envVersions[env] || env;
-      return { key: `p-${env}`, status: "preparing" as const, label: formatLeanEnvTag(full), full };
-    }),
-    ...readyEnvs.map(env => {
-      const full = envVersions[env] || env;
-      return { key: `r-${env}`, status: "ready" as const, label: formatLeanEnvTag(full), full };
-    }),
+    ...failedEntries.map(([env, reason]) => ({ key: `f-${env}`, status: "failed" as const, label: formatLeanEnvTag(envVersions[env] || env), full: envVersions[env] || env, reason })),
+    ...preparingEnvs.map(env => ({ key: `p-${env}`, status: "preparing" as const, label: formatLeanEnvTag(envVersions[env] || env), full: envVersions[env] || env })),
+    ...readyEnvs.map(env => ({ key: `r-${env}`, status: "ready" as const, label: formatLeanEnvTag(envVersions[env] || env), full: envVersions[env] || env })),
   ];
 
   const statusMeta = {
@@ -162,15 +134,8 @@ function LeanEnvControl({
 }
 
 function buildPolyline(
-  points: MonitorPoint[],
-  key: "cpu" | "memory" | "disk" | "rx" | "tx",
-  start: number,
-  end: number,
-  bucket: number,
-  w: number,
-  plotTop: number,
-  plotBottom: number,
-  ymax: number,
+  points: MonitorPoint[], key: "cpu" | "memory" | "disk" | "rx" | "tx",
+  start: number, end: number, bucket: number, w: number, plotTop: number, plotBottom: number, ymax: number,
 ): { line: string; area: string } {
   const safeMax = Math.max(1e-3, ymax);
   const span = Math.max(1, end - start);
@@ -220,37 +185,12 @@ function buildPolyline(
 }
 
 function MetricCurveCard({
-  title,
-  valueLabel,
-  currentValue,
-  subLabel,
-  points,
-  primaryKey,
-  secondaryKey,
-  primaryColor,
-  secondaryColor,
-  hotThreshold,
-  ymax,
-  start,
-  end,
-  bucket,
-  formatVal,
+  title, valueLabel, currentValue, subLabel, points, primaryKey, secondaryKey,
+  primaryColor, secondaryColor, hotThreshold, ymax, start, end, bucket, formatVal,
 }: {
-  title: string;
-  valueLabel: string;
-  currentValue?: number | null;
-  subLabel?: string;
-  points: MonitorPoint[];
-  primaryKey: "cpu" | "memory" | "disk" | "rx";
-  secondaryKey?: "tx";
-  primaryColor: string;
-  secondaryColor?: string;
-  hotThreshold?: number;
-  ymax: number;
-  start: number;
-  end: number;
-  bucket: number;
-  formatVal: (v: number | null | undefined) => string;
+  title: string; valueLabel: string; currentValue?: number | null; subLabel?: string; points: MonitorPoint[];
+  primaryKey: "cpu" | "memory" | "disk" | "rx"; secondaryKey?: "tx"; primaryColor: string; secondaryColor?: string;
+  hotThreshold?: number; ymax: number; start: number; end: number; bucket: number; formatVal: (v: number | null | undefined) => string;
 }) {
   const [hoverPt, setHoverPt] = useState<MonitorPoint | null>(null);
   const w = 240;
@@ -397,36 +337,16 @@ function MetricCurveCard({
   );
 }
 
-function SlotTicks({
-  busy,
-  total,
-  tone,
-  ochreCount = 0,
-}: {
-  busy: number;
-  total: number;
-  tone: "cel" | "jade";
-  ochreCount?: number;
-}) {
+function SlotTicks({ busy, total, tone, ochreCount = 0 }: { busy: number; total: number; tone: "cel" | "jade"; ochreCount?: number; }) {
   if (total <= 0) return null;
-  const maxTicks = 12;
-  const tickCount = Math.min(total, maxTicks);
-  const scale = total > maxTicks ? maxTicks / total : 1;
+  const maxTicks = 12, tickCount = Math.min(total, maxTicks), scale = total > maxTicks ? maxTicks / total : 1;
   const filledTotal = Math.min(tickCount, total > maxTicks ? Math.round(busy * scale) : busy);
   const ochreTicks = tone === "cel" ? Math.min(filledTotal, total > maxTicks ? Math.round(ochreCount * scale) : ochreCount) : 0;
   return (
     <span className="vlm-row grid-ticks" aria-hidden="true">
-      {Array.from({ length: tickCount }, (_, i) => {
-        const cls =
-          i < ochreTicks
-            ? " is-busy-ochre"
-            : i < filledTotal
-              ? tone === "cel"
-                ? " is-busy-cel"
-                : " is-busy-jade"
-              : "";
-        return <i key={i} className={`grid-tick${cls}`} />;
-      })}
+      {Array.from({ length: tickCount }, (_, i) => (
+        <i key={i} className={`grid-tick${i < ochreTicks ? " is-busy-ochre" : i < filledTotal ? (tone === "cel" ? " is-busy-cel" : " is-busy-jade") : ""}`} />
+      ))}
     </span>
   );
 }
@@ -434,19 +354,9 @@ function SlotTicks({
 type CapacityDraft = Record<keyof WorkerCapacityConfig, string>;
 
 type NodeConfigDraft = {
-  label: string;
-  configuredSlots: string;
-  enabled: boolean;
-  trusted: boolean;
-  allowDiagnostic: boolean;
-  allowTypecheck: boolean;
-  allowAcceptance: boolean;
-  preferRemoteForDiagnostic: boolean;
-  allowAgentSandbox: boolean;
-  agentSandboxSlots: string;
-  agentSandboxMemoryMb: string;
-  agentSandboxCpuCores: string;
-  agentSandboxPidsLimit: string;
+  label: string; configuredSlots: string; enabled: boolean; trusted: boolean;
+  allowDiagnostic: boolean; allowTypecheck: boolean; allowAcceptance: boolean; preferRemoteForDiagnostic: boolean;
+  allowAgentSandbox: boolean; agentSandboxSlots: string; agentSandboxMemoryMb: string; agentSandboxCpuCores: string; agentSandboxPidsLimit: string;
   capacity: CapacityDraft;
 };
 
@@ -454,15 +364,8 @@ const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 
 const CAPACITY_FIELDS: readonly {
-  key: keyof WorkerCapacityConfig;
-  label: string;
-  unitLabel: string;
-  group: "resource" | "cache";
-  unit: number;
-  min: number;
-  max?: number;
-  int: boolean;
-  err: string;
+  key: keyof WorkerCapacityConfig; label: string; unitLabel: string; group: "resource" | "cache";
+  unit: number; min: number; max?: number; int: boolean; err: string;
 }[] = [
   { key: "memoryFraction", label: "内存上限比例", unitLabel: "0–1", group: "resource", unit: 1, min: 0.01, max: 1, int: false, err: "内存分配比例必须在 (0, 1] 之间" },
   { key: "hostMemoryFloorBytes", label: "宿主机保留内存", unitLabel: "MiB", group: "resource", unit: MIB, min: 0, int: false, err: "宿主机最低保留内存不能小于 0" },
@@ -475,10 +378,7 @@ const CAPACITY_FIELDS: readonly {
   { key: "remoteCacheSyncMinGapModules", label: "同步缺口阈值 K (0关)", unitLabel: "模块", group: "cache", unit: 1, min: 0, int: true, err: "远程产物同步缺口阈值必须为 >= 0 的整数" },
 ];
 
-const CAPACITY_GROUPS = [
-  { id: "resource" as const, title: "资源与作业限额" },
-  { id: "cache" as const, title: "本地缓存与同步策略" },
-];
+const CAPACITY_GROUPS = [{ id: "resource" as const, title: "资源与作业限额" }, { id: "cache" as const, title: "本地缓存与同步策略" }];
 
 const formatCapacityDraft = (cfg: WorkerCapacityConfig): CapacityDraft => {
   const out = {} as CapacityDraft;
@@ -523,21 +423,15 @@ export function ComputeGridView({
     return `/api/monitor?${qs}`;
   }, [range, projectFilter]);
 
+  // Telemetry heartbeats are not pushed via SSE; refresh monitoring curves every 15s while visible.
   const { data: monitor, error: monitorError, refresh: refreshGrid } = useSseResource<MonitorSnapshot>({
     url: monitorUrl,
     events: GRID_EVENTS,
     authVersion,
     sseDebounceMs: 1500,
+    pollMs: 15_000,
     errorMessage: "无法加载算力网遥测数据。",
   });
-
-  // Telemetry heartbeats are not pushed via SSE; refresh monitoring curves every 15s while visible.
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void refreshGrid(false);
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [refreshGrid]);
 
   const isLeanEnabled = (n: MonitorNode) =>
     n.enabled && (n.allowDiagnostic || (n.trusted && (n.allowTypecheck || n.allowAcceptance)));
@@ -551,9 +445,7 @@ export function ComputeGridView({
     const rank = (n: MonitorNode) =>
       n.online && (isLeanEnabled(n) || isSandboxReady(n)) ? 0
         : n.online ? 1 : 2;
-    return [...filtered].sort(
-      (a, b) => Number(b.isBuiltinCentral) - Number(a.isBuiltinCentral) || rank(a) - rank(b) || a.nodeName.localeCompare(b.nodeName),
-    );
+    return [...filtered].sort((a, b) => Number(b.isBuiltinCentral) - Number(a.isBuiltinCentral) || rank(a) - rank(b) || a.nodeName.localeCompare(b.nodeName));
   }, [monitor?.nodes, onlyMine, user]);
 
   const managingNode = useMemo(
@@ -705,10 +597,7 @@ export function ComputeGridView({
     );
   };
 
-  const origCapDraft = useMemo(
-    () => (managingNode ? formatCapacityDraft(managingNode.capacityConfig) : null),
-    [managingNode],
-  );
+  const origCapDraft = useMemo(() => (managingNode ? formatCapacityDraft(managingNode.capacityConfig) : null), [managingNode]);
   const isDraftDirty = Boolean(
     managingNode &&
       draft &&
@@ -769,22 +658,11 @@ export function ComputeGridView({
 
         <div className="vlm-row vlm-shrink-0">
           {user && (
-            <button
-              type="button"
-              className="vlm-btn vlm-btn-cta grid-cta-btn"
-              title="前往个人中心「算力节点」页签配置并下载一键部署包"
-              onClick={onOpenWorkerBundle}
-            >
+            <button type="button" className="vlm-btn vlm-btn-cta grid-cta-btn" title="前往个人中心「算力节点」页签配置并下载一键部署包" onClick={onOpenWorkerBundle}>
               下载节点 →
             </button>
           )}
-          <button
-            type="button"
-            className="vlm-btn vlm-btn-icon grid-refresh-btn"
-            onClick={() => void refreshGrid(true)}
-            title="立即刷新"
-            aria-label="立即刷新"
-          >
+          <button type="button" className="vlm-btn vlm-btn-icon grid-refresh-btn" onClick={() => void refreshGrid(true)} title="立即刷新" aria-label="立即刷新">
             <RefreshCw size={15} />
           </button>
         </div>
@@ -802,51 +680,12 @@ export function ComputeGridView({
             ))
           ) : (
             <>
-              <div className="vlm-stack grid-stat-item">
-                <span className="vlm-row vlm-gap-sm grid-stat-k">
-                  在线节点
-                  {offlineCount > 0 && <span className="grid-stat-warn vlm-mono">{offlineCount} 离线</span>}
-                </span>
-                <span className="vlm-kpi-val vlm-mono grid-stat-v">
-                  {onlineCount}
-                  <span className="grid-stat-unit">/ {displayNodes.length} 台</span>
-                </span>
-                <span className="grid-stat-bar" aria-hidden="true">
-                  <i className="is-jade" style={{ width: `${onlinePct}%` }} />
-                </span>
-              </div>
-
-              <div className="vlm-stack grid-stat-item">
-                <span className="vlm-row vlm-gap-sm grid-stat-k">
-                  Lean 编译槽
-                  {hasQueued && monitor && (
-                    <span
-                      className="vlm-stamp vlm-tone-ochre vlm-mono grid-stamp"
-                      title={`当前排队：正式验收 ${monitor.queuedAcceptanceCount} / 普通诊断 ${monitor.queuedDiagnosticCount}`}
-                    >
-                      排队 {monitor.queuedAcceptanceCount}/{monitor.queuedDiagnosticCount}
-                    </span>
-                  )}
-                </span>
-                <span className="vlm-kpi-val vlm-mono grid-stat-v">
-                  {leanBusyTotal}
-                  <span className="grid-stat-unit">/ {leanSlotsTotal} 槽</span>
-                </span>
-                <span className="grid-stat-bar" aria-hidden="true">
-                  <i className="is-celadon" style={{ width: `${leanPct}%` }} />
-                </span>
-              </div>
-
-              <div className="vlm-stack grid-stat-item">
-                <span className="vlm-row vlm-gap-sm grid-stat-k">Agent 沙箱</span>
-                <span className="vlm-kpi-val vlm-mono grid-stat-v">
-                  {sandboxBusyTotal}
-                  <span className="grid-stat-unit">/ {sandboxSlotsTotal} 槽</span>
-                </span>
-                <span className="grid-stat-bar" aria-hidden="true">
-                  <i className="is-jade" style={{ width: `${sandboxPct}%` }} />
-                </span>
-              </div>
+              <GridStatBar label="在线节点" extra={offlineCount > 0 ? <span className="grid-stat-warn vlm-mono">{offlineCount} 离线</span> : undefined} value={onlineCount} unit={`/ ${displayNodes.length} 台`} barPct={onlinePct} barCls="is-jade" />
+              <GridStatBar
+                label="Lean 编译槽" value={leanBusyTotal} unit={`/ ${leanSlotsTotal} 槽`} barPct={leanPct} barCls="is-celadon"
+                extra={hasQueued && monitor ? <span className="vlm-stamp vlm-tone-ochre vlm-mono grid-stamp" title={`当前排队：正式验收 ${monitor.queuedAcceptanceCount} / 普通诊断 ${monitor.queuedDiagnosticCount}`}>排队 {monitor.queuedAcceptanceCount + monitor.queuedDiagnosticCount}</span> : undefined}
+              />
+              <GridStatBar label="Agent 沙箱" value={sandboxBusyTotal} unit={`/ ${sandboxSlotsTotal} 槽`} barPct={sandboxPct} barCls="is-jade" />
             </>
           )}
         </div>
@@ -940,10 +779,7 @@ export function ComputeGridView({
               node.capacity.diskTotal > 0
                 ? `${formatBytes(node.capacity.diskUsed, true)} / ${formatBytes(node.capacity.diskTotal, true)}`
                 : "—";
-            const netMax = Math.max(
-              1024 * 64,
-              ...node.history.flatMap(p => [isNum(p.rx) ? p.rx : 0, isNum(p.tx) ? p.tx : 0]),
-            );
+            const netMax = Math.max(1024 * 64, ...node.history.flatMap(p => [isNum(p.rx) ? p.rx : 0, isNum(p.tx) ? p.tx : 0]));
             const netLabel =
               isNum(node.current.rx) || isNum(node.current.tx)
                 ? `↓${formatBytes(node.current.rx ?? 0, true)}/s ↑${formatBytes(node.current.tx ?? 0, true)}/s`
@@ -1048,31 +884,14 @@ export function ComputeGridView({
 
                   {(node.canEditSlots || node.canEditRoles) && (
                     <div className="vlm-row vlm-gap-sm vlm-shrink-0">
-                      <button
-                        type="button"
-                        className="vlm-btn grid-action-btn"
-                        disabled={busyId === node.id || !node.online}
-                        onClick={() => void provisionWorker(node)}
-                        title="触发 Lean 工具链与 Mathlib 缓存预热"
-                      >
+                      <button type="button" className="vlm-btn grid-action-btn" disabled={busyId === node.id || !node.online} onClick={() => void provisionWorker(node)} title="触发 Lean 工具链与 Mathlib 缓存预热">
                         <DownloadCloud size={13} /> 同步环境
                       </button>
-                      <button
-                        type="button"
-                        className={`vlm-btn grid-action-btn${isManaging ? " is-active" : ""}`}
-                        onClick={() => openConfigModal(node)}
-                      >
+                      <button type="button" className={`vlm-btn grid-action-btn${isManaging ? " is-active" : ""}`} onClick={() => openConfigModal(node)}>
                         <Settings2 size={13} /> 节点配置
                       </button>
                       {!node.online && !node.isBuiltinCentral && node.canEditSlots && (
-                        <button
-                          type="button"
-                          className="vlm-btn vlm-btn-icon is-danger grid-action-btn"
-                          disabled={busyId === node.id}
-                          onClick={() => void removeWorker(node)}
-                          title="删除离线节点"
-                          aria-label="删除离线节点"
-                        >
+                        <button type="button" className="vlm-btn vlm-btn-icon is-danger grid-action-btn" disabled={busyId === node.id} onClick={() => void removeWorker(node)} title="删除离线节点" aria-label="删除离线节点">
                           <Trash2 size={14} />
                         </button>
                       )}
@@ -1089,10 +908,7 @@ export function ComputeGridView({
                       <div className="vlm-stack grid-lane" aria-label={`${node.nodeName} Lean 编译并发槽位`}>
                         <div className="vlm-row-wrap vlm-row-between grid-lane-top">
                           <div className="vlm-row-wrap grid-lane-heading">
-                            <span
-                              className="grid-lane-title"
-                              title="Lean 编译与正式验收并发槽位（独立于云电脑沙箱槽位）"
-                            >
+                            <span className="grid-lane-title" title="Lean 编译与正式验收并发槽位（独立于云电脑沙箱槽位）">
                               Lean 编译槽
                             </span>
                             {hasEnvs && (
@@ -1111,12 +927,7 @@ export function ComputeGridView({
                               <span className="is-offline">离线</span>
                             ) : (
                               <>
-                                <SlotTicks
-                                  busy={node.activeJobs.length}
-                                  total={node.configuredSlots}
-                                  tone="cel"
-                                  ochreCount={acceptCount}
-                                />
+                                <SlotTicks busy={node.activeJobs.length} total={node.configuredSlots} tone="cel" ochreCount={acceptCount} />
                                 <span>{node.activeJobs.length}/{node.configuredSlots}</span>
                               </>
                             )}
@@ -1191,11 +1002,7 @@ export function ComputeGridView({
                               <span className="is-fail">无可用 Docker</span>
                             ) : (
                               <>
-                                <SlotTicks
-                                  busy={activeSandboxes.length}
-                                  total={node.agentSandboxSlots}
-                                  tone="jade"
-                                />
+                                <SlotTicks busy={activeSandboxes.length} total={node.agentSandboxSlots} tone="jade" />
                                 <span>{activeSandboxes.length}/{node.agentSandboxSlots}</span>
                               </>
                             )}
@@ -1255,35 +1062,14 @@ export function ComputeGridView({
                     ["磁盘", "disk", "var(--grid-jade)", diskDetail],
                   ] as const).map(([title, key, color, sub]) => (
                     <MetricCurveCard
-                      key={key}
-                      title={title}
-                      valueLabel={isNum(node.current[key]) ? `${node.current[key]!.toFixed(1)}%` : "—"}
-                      currentValue={node.current[key]}
-                      subLabel={sub}
-                      points={node.history}
-                      primaryKey={key}
-                      primaryColor={color}
-                      hotThreshold={85}
-                      ymax={100}
-                      start={startSec}
-                      end={nowSec}
-                      bucket={bucketSec}
-                      formatVal={v => (isNum(v) ? `${v.toFixed(1)}%` : "—")}
+                      key={key} title={title} valueLabel={isNum(node.current[key]) ? `${node.current[key]!.toFixed(1)}%` : "—"}
+                      currentValue={node.current[key]} subLabel={sub} points={node.history} primaryKey={key} primaryColor={color}
+                      hotThreshold={85} ymax={100} start={startSec} end={nowSec} bucket={bucketSec} formatVal={v => (isNum(v) ? `${v.toFixed(1)}%` : "—")}
                     />
                   ))}
                   <MetricCurveCard
-                    title="网络收发"
-                    valueLabel={netLabel}
-                    subLabel={netSub}
-                    points={node.history}
-                    primaryKey="rx"
-                    secondaryKey="tx"
-                    primaryColor="var(--grid-celadon)"
-                    secondaryColor="var(--grid-tx)"
-                    ymax={netMax}
-                    start={startSec}
-                    end={nowSec}
-                    bucket={bucketSec}
+                    title="网络收发" valueLabel={netLabel} subLabel={netSub} points={node.history} primaryKey="rx" secondaryKey="tx"
+                    primaryColor="var(--grid-celadon)" secondaryColor="var(--grid-tx)" ymax={netMax} start={startSec} end={nowSec} bucket={bucketSec}
                     formatVal={v => (isNum(v) ? `${formatBytes(v, true)}/s` : "—")}
                   />
                 </div>
@@ -1364,183 +1150,108 @@ export function ComputeGridView({
                     </button>
                   )}
                 </div>
-                <input
-                  type="text"
-                  aria-label="显示名称"
-                  className="grid-cfg-input"
-                  maxLength={128}
-                  placeholder={managingNode.nodeName}
-                  disabled={!managingNode.canEditSlots || busy}
-                  value={draft.label}
-                  onChange={e => setDraft(d => (d ? { ...d, label: e.target.value } : d))}
-                />
-              </div>
+                    <input type="text" aria-label="显示名称" className="grid-cfg-input" maxLength={128} placeholder={managingNode.nodeName} disabled={!managingNode.canEditSlots || busy} value={draft.label} onChange={e => setDraft(d => (d ? { ...d, label: e.target.value } : d))} />
+                  </div>
 
-              <div className="grid-cfg-sec">
-                <div className="grid-cfg-sec-head">
-                  <div>
-                    <div className="grid-cfg-sec-title">Lean 编译调度</div>
-                    <div className="grid-cfg-sec-sub">控制此节点是否承接诊断、预检与正式验收作业</div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={draft.enabled}
-                    aria-label="启用 Lean 编译调度"
-                    className={`grid-cfg-switch${draft.enabled ? " is-on" : ""}`}
-                    disabled={!managingNode.canEditRoles || busy}
-                    onClick={() => setDraft(d => (d ? { ...d, enabled: !d.enabled } : d))}
-                  />
-                </div>
-                {(draft.enabled || !managingNode.canEditRoles) && (
-                  <div className="grid-cfg-sub">
-                    <div className="grid-cfg-kv">
-                      <span className="grid-cfg-kv-label">
-                        作业并发槽位
-                        <small>单槽内存均分</small>
-                      </span>
-                      <div className="grid-cfg-unit">
-                        <input
-                          type="number"
-                          min={1}
-                          aria-label="Lean 作业并发槽位"
-                          disabled={!managingNode.canEditSlots || busy}
-                          value={draft.configuredSlots}
-                          onChange={e => setDraft(d => (d ? { ...d, configuredSlots: e.target.value } : d))}
-                        />
-                        <span>槽</span>
+                  <div className="grid-cfg-sec">
+                    <div className="grid-cfg-sec-head">
+                      <div>
+                        <div className="grid-cfg-sec-title">Lean 编译调度</div>
+                        <div className="grid-cfg-sec-sub">控制此节点是否承接诊断、预检与正式验收作业</div>
                       </div>
+                      <button type="button" role="switch" aria-checked={draft.enabled} aria-label="启用 Lean 编译调度" className={`grid-cfg-switch${draft.enabled ? " is-on" : ""}`} disabled={!managingNode.canEditRoles || busy} onClick={() => setDraft(d => (d ? { ...d, enabled: !d.enabled } : d))} />
                     </div>
-                    <div className="grid-cfg-roles">
-                      {roleItems.map(item => {
-                        const checked = draft[item.key];
-                        const disabled = !managingNode.canEditRoles || busy || (item.needTrust && !draft.trusted);
-                        return (
-                          <button
-                            key={item.key}
-                            type="button"
-                            role="checkbox"
-                            aria-checked={checked}
-                            disabled={disabled}
-                            className={`grid-cfg-role${checked ? " is-on" : ""}`}
-                            onClick={() => setDraft(d => (d ? {
-                              ...d,
-                              [item.key]: !d[item.key],
-                              ...(item.key === "trusted" && d.trusted ? { allowTypecheck: false, allowAcceptance: false } : {}),
-                            } : d))}
-                          >
-                            <span className="grid-cfg-chk" aria-hidden="true">
-                              {checked && <Check size={10} strokeWidth={2.75} />}
-                            </span>
-                            <span className="grid-cfg-role-txt">
-                              <b>{item.title}</b>
-                              <small className="vlm-mono">{item.sub}</small>
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {managingNode.canEditRoles && (
-                <div className="grid-cfg-sec">
-                  <div className="grid-cfg-sec-head">
-                    <div>
-                      <div className="vlm-row vlm-gap-sm" style={{ flexWrap: "wrap" }}>
-                        <span className="grid-cfg-sec-title">托管 Agent 云电脑沙箱</span>
-                        <span className={`vlm-stamp grid-stamp ${sandboxReady ? "is-jade" : sandboxBuilding ? "is-ochre" : "is-cinnabar"}`}>
-                          {sandboxReady ? "Docker 就绪" : sandboxBuilding ? "镜像构建中" : "未检测到 Docker"}
-                        </span>
-                      </div>
-                      <div className="grid-cfg-sec-sub">
-                        {draft.allowAgentSandbox ? "新建沙箱容器立即按下方配额生效" : "开启后可配置容器槽位与 CPU/内存配额"}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={draft.allowAgentSandbox}
-                      aria-label="启用托管 Agent 云电脑沙箱"
-                      className={`grid-cfg-switch is-jade${draft.allowAgentSandbox ? " is-on" : ""}`}
-                      disabled={busy}
-                      onClick={() => setDraft(d => (d ? { ...d, allowAgentSandbox: !d.allowAgentSandbox } : d))}
-                    />
-                  </div>
-                  {draft.allowAgentSandbox && (
-                    <div className="grid-cfg-kv-grid grid-cfg-sub">
-                      {SANDBOX_NUM_FIELDS.map(f => (
-                        <label key={f.key} className="grid-cfg-kv">
-                          <span className="grid-cfg-kv-label">{f.label}</span>
+                    {(draft.enabled || !managingNode.canEditRoles) && (
+                      <div className="grid-cfg-sub">
+                        <div className="grid-cfg-kv">
+                          <span className="grid-cfg-kv-label">作业并发槽位<small>单槽内存均分</small></span>
                           <div className="grid-cfg-unit">
-                            <input
-                              type="number"
-                              min={f.min}
-                              max={f.max}
-                              step={f.int ? 1 : "any"}
-                              disabled={busy}
-                              value={draft[f.key]}
-                              onChange={e => setDraft(d => (d ? { ...d, [f.key]: e.target.value } : d))}
-                            />
-                            <span>{f.unitLabel}</span>
-                          </div>
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {managingNode.canEditSlots && (
-                <div className="grid-cfg-sec">
-                  <button
-                    type="button"
-                    className="grid-cfg-fold"
-                    aria-expanded={advOpen}
-                    onClick={() => setAdvOpen(o => !o)}
-                  >
-                    <div className="vlm-stack vlm-gap-xs" style={{ textAlign: "left" }}>
-                      <span className="grid-cfg-sec-title">算力配额与本地缓存</span>
-                      <span className="grid-cfg-sec-sub vlm-mono">{advSummary}</span>
-                    </div>
-                    <span className={`grid-cfg-fold-act${advOpen ? " is-open" : ""}`}>
-                      {advOpen ? "收起" : "展开调整"}
-                      <ChevronDown size={14} strokeWidth={1.9} />
-                    </span>
-                  </button>
-                  {advOpen && (
-                    <div className="grid-cfg-adv">
-                      {CAPACITY_GROUPS.map(grp => (
-                        <div key={grp.id} className="grid-cfg-adv-group">
-                          <div className="grid-cfg-adv-title">{grp.title}</div>
-                          <div className="grid-cfg-kv-grid">
-                            {CAPACITY_FIELDS.filter(f => f.group === grp.id).map(f => (
-                              <label key={f.key} className="grid-cfg-kv">
-                                <span className="grid-cfg-kv-label">{f.label}</span>
-                                <div className="grid-cfg-unit">
-                                  <input
-                                    type="number"
-                                    min={f.min}
-                                    max={f.max}
-                                    step={f.int ? 1 : "any"}
-                                    disabled={busy}
-                                    value={draft.capacity[f.key]}
-                                    onChange={e =>
-                                      setDraft(d => (d ? { ...d, capacity: { ...d.capacity, [f.key]: e.target.value } } : d))
-                                    }
-                                  />
-                                  <span>{f.unitLabel}</span>
-                                </div>
-                              </label>
-                            ))}
+                            <input type="number" min={1} aria-label="Lean 作业并发槽位" disabled={!managingNode.canEditSlots || busy} value={draft.configuredSlots} onChange={e => setDraft(d => (d ? { ...d, configuredSlots: e.target.value } : d))} />
+                            <span>槽</span>
                           </div>
                         </div>
-                      ))}
+                        <div className="grid-cfg-roles">
+                          {roleItems.map(item => {
+                            const checked = draft[item.key];
+                            const disabled = !managingNode.canEditRoles || busy || (item.needTrust && !draft.trusted);
+                            return (
+                              <button
+                                key={item.key} type="button" role="checkbox" aria-checked={checked} disabled={disabled}
+                                className={`grid-cfg-role${checked ? " is-on" : ""}`}
+                                onClick={() => setDraft(d => (d ? { ...d, [item.key]: !d[item.key], ...(item.key === "trusted" && d.trusted ? { allowTypecheck: false, allowAcceptance: false } : {}) } : d))}>
+                                <span className="grid-cfg-chk" aria-hidden="true">{checked && <Check size={10} strokeWidth={2.75} />}</span>
+                                <span className="grid-cfg-role-txt"><b>{item.title}</b><small className="vlm-mono">{item.sub}</small></span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {managingNode.canEditRoles && (
+                    <div className="grid-cfg-sec">
+                      <div className="grid-cfg-sec-head">
+                        <div>
+                          <div className="vlm-row vlm-gap-sm" style={{ flexWrap: "wrap" }}>
+                            <span className="grid-cfg-sec-title">托管 Agent 云电脑沙箱</span>
+                            <span className={`vlm-stamp grid-stamp ${sandboxReady ? "is-jade" : sandboxBuilding ? "is-ochre" : "is-cinnabar"}`}>
+                              {sandboxReady ? "Docker 就绪" : sandboxBuilding ? "镜像构建中" : "未检测到 Docker"}
+                            </span>
+                          </div>
+                          <div className="grid-cfg-sec-sub">
+                            {draft.allowAgentSandbox ? "新建沙箱容器立即按下方配额生效" : "开启后可配置容器槽位与 CPU/内存配额"}
+                          </div>
+                        </div>
+                        <button type="button" role="switch" aria-checked={draft.allowAgentSandbox} aria-label="启用托管 Agent 云电脑沙箱" className={`grid-cfg-switch is-jade${draft.allowAgentSandbox ? " is-on" : ""}`} disabled={busy} onClick={() => setDraft(d => (d ? { ...d, allowAgentSandbox: !d.allowAgentSandbox } : d))} />
+                      </div>
+                      {draft.allowAgentSandbox && (
+                        <div className="grid-cfg-kv-grid grid-cfg-sub">
+                          {SANDBOX_NUM_FIELDS.map(f => (
+                            <label key={f.key} className="grid-cfg-kv">
+                              <span className="grid-cfg-kv-label">{f.label}</span>
+                              <div className="grid-cfg-unit">
+                                <input type="number" min={f.min} max={f.max} step={f.int ? 1 : "any"} disabled={busy} value={draft[f.key]} onChange={e => setDraft(d => (d ? { ...d, [f.key]: e.target.value } : d))} />
+                                <span>{f.unitLabel}</span>
+                              </div>
+                            </label>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
-              )}
+
+                  {managingNode.canEditSlots && (
+                    <div className="grid-cfg-sec">
+                      <button type="button" className="grid-cfg-fold" aria-expanded={advOpen} onClick={() => setAdvOpen(o => !o)}>
+                        <div className="vlm-stack vlm-gap-xs" style={{ textAlign: "left" }}>
+                          <span className="grid-cfg-sec-title">算力配额与本地缓存</span>
+                          <span className="grid-cfg-sec-sub vlm-mono">{advSummary}</span>
+                        </div>
+                        <span className={`grid-cfg-fold-act${advOpen ? " is-open" : ""}`}>{advOpen ? "收起" : "展开调整"}<ChevronDown size={14} strokeWidth={1.9} /></span>
+                      </button>
+                      {advOpen && (
+                        <div className="grid-cfg-adv">
+                          {CAPACITY_GROUPS.map(grp => (
+                            <div key={grp.id} className="grid-cfg-adv-group">
+                              <div className="grid-cfg-adv-title">{grp.title}</div>
+                              <div className="grid-cfg-kv-grid">
+                                {CAPACITY_FIELDS.filter(f => f.group === grp.id).map(f => (
+                                  <label key={f.key} className="grid-cfg-kv">
+                                    <span className="grid-cfg-kv-label">{f.label}</span>
+                                    <div className="grid-cfg-unit">
+                                      <input type="number" min={f.min} max={f.max} step={f.int ? 1 : "any"} disabled={busy} value={draft.capacity[f.key]} onChange={e => setDraft(d => (d ? { ...d, capacity: { ...d.capacity, [f.key]: e.target.value } } : d))} />
+                                      <span>{f.unitLabel}</span>
+                                    </div>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
               {modalError && <p className="vl-error" role="alert" style={{ marginTop: 10 }}>{modalError}</p>}
             </form>

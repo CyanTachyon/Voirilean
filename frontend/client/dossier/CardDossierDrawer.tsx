@@ -1,56 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowLeft,
-  ChevronDown,
-  ChevronRight,
-  Orbit,
-  RotateCcw,
-  Wrench,
-  XCircle,
-} from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, Orbit, RotateCcw, Wrench, XCircle } from "lucide-react";
 import { ApprovalReviewPanel } from "../admin/ApprovalReviewPanel";
-import {
-  fetchDocument,
-  fetchPanelCardDetail,
-  fetchPanelSessionDetail,
-  markAdminCardStatus,
-} from "../api";
-import { CodeViewer, CopyButton } from "../CodeViewer";
+import { fetchDocument, fetchPanelCardDetail, fetchPanelSessionDetail, markAdminCardStatus } from "../api";
+import { CodeViewer } from "../CodeViewer";
 import { promptDialog } from "../DialogHost";
 import { toast } from "../ToastHost";
-import { ExpandableText, isLongExpandableText, SearchInput, SkeletonLines } from "../FormControls";
-import {
-  badgeToneClass,
-  canRepairCardTarget,
-  canRollbackTerminalToGenesis,
-  CARD_KIND_LABELS,
-  CARD_STATUS_META,
-  FEEDBACK_KIND_LABELS,
-  feedbackKindTone,
-  feedbackReasonTone,
-  GIVE_UP_REASON_LABELS,
-  isActiveJobState,
-  isCardPendingReview,
-  isProjectAdmin,
-  isVoidedCard,
-  jobStateLabel,
-  sessionStatusLabel,
-  sessionStatusTone,
-} from "../domain";
-import { durationMs, errorMessage, formatDateTime, middleTruncate } from "../format";
+import { CopyButton, ExpandableText, isLongExpandableText, SearchInput, SkeletonLines } from "../FormControls";
+import { badgeToneClass, canRepairCardTarget, canRollbackTerminalToGenesis, CARD_KIND_LABELS, CARD_STATUS_META, FEEDBACK_KIND_LABELS, feedbackKindTone, feedbackReasonTone, GIVE_UP_REASON_LABELS, isActiveJobState, isCardPendingReview, isProjectAdmin, isVoidedCard, jobStateLabel, sessionStatusLabel, sessionStatusTone } from "../domain";
+import { durationMs, errorMessage, formatDateTime, middleTruncate, parseEpochSec } from "../format";
 import { promptCardRollback, promptForceCloseSession, useDeclarationLinks, useKeyedAction } from "../hooks";
 import { renderBreakableIdent } from "../lean/LeanShared";
 import { detectRenderableDocKind, InlineMathText, RenderedMathView, useRenderedMath } from "../RenderedMathView";
 import { SessionJobList } from "../mission/SessionJobsDrawer";
 import { SlideOverDrawer } from "../SlideOverDrawer";
-import type {
-  PanelCardDetailResponse,
-  PanelSessionDetailResponse,
-  ProjectCardItem,
-  ProjectDocument,
-  Snapshot,
-  UserProfile,
-} from "../schema";
+import type { PanelCardDetailResponse, PanelSessionDetailResponse, ProjectCardItem, ProjectDocument, Snapshot, UserProfile } from "../schema";
 import "./cardDossier.css";
 
 interface CardDossierDrawerProps {
@@ -88,7 +51,7 @@ function toProjectCardItem(detail: PanelCardDetailResponse): ProjectCardItem {
     dependsOn: detail.dependsOn.map(d => d.code),
     ownedPaths: detail.ownedPaths,
     targetPath: detail.targetPath,
-    updatedAt: Math.floor(Date.parse(detail.updatedAt) / 1000) || 0,
+    updatedAt: parseEpochSec(detail.updatedAt) ?? 0,
   };
 }
 
@@ -175,7 +138,7 @@ function CardLineageRow({
       <div className="vlm-stack">
         {items.length > REF_CHIP_CAP && (
           <div className="cd-lineage-filter">
-            <SearchInput value={filter} onChange={setFilter} clearable iconSize={12} paddingLeft={26} placeholder="筛选卡片代号…" />
+            <SearchInput value={filter} onChange={setFilter} iconSize={12} paddingLeft={26} placeholder="筛选卡片代号…" />
           </div>
         )}
         <div className="vlm-row-wrap vlm-gap-sm">
@@ -295,58 +258,45 @@ export function CardDossierDrawer({
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [tab, cardCode]);
 
+  const loadSessionIds = useCallback((ids: string[], signal: AbortSignal, onLoaded?: (sid: string) => void) => {
+    for (const sid of ids) {
+      setSessionLoading(prev => ({ ...prev, [sid]: true }));
+      void fetchPanelSessionDetail(sid, signal)
+        .then(data => {
+          if (signal.aborted) return;
+          setSessionDetails(prev => ({ ...prev, [sid]: data }));
+          onLoaded?.(sid);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!signal.aborted) setSessionLoading(prev => ({ ...prev, [sid]: false }));
+        });
+    }
+  }, []);
+
   // Auto-restore previously expanded sessions when returning from JobDetailDrawer
   const restoreSessionsKey = (initialExpandedSessionIds || []).join(",");
   useEffect(() => {
     if (!restoreSessionsKey || !detail) return;
     const ids = restoreSessionsKey.split(",").filter(Boolean);
     const ac = new AbortController();
-    setExpandedSessions(prev => {
-      const next = { ...prev };
-      for (const sid of ids) next[sid] = true;
-      return next;
-    });
-    for (const sid of ids) {
-      setSessionLoading(prev => ({ ...prev, [sid]: true }));
-      void fetchPanelSessionDetail(sid, ac.signal)
-        .then(data => {
-          if (!ac.signal.aborted) setSessionDetails(prev => ({ ...prev, [sid]: data }));
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (!ac.signal.aborted) setSessionLoading(prev => ({ ...prev, [sid]: false }));
-        });
-    }
+    setExpandedSessions(prev => ({ ...prev, ...Object.fromEntries(ids.map(sid => [sid, true])) }));
+    loadSessionIds(ids, ac.signal);
     return () => ac.abort();
-  }, [restoreSessionsKey, detail]);
+  }, [restoreSessionsKey, detail, loadSessionIds]);
 
   // Auto-locate & expand the exact session containing highlightJobId when jumped from Diagnostics / JobDetail
   useEffect(() => {
     if (!highlightJobId || !highlightSessionId || !detail) return;
     const ac = new AbortController();
-    setSessionLoading(prev => ({ ...prev, [highlightSessionId]: true }));
-    void fetchPanelSessionDetail(highlightSessionId, ac.signal)
-      .then(data => {
-        if (ac.signal.aborted) return;
-        setSessionDetails(prev => ({ ...prev, [highlightSessionId]: data }));
-        setExpandedSessions(prev => ({ ...prev, [highlightSessionId]: true }));
-        window.setTimeout(() => {
-          document.getElementById(`dossier-job-${highlightJobId}`)?.scrollIntoView({
-            behavior: "smooth",
-            block: "center",
-          });
-        }, 80);
-      })
-      .catch(() => {
-        // ignore if session detail cannot be loaded
-      })
-      .finally(() => {
-        if (!ac.signal.aborted) {
-          setSessionLoading(prev => ({ ...prev, [highlightSessionId]: false }));
-        }
-      });
+    loadSessionIds([highlightSessionId], ac.signal, sid => {
+      setExpandedSessions(prev => ({ ...prev, [sid]: true }));
+      window.setTimeout(() => {
+        document.getElementById(`dossier-job-${highlightJobId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 80);
+    });
     return () => ac.abort();
-  }, [highlightJobId, highlightSessionId, detail]);
+  }, [highlightJobId, highlightSessionId, detail, loadSessionIds]);
 
   // Load locked target contract when detail loads
   useEffect(() => {
@@ -876,16 +826,16 @@ export function CardDossierDrawer({
                                 <code className="cd-muted-xs mono">{s.id.slice(0, 12)}</code>
                                 {isInvalidStatement ? (
                                   <>
-                                    <span className="vl-badge tone-danger">命题错误</span>
-                                    <span className="vl-badge tone-muted">已放弃</span>
+                                    <span className="vlm-stamp vlm-tone-cinnabar">命题错误</span>
+                                    <span className="vlm-stamp vlm-tone-muted">已放弃</span>
                                     {matchedFb?.resolvedByRollback && (
-                                      <span className="vl-badge tone-muted">已消解</span>
+                                      <span className="vlm-stamp vlm-tone-muted">已消解</span>
                                     )}
                                   </>
                                 ) : isTooHard ? (
                                   <>
-                                    <span className="vl-badge tone-warn">难度过高</span>
-                                    <span className="vl-badge tone-muted">已放弃</span>
+                                    <span className="vlm-stamp vlm-tone-ochre">难度过高</span>
+                                    <span className="vlm-stamp vlm-tone-muted">已放弃</span>
                                   </>
                                 ) : (
                                   <span className={badgeToneClass(sessionStatusTone(sessState, activeJobKind, activeJobSt))}>
@@ -893,7 +843,7 @@ export function CardDossierDrawer({
                                   </span>
                                 )}
                                 {isLastJobFailed && (
-                                  <span className="vl-badge tone-danger">
+                                  <span className="vlm-stamp vlm-tone-cinnabar">
                                     {lastJobSt === "resource_failed" ? "最近作业资源失败" : "最近作业失败"}
                                   </span>
                                 )}
@@ -972,7 +922,7 @@ export function CardDossierDrawer({
                               </span>
                             )}
                             {fb.resolvedByRollback && (
-                              <span className="vl-badge tone-muted">已因回滚消解</span>
+                              <span className="vlm-stamp vlm-tone-muted">已因回滚消解</span>
                             )}
                             <span className="muted">{fb.byUsername || "system"}</span>
                           </div>
