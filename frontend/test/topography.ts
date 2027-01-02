@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import type { ProgressNode, ProjectSummary } from "../client/schema";
 import { buildCardHierarchy, SYNTHETIC_TERMINAL_ID } from "../client/spatial/cardHierarchy";
+import { placeOverviewLabels } from "../client/spatial/overviewLabelLayout";
 import { buildTopographyLayout, focusView, type TopoProjectLayout, type XZ } from "../client/topography/topographyLayout";
-import { computeMarkerWorldScale, computeMistFocusMix, computeMountainCorePivot, computeUniverseLabelAlpha, computeZoomThresholds, createFlight, evaluateFlight, resolveZoomAnchor, smoothClearanceArc, ZOOM_LATCH_WINDOW_MS } from "../client/topography/topographyTransition";
+import { computeCompassRingAlpha, computeCompassSafeEllipse, computeNeighborMistFade, computeMarkerWorldScale, computeMistFocusMix, computeMountainCorePivot, computeUniverseLabelAlpha, computeZoomThresholds, createFlight, evaluateFlight, resolveZoomAnchor, smoothClearanceArc, stepPivotTarget, ZOOM_LATCH_WINDOW_MS } from "../client/topography/topographyTransition";
 import type { UniverseCardGraph } from "../client/useSnapshot";
 
 function node(id: string, overrides: Partial<ProgressNode> = {}): ProgressNode { return { id, title: id, cardKind: "PROOF", status: "completed", priority: 10, splitDepth: 0, ...overrides }; }
@@ -228,12 +229,11 @@ const graphs = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [String(i)
 const overview = buildTopographyLayout(Object.values(graphs).map(project), graphs, null, true, 1.7);
 const portrait = buildTopographyLayout(Object.values(graphs).slice(0, 3).map(project), graphs, null, true, 2);
 assert.deepEqual(portrait.projects.map(p => p.centre), [{ x: -1.85, z: -11.2 }, { x: 1.95, z: -1.6 }, { x: -1.35, z: 10.4 }]);
-const pinCount = (p: TopoProjectLayout, type: "active" | "blocked") => p.pins.filter(pin => pin.type === type).length;
-assert.equal(pinCount(focused, "active"), 8);
-assert.equal(pinCount(focused, "blocked"), 5);
+assert.equal(focused.pins.length, 8);
+assert(focused.pins.every(p => p.type === "active" && p.node.status !== "error" && p.node.status !== "blocked"));
+assert.equal(focused.pins.filter(p => p.node.status === "error").length, 0);
 assert.equal(focused.specs.length, 5);
-assert.deepEqual(overview.projects.map(p => pinCount(p, "active")), [8, 8, 8, 8, 8, 8]);
-assert.deepEqual(overview.projects.map(p => pinCount(p, "blocked")), [5, 5, 5, 5, 5, 5]);
+assert.deepEqual(overview.projects.map(p => p.pins.length), [8, 8, 8, 8, 8, 8]);
 
 const orphan: UniverseCardGraph = { ...one,
   nodes: [...one.nodes, node("a", { parentCardCode: "b" }), node("b", { parentCardCode: "a" }),
@@ -292,6 +292,35 @@ assert.equal(expiredToB.kind, "project");
 assert.equal(expiredToB.projectId, "B");
 const directSpring = resolveZoomAnchor(450, 500, anchors, spring, [0, 0, 0], null, 0, 1000);
 assert.equal(directSpring.kind, "spring");
+// Explicit label hover always locks that project even when closer to the spring or another peak.
+const labelPref = resolveZoomAnchor(450, 500, anchors, spring, [0, 0, 0], null, 0, 1000, ZOOM_LATCH_WINDOW_MS, { preferredProjectId: "B" });
+assert.equal(labelPref.kind, "project");
+assert.equal(labelPref.projectId, "B");
+// In universe scope, direct mountain hit beats a nearby central spring.
+const closeSpring = { x: 205, y: 205, visible: true };
+const mountainBeatsSpring = resolveZoomAnchor(210, 210, anchors, closeSpring, [0, 0, 0], null, 0, 1000);
+assert.equal(mountainBeatsSpring.kind, "project");
+assert.equal(mountainBeatsSpring.projectId, "A");
+// In project scope, hovering a visible neighbor overrides the focused mountain; otherwise stays on focused.
+const overrideB = resolveZoomAnchor(690, 205, anchors, spring, [0, 0, 0], null, 0, 1000, ZOOM_LATCH_WINDOW_MS, { focusedProjectId: "A" });
+assert.equal(overrideB.kind, "project");
+assert.equal(overrideB.projectId, "B");
+const stayA = resolveZoomAnchor(420, 420, anchors, spring, [0, 0, 0], null, 0, 1000, ZOOM_LATCH_WINDOW_MS, { focusedProjectId: "A" });
+assert.equal(stayA.kind, "project");
+assert.equal(stayA.projectId, "A");
+// Pivot convergence steps smoothly, snaps immediately under reduced motion, and completes within epsilon.
+{
+  const mid = stepPivotTarget([0, 0, 0], [10, 2, -4], 0.1, false);
+  assert(!mid.done);
+  assert(mid.dx > 5 && mid.dx < 10);
+  assert(Math.abs(mid.target[0] - mid.dx) < 1e-9);
+  const done = stepPivotTarget([9.995, 2, -4], [10, 2, -4], 0.016, false);
+  assert(done.done);
+  assert.deepEqual(done.target, [10, 2, -4]);
+  const instant = stepPivotTarget([0, 0, 0], [10, 2, -4], 0.016, true);
+  assert(instant.done);
+  assert.deepEqual(instant.target, [10, 2, -4]);
+}
 
 const wrapFlight = createFlight({
   startMs: 0, durationMs: 800,
@@ -346,6 +375,89 @@ assert(Math.abs(computeMarkerWorldScale(0.02, 5.5, 11, 0.032) - 0.11) < 1e-9);
   for (let i = 1; i < n - 1; i++) assert(smoothed[i] >= floorYs[i] - 1e-12, `interior sample ${i} fell below floor`);
   const peak = Math.max(...smoothed.map((y, i) => y - ys[i]));
   assert(peak < 0.5, `expected bounded smooth lift without spike, got ${peak}`);
+}
+
+// Overview label pure near-to-far occlusion deduplication, hysteresis, and hover override.
+{
+  // Foreground cluster (overlapping) + separate unobstructed distant cluster (also overlapping).
+  const scene = [
+    { id: "near-front", x: 300, y: 520, depth: 0.10, priority: 20, width: 140, height: 22, isHot: false },
+    { id: "near-mid",   x: 340, y: 515, depth: 0.18, priority: 900, width: 140, height: 22, isHot: false },
+    { id: "near-back",  x: 320, y: 505, depth: 0.25, priority: 1200, width: 140, height: 22, isHot: false },
+    { id: "far-front",  x: 960, y: 210, depth: 0.82, priority: 40, width: 140, height: 22, isHot: false },
+    { id: "far-mid",    x: 1000, y: 205, depth: 0.88, priority: 500, width: 140, height: 22, isHot: false },
+    { id: "far-back1",  x: 980, y: 200, depth: 0.94, priority: 800, width: 140, height: 22, isHot: false },
+    { id: "far-back2",  x: 950, y: 218, depth: 1.00, priority: 1500, width: 140, height: 22, isHot: false },
+  ];
+  const placed = placeOverviewLabels(scene, { width: 1440, height: 900 });
+  const visibleIds = new Set(placed.filter(p => p.visible).map(p => p.id));
+  assert.deepEqual(visibleIds, new Set(["near-front", "far-front"]), "each unobstructed cluster must show its own frontmost peak");
+
+  // Strict near-beats-far even when the farther peak has much higher card count.
+  const pair = placeOverviewLabels([
+    { id: "closer", x: 500, y: 360, depth: 0.20, priority: 20, width: 140, height: 22, isHot: false },
+    { id: "heavier-far", x: 540, y: 360, depth: 0.28, priority: 2000, width: 140, height: 22, isHot: false },
+  ], { width: 1440, height: 900 });
+  assert(pair[0]!.visible && !pair[1]!.visible, "closer peak must win over heavier occluded peak");
+
+  // Zero pairwise AABB overlaps across visible placements (desktop padding 24x18).
+  const vis = placed.filter(p => p.visible);
+  for (let i = 0; i < vis.length; i++) {
+    for (let j = i + 1; j < vis.length; j++) {
+      const a = vis[i]!, b = vis[j]!;
+      const overlap = a.x - 70 < b.x + 94 && a.x + 94 > b.x - 70 && a.y - 11 < b.y + 29 && a.y + 29 > b.y - 11;
+      assert(!overlap, `visible labels ${a.id} and ${b.id} must not overlap`);
+    }
+  }
+
+  // Orbit depth flip swaps the winner in each cluster.
+  const swapped = scene.map(c => ({ ...c, depth: 1.1 - c.depth }));
+  const afterOrbit = new Set(placeOverviewLabels(swapped, { width: 1440, height: 900 }).filter(p => p.visible).map(p => p.id));
+  assert.deepEqual(afterOrbit, new Set(["near-back", "far-back2"]), "orbiting must switch to the new frontmost peaks");
+
+  // Hysteresis (0.03) holds a previously visible borderline peak steady.
+  const cross = [
+    { id: "a", x: 400, y: 300, depth: 0.50, priority: 10, width: 120, height: 22, isHot: false },
+    { id: "b", x: 420, y: 300, depth: 0.52, priority: 10, width: 120, height: 22, isHot: false },
+    { id: "farRef", x: 1100, y: 300, depth: 1.50, priority: 10, width: 120, height: 22, isHot: false },
+  ];
+  assert(placeOverviewLabels(cross, { width: 1440, height: 900 }).find(p => p.id === "a")!.visible);
+  assert(placeOverviewLabels(cross, { width: 1440, height: 900, prevVisibleIds: new Set(["b"]) }).find(p => p.id === "b")!.visible);
+
+  // Hovering an occluded back peak reveals it at full opacity, hides its colliding front peak, and dims others.
+  const hovered = placeOverviewLabels(scene.map(c => c.id === "near-back" ? { ...c, isHot: true, width: 220, height: 40 } : c), { width: 1440, height: 900 });
+  const hot = hovered.find(p => p.id === "near-back")!;
+  assert(hot.visible && hot.isHot && hot.depthFade === 1, "hovered occluded peak must reveal at full opacity");
+  assert(!hovered.find(p => p.id === "near-front")!.visible, "colliding front peak must yield to hovered peak");
+  assert(hovered.find(p => p.id === "far-front")!.visible && hovered.find(p => p.id === "far-front")!.dimmed, "non-colliding distant label must stay visible and dimmed");
+}
+
+{
+  for (const [width, height] of [[1440, 900], [1280, 800]]) {
+    const preview = { left: width - 344, top: 70, right: width - 16, bottom: 270, width: 328, height: 200 };
+    const cx = width / 2, cy = height / 2, rx = cx - 84, ry = cy - 100;
+    const centered = computeCompassSafeEllipse(cx, cy, rx, ry, width, height);
+    assert.deepEqual(centered, { cx, cy, rx, ry, visible: true });
+    assert.deepEqual(computeCompassSafeEllipse(cx, cy, rx, ry, width, height, preview), centered);
+    const desktop = computeCompassSafeEllipse(20, height, 750, 450, width, height);
+    assert(desktop.visible && desktop.cx - desktop.rx === 82 && desktop.cx + desktop.rx <= width - 48);
+    assert(desktop.cy - desktop.ry === 80 && desktop.cy + desktop.ry === height - 94);
+    assert(Math.abs(desktop.rx / desktop.ry - 750 / 450) < 1e-9);
+    const shifted = computeCompassSafeEllipse(width, 0, 420, 230, width, height, preview);
+    assert.deepEqual(shifted, { cx: width - 48 - 420, cy: 310, rx: 420, ry: 230, visible: true });
+  }
+  const mobile = computeCompassSafeEllipse(210, 844, 358, 180, 390, 844);
+  assert.deepEqual(mobile, { cx: 195, cy: 618, rx: 179, ry: 90, visible: true });
+  assert(!computeCompassSafeEllipse(90, 140, 80, 60, 180, 280).visible);
+  assert(!computeCompassSafeEllipse(300, 280, 0, 60, 1024, 768).visible);
+  assert.equal(computeCompassRingAlpha("universe", 1, 1), 0);
+  assert.equal(computeCompassRingAlpha("project", 1, 1), 1);
+  assert(Math.abs(computeCompassRingAlpha("project", 1, 1.95) - 0.5) < 1e-9);
+  assert.equal(computeCompassRingAlpha("project", 1, 2.1), 0);
+  assert.equal(computeCompassRingAlpha("project", 1, 2.25), 0);
+  assert.equal(computeNeighborMistFade("universe", 1, 1), 0);
+  assert.equal(computeNeighborMistFade("project", 1, 1), 0.68);
+  assert.equal(computeNeighborMistFade("project", 1, 2.4), 0);
 }
 
 console.log(`Topography PASS (1, 314, 1,282 cards + transitions; 1,282-card layout ${ms.toFixed(2)} ms)`);

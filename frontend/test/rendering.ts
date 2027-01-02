@@ -1,66 +1,17 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import {
-  detectCodeLanguage,
-  highlightCodeBlockHtml,
-  tokenizeCodeLines,
-} from "../client/highlight";
+import { detectCodeLanguage, highlightCodeBlockHtml, tokenizeCodeLines } from "../client/highlight";
 import { renderInlineMathHtml, renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
 import { buildModuleImportEdges, layerColor } from "../client/lean/LeanShared";
 import { buildLeanBloomLayout, computeDirectionalCone, resolveLeanNodeRgb } from "../client/lean/leanLayout";
-import {
-  buildLeanHierarchy,
-  computeLeanAtlasLayout,
-  projectLeanAtlasCut,
-} from "../client/lean/leanAtlasLayout";
-import {
-  computeBundledCurve,
-  placeLabelsCollisionFree,
-  SpatialHashGrid,
-} from "../client/lean/leanGraphGeometry";
+import { buildLeanHierarchy, computeLeanAtlasLayout, projectLeanAtlasCut } from "../client/lean/leanAtlasLayout";
+import { computeBundledCurve, placeLabelsCollisionFree, SpatialHashGrid } from "../client/lean/leanGraphGeometry";
 import { appendCappedText, computeProgressPercent, formatProgressPercent, formatTokens, liveDuration, middleTruncatePath } from "../client/format";
-import {
-  CARD_KIND_LABELS,
-  compareProjects,
-  feedbackKindTone,
-  feedbackReasonTone,
-  jobStateLabel,
-  jobStateTone,
-  patchJobProgressRow,
-  sessionStateTone,
-  sessionStatusLabel,
-  sessionStatusTone,
-} from "../client/domain";
+import { CARD_KIND_LABELS, compareProjects, feedbackKindTone, feedbackReasonTone, jobStateLabel, jobStateTone, patchJobProgressRow, sessionStateTone, sessionStatusLabel, sessionStatusTone } from "../client/domain";
 import { detectRenderableDocKind } from "../client/RenderedMathView";
 import { parseAccountTab, parseInitialLocation, viewURL } from "../client/navigation";
-import {
-  COSMOS_SVG_INTERACT_TAIL_MS,
-  CosmosLabelLayer,
-  shouldSyncCosmosLabels,
-  type BodyLabelSpec,
-  type GalaxyLabelSpec,
-  type SvgElementLike,
-} from "../client/cosmos/cosmosLabelLayer";
-import {
-  bodyVisualExtent,
-  buildCardDagLayout,
-  buildGalaxyBodies,
-  buildUniverseGalaxies,
-  buildGalaxyOrientationBasis,
-  evaluateUniverseGalaxyCenter,
-  transformLocalToGalaxyWorld,
-  evaluateSpacetimeWellY,
-  evaluateSpacetimeSlopeAngle,
-  UNIVERSE_REF_BASIN_SCALE,
-  UNIVERSE_ORIGIN_POS,
-  UNIVERSE_ORBIT_SPEED,
-  CARD_DAG_NODE_H,
-  CARD_DAG_NODE_W,
-  effectiveOrbitRadius,
-  evaluateWorldPositions,
-  statusPointRgb,
-  SYNTHETIC_TERMINAL_ID,
-} from "../client/cosmos/cosmosLayout";
+import { COSMOS_SVG_INTERACT_TAIL_MS, CosmosLabelLayer, shouldSyncCosmosLabels, type BodyLabelSpec, type GalaxyLabelSpec, type SvgElementLike } from "../client/cosmos/cosmosLabelLayer";
+import { bodyVisualExtent, buildCardDagLayout, buildGalaxyBodies, buildUniverseGalaxies, buildGalaxyOrientationBasis, evaluateUniverseGalaxyCenter, transformLocalToGalaxyWorld, evaluateSpacetimeWellY, evaluateSpacetimeSlopeAngle, UNIVERSE_REF_BASIN_SCALE, UNIVERSE_ORIGIN_POS, UNIVERSE_ORBIT_SPEED, CARD_DAG_NODE_H, CARD_DAG_NODE_W, effectiveOrbitRadius, evaluateWorldPositions, statusPointRgb, SYNTHETIC_TERMINAL_ID } from "../client/cosmos/cosmosLayout";
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
 import { agentRunElapsedSec, durationInputToMinutes, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
 import { formatCompactElapsed, formatModelShort, inferModelFamily, resolveDispatchCardStatus, resolveExecutionBandTone } from "../client/mission/DispatchCardIcons";
@@ -264,23 +215,11 @@ assert(
 
 // 7. 3D Cosmos Layout & Multi-Scale Depth-17 Chain Safety
 function makeNode(overrides: Partial<ProgressNode> & { id: string }): ProgressNode {
-  return {
-    title: overrides.id,
-    cardKind: "PROOF",
-    status: "ready",
-    priority: 10,
-    splitDepth: 0,
-    parentCardCode: null,
-    splitRolledBack: false,
-    ...overrides,
-  };
+  return { title: overrides.id, cardKind: "PROOF", status: "ready", priority: 10, splitDepth: 0, parentCardCode: null, splitRolledBack: false, ...overrides };
 }
 
 // 7a. 1-card GENESIS-only project -> nascent singularity + GENESIS white hole, zero NaN
-const genesisOnly = buildGalaxyBodies(
-  [makeNode({ id: "GENESIS", cardKind: "GENESIS", status: "ready" })],
-  [],
-);
+const genesisOnly = buildGalaxyBodies([makeNode({ id: "GENESIS", cardKind: "GENESIS", status: "ready" })], []);
 assert(genesisOnly.some((b) => b.visualKind === "blackhole" && b.node === null), "synthetic nascent singularity expected");
 assert(genesisOnly.some((b) => b.id === "GENESIS" && b.visualKind === "whitehole"), "GENESIS white hole expected");
 const genesisWorld = evaluateWorldPositions(genesisOnly, 12.5);
@@ -344,21 +283,12 @@ assert(
 );
 
 // 7c. Depth-17 deep-split chain -> finite positive radii >= 0.0015 & non-overlapping clearances
-const deepChain: ProgressNode[] = [
-  makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "blocked" }),
-];
+const deepChain: ProgressNode[] = [makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "blocked" })];
 const deepEdges: { source: string; target: string }[] = [];
 for (let depth = 1; depth <= 17; depth++) {
   const id = `L${depth}`;
   const parentId = depth === 1 ? "TERMINAL" : `L${depth - 1}`;
-  deepChain.push(
-    makeNode({
-      id,
-      status: depth === 17 ? "ready" : "blocked",
-      parentCardCode: parentId,
-      splitDepth: depth,
-    }),
-  );
+  deepChain.push(makeNode({ id, status: depth === 17 ? "ready" : "blocked", parentCardCode: parentId, splitDepth: depth }));
   deepEdges.push({ source: id, target: parentId });
 }
 const deepBodies = buildGalaxyBodies(deepChain, deepEdges);
@@ -452,9 +382,7 @@ const solo = buildUniverseGalaxies([sampleProjects[0]!])[0]!;
 assert(solo.orbitR >= 3200 && Math.hypot(...UNIVERSE_ORIGIN_POS) === 0, "single project must orbit the origin");
 const quarter = evaluateUniverseGalaxyCenter(solo, Math.PI / (2 * UNIVERSE_ORBIT_SPEED));
 assert(Math.hypot(quarter[0] + solo.center[2], quarter[2] - solo.center[0]) < 1e-8, "quarter orbit must rotate XZ");
-const crowded = buildUniverseGalaxies(Array.from({ length: 50 }, (_, i) => ({
-  ...sampleProjects[0]!, id: "large-" + i, totalCards: 4000,
-})));
+const crowded = buildUniverseGalaxies(Array.from({ length: 50 }, (_, i) => ({ ...sampleProjects[0]!, id: "large-" + i, totalCards: 4000 })));
 for (const g of [solo, ...galaxies, ...crowded]) {
   const height = (r: number) => evaluateSpacetimeWellY(r, UNIVERSE_REF_BASIN_SCALE);
   assert(Math.abs(g.orbitY - height(g.orbitR)) < 1e-6, "galaxy center must sit on the same basin at every scale");
@@ -494,14 +422,7 @@ const mixedProjects: ProjectSummary[] = [
   { ...sampleProjects[0]!, id: "mmm-completed-early", status: "COMPLETED", createdAt: "2026-01-10T00:00:00Z" },
   { ...sampleProjects[1]!, id: "bbb-active-tie", status: "ACTIVE", createdAt: "2026-02-01T00:00:00Z" },
 ];
-const expectedProjectOrder = [
-  "bbb-active-tie",
-  "zzz-active-early",
-  "ccc-active-late",
-  "mmm-completed-early",
-  "bbb-completed-late",
-  "aaa-archived",
-];
+const expectedProjectOrder = ["bbb-active-tie", "zzz-active-early", "ccc-active-late", "mmm-completed-early", "bbb-completed-late", "aaa-archived"];
 const sortedMixed = [...mixedProjects].sort(compareProjects).map((p) => p.id);
 assert(
   JSON.stringify(sortedMixed) === JSON.stringify(expectedProjectOrder),
@@ -518,23 +439,14 @@ assert(
 // 7e. 2D Card DAG layout (small + 300-node large-graph aspect ratio check)
 const dag = buildCardDagLayout(
   multiNodes,
-  [
-    { source: "P01A", target: "P01" },
-    { source: "P01", target: "TERMINAL" },
-    { source: "P02", target: "TERMINAL" },
-  ],
+  [{ source: "P01A", target: "P01" }, { source: "P01", target: "TERMINAL" }, { source: "P02", target: "TERMINAL" }],
   false,
 );
 assert(dag.nodes.length === 6, `expected 6 live nodes in DAG (debris hidden), got ${dag.nodes.length}`);
 assert(dag.edges.length === 3, `expected 3 edges in DAG, got ${dag.edges.length}`);
 const dagAll = buildCardDagLayout(
   multiNodes,
-  [
-    { source: "P01A", target: "P01" },
-    { source: "P01B", target: "P01" },
-    { source: "P01", target: "TERMINAL" },
-    { source: "P02", target: "TERMINAL" },
-  ],
+  [{ source: "P01A", target: "P01" }, { source: "P01B", target: "P01" }, { source: "P01", target: "TERMINAL" }, { source: "P02", target: "TERMINAL" }],
   true,
 );
 assert(
@@ -662,15 +574,7 @@ const skewedNodes: ProgressNode[] = [
 ];
 const skewedEdges: { source: string; target: string }[] = [];
 const addSkewed = (id: string, parentId: string, splitDepth: number, status = "completed", rolledBack = false) => {
-  skewedNodes.push(
-    makeNode({
-      id,
-      parentCardCode: parentId,
-      splitDepth,
-      status,
-      splitRolledBack: rolledBack,
-    }),
-  );
+  skewedNodes.push(makeNode({ id, parentCardCode: parentId, splitDepth, status, splitRolledBack: rolledBack }));
   skewedEdges.push({ source: id, target: parentId });
 };
 // 14 top-level branches under TERMINAL
@@ -720,9 +624,7 @@ while (skewedNodes.length < 1282) {
   extraHubIdx++;
 }
 assert(skewedNodes.length === 1282, `expected 1282 skewed nodes, got ${skewedNodes.length}`);
-const expectedLiveSkewedCount = skewedNodes.filter(
-  (n) => !(n.status === "canceled" || (n.status === "error" && Boolean(n.splitRolledBack))),
-).length;
+const expectedLiveSkewedCount = skewedNodes.filter((n) => !(n.status === "canceled" || (n.status === "error" && Boolean(n.splitRolledBack)))).length;
 const skewedBodies = buildGalaxyBodies(skewedNodes, skewedEdges);
 assert(
   skewedBodies.length === expectedLiveSkewedCount,
@@ -752,10 +654,7 @@ assert(
   bulgeStars.length >= 25,
   `expected >= 25 dense galactic core bulge stars (orbitR < 420), got ${bulgeStars.length}`,
 );
-assert(
-  skewedLiveStars.some((s) => Math.abs(s.orbitY ?? 0) > 10),
-  "3D galactic core bulge must include vertical Y thickness (|orbitY| > 10)",
-);
+assert(skewedLiveStars.some((s) => Math.abs(s.orbitY ?? 0) > 10), "3D galactic core bulge must include vertical Y thickness (|orbitY| > 10)");
 const closeSpread = { planetFarT: 0, moonFarT: 0 };
 const farSpread = { planetFarT: 1, moonFarT: 1 };
 const worldT0 = evaluateWorldPositions(skewedBodies, 0, closeSpread);
@@ -834,10 +733,7 @@ assert(
   `expected all 9 live completed cards to remain visible, got ${liveCompletedOut.length}`,
 );
 assert(rolledById.get("P06_ROLLED") === undefined, "canceled ancestor itself must be excluded from 3D bodies");
-assert(
-  rolledById.get("P06_LIVE_HUB")?.visualKind === "star",
-  "live completed hub under canceled ancestor must re-parent and promote to a live star",
-);
+assert(rolledById.get("P06_LIVE_HUB")?.visualKind === "star", "live completed hub under canceled ancestor must re-parent and promote to a live star");
 
 // 7h. Deep & Wide SPEC Subtree Collision-Free Layout & Tiered Ring Grading (FA02F regression)
 const specHeavyNodes: ProgressNode[] = [
@@ -947,10 +843,7 @@ assert(SHADER_SOURCES.BULK_STRATA_FS.includes("fwidth("), "strata need derivativ
 for (const [name, src] of shaderEntries) {
   assert(src.includes("acesToneMap(") === (name === "COMPOSITE_FS"), "only the composite may tone map " + name);
 }
-assert(
-  !SHADER_SOURCES.SKYBOX_FS.includes("cell1") && !SHADER_SOURCES.SKYBOX_FS.includes("220.0"),
-  "SKYBOX_FS must not draw procedural white background dots",
-);
+assert(!SHADER_SOURCES.SKYBOX_FS.includes("cell1") && !SHADER_SOURCES.SKYBOX_FS.includes("220.0"), "SKYBOX_FS must not draw procedural white background dots");
 assert(
   !SHADER_SOURCES.PLANET_FS.includes("sdOctahedron") && !SHADER_SOURCES.PLANET_FS.includes("calcOctNormal"),
   "PLANET_FS must replace crude octahedron SDF with gilded astrolabe planet rendering",
@@ -973,17 +866,7 @@ for (const [name, src] of shaderEntries) {
 }
 
 // 9. Design hygiene (zero banned AI-slop tokens in frontend/client/) & dist production integrity
-const bannedTokens = [
-  "#38BDF8",
-  "#F5B749",
-  "#050810",
-  "#060910",
-  "#080C14",
-  "#0A0F19",
-  "#0B101A",
-  "#090D16",
-  "linear-gradient(90deg",
-];
+const bannedTokens = ["#38BDF8", "#F5B749", "#050810", "#060910", "#080C14", "#0A0F19", "#0B101A", "#090D16", "linear-gradient(90deg"];
 const clientDir = resolve(import.meta.dir, "../client");
 function walkFiles(dir: string): string[] {
   const out: string[] = [];
@@ -1065,15 +948,15 @@ assert(liveDuration(-5) === "—", `liveDuration(-5) mismatch: ${liveDuration(-5
 // 9e. 2D graph click-swallowing regression check (no eager setPointerCapture inside pointerdown) & Canvas DAG check
 const cardDagCanvasSrc = readFileSync(join(clientDir, "cosmos/CardDagCanvas.tsx"), "utf8");
 const leanSpectralSrc = readFileSync(join(clientDir, "lean/LeanSpectralGraph2D.tsx"), "utf8");
-const panZoomSrc = readFileSync(join(clientDir, "usePanZoom2D.ts"), "utf8");
+const pointerGesturesSrc = readFileSync(join(clientDir, "pointerGestures.ts"), "utf8");
 const cardDownBody = cardDagCanvasSrc.match(/const onPointerDown =[\s\S]*?\n  \};/)?.[0] || "";
-const leanDownBody = leanSpectralSrc.match(/const onDown =[\s\S]*?\n    \};/)?.[0] || "";
-const panZoomDownBody = panZoomSrc.match(/const onPointerDown =[\s\S]*?\n  \};/)?.[0] || "";
+const leanDownBody = leanSpectralSrc.match(/const onDown = [^\n;]+;/)?.[0] || "";
+const pgDownBody = pointerGesturesSrc.match(/pointerDown\([\s\S]*?\n    \},/)?.[0] || "";
 assert(cardDagCanvasSrc.includes("<canvas"), "CardDagCanvas must render 2D card DAG via HTML5 <canvas>");
 assert(cardDownBody.length > 0 && !cardDownBody.includes("setPointerCapture"), "CardDagCanvas onPointerDown must not eagerly call setPointerCapture (swallows clicks)");
 assert(leanSpectralSrc.includes("<canvas"), "LeanSpectralGraph2D must render 2D module graph via HTML5 <canvas>");
 assert(leanDownBody.length > 0 && !leanDownBody.includes("setPointerCapture"), "LeanSpectralGraph2D onDown must not eagerly call setPointerCapture (swallows clicks)");
-assert(panZoomDownBody.length > 0 && !panZoomDownBody.includes("setPointerCapture"), "usePanZoom2D onPointerDown must not eagerly call setPointerCapture (swallows SVG <g> clicks)");
+assert(pgDownBody.length > 0 && !pgDownBody.includes("setPointerCapture"), "pointerGestures.createPanZoom2DController pointerDown must not eagerly call setPointerCapture");
 
 // 9f. Semantic tone mappers (CardDossierDrawer reads feedbackId/feedbackKind/feedbackReason directly from API)
 assert(feedbackKindTone("INVALID_STATEMENT") === "danger", "INVALID_STATEMENT must map to danger");
@@ -1936,6 +1819,13 @@ assert(
   // Switch back to desktop mode: compact stroke attrs must be cleared
   layer.sync(svgA, [gDesktop], [bPill]);
   assert(!titleEl.attrs.has("paint-order") && bodyPill1.attrs.get("display") === undefined, "desktop switch must clear compact attrs and re-show reused pill");
+
+  // Empty progText must hide the progress <text> node and restoring it must re-show the reused element
+  const progEl = galaxyRoot1.children[8]!;
+  layer.sync(svgA, [{ ...gDesktop, callout: { ...gDesktop.callout!, mode: "desktop", progText: "" } }], [bPill]);
+  assert(progEl.attrs.get("display") === "none", "empty progText must hide galaxy progress text");
+  layer.sync(svgA, [gDesktop], [bPill]);
+  assert(galaxyRoot1.children[8] === progEl && progEl.attrs.get("display") === undefined && progEl.textContent === "100 / 200 · 50%", "non-empty progText must re-show reused progress text");
 
   // Re-attach cleanly when <svg> element remounts
   const svgB = makeMockEl("svg");

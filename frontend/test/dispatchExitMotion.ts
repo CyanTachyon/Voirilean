@@ -1,16 +1,6 @@
 import assert from "node:assert/strict";
 import { computeJobStageProgress } from "../client/mission/DispatchCardIcons";
-import {
-  classifyJobOutcome,
-  classifySessionOutcome,
-  diffRemovedItems,
-  EXIT_FILL_MS,
-  EXIT_STAGGER_MS,
-  IN_CARD_JOB_FILL_MS,
-  MAX_CONCURRENT_FLIGHT_PILLS,
-  mergeVisibleWithExiting,
-  planExitBatch,
-} from "../client/mission/dispatchExitMotion";
+import { classifyJobOutcome, classifySessionOutcome, diffRemovedItems, EXIT_FILL_MS, EXIT_STAGGER_MS, IN_CARD_JOB_FILL_MS, MAX_CONCURRENT_FLIGHT_PILLS, mergeVisibleWithExiting, planExitBatch } from "../client/mission/dispatchExitMotion";
 
 // Session outcome classification
 assert.equal(classifySessionOutcome("completed"), "succeeded");
@@ -31,12 +21,7 @@ assert.equal(classifyJobOutcome("queued"), null);
 assert.equal(classifyJobOutcome(undefined), null);
 
 // Diff guards: initial mount & scope/filter changes must emit zero exits
-const prev = [
-  { id: "s1", label: "P01" },
-  { id: "s2", label: "P02" },
-  { id: "s3", label: "P03" },
-  { id: "s4", label: "P04" },
-];
+const prev = [{ id: "s1", label: "P01" }, { id: "s2", label: "P02" }, { id: "s3", label: "P03" }, { id: "s4", label: "P04" }];
 const next = [{ id: "s2", label: "P02" }];
 const outcomes = { s1: "completed", s3: "aborted", s4: "active" };
 
@@ -78,13 +63,7 @@ const removed = diffRemovedItems({
   nextScopeKey: "board:all",
 });
 assert.equal(removed.length, 2, "Only items with known terminal outcomes exit");
-assert.deepEqual(
-  removed.map(r => [r.id, r.outcome, r.prevIndex]),
-  [
-    ["s1", "succeeded", 0],
-    ["s3", "cancelled", 2],
-  ],
-);
+assert.deepEqual(removed.map(r => [r.id, r.outcome, r.prevIndex]), [["s1", "succeeded", 0], ["s3", "cancelled", 2]]);
 
 // Burst exit planning: stagger + flight pill cap + non-success never flies
 const burst = [
@@ -110,11 +89,7 @@ assert.deepEqual(
 const plannedWithActive = planExitBatch(burst.slice(0, 3), 2);
 assert.deepEqual(
   plannedWithActive.map(p => [p.id, p.flyPill]),
-  [
-    ["j1", true],
-    ["j2", false],
-    ["j3", false],
-  ],
+  [["j1", true], ["j2", false], ["j3", false]],
   "Existing active flight pills count toward concurrency cap",
 );
 
@@ -129,11 +104,7 @@ const merged = mergeVisibleWithExiting(
   ],
   x => x.id,
 );
-assert.deepEqual(
-  merged.map(x => x.id),
-  ["a", "b", "c", "d", "z"],
-  "Reappeared live item wins and exiting items preserve order near prevIndex",
-);
+assert.deepEqual(merged.map(x => x.id), ["a", "b", "c", "d", "z"], "Reappeared live item wins and exiting items preserve order near prevIndex");
 
 // computeJobStageProgress: prevent premature 100% flash on running Lake compile steps
 const baseJob = {
@@ -156,11 +127,11 @@ assert.equal(
   99.9,
   "Running 5/5 Lake compile must cap at 99.9% until finished",
 );
-assert.equal(
-  computeJobStageProgress({ ...baseJob, state: "passed" }).pct,
-  100,
-  "Passed 1/1 Lake compile still reports 100%",
-);
+assert.equal(computeJobStageProgress({ ...baseJob, state: "passed" }).pct, 100, "Passed 1/1 Lake compile still reports 100%");
+const seedJob = { ...baseJob, phase: "seeding", activeStepLabel: "同步构建缓存", activeStepProgressUnit: "modules", activeStepProgressCurrent: 169, activeStepProgressTotal: 169 };
+assert.equal(computeJobStageProgress(seedJob).pct, null, "Active seeding modules 169/169 must stay indeterminate");
+assert.equal(computeJobStageProgress({ ...seedJob, activeStepProgressCurrent: 160 }).pct, null, "Active seeding modules 160/169 must stay indeterminate");
+assert.equal(computeJobStageProgress({ ...seedJob, activeStepProgressUnit: "blobs", activeStepProgressCurrent: 3, activeStepProgressTotal: 10 }).pct, 30, "Active seeding blobs must keep determinate progress");
 
 assert.ok(EXIT_FILL_MS > 0, "EXIT_FILL_MS must be positive so progress bar fills visibly before overlay");
 assert.ok(IN_CARD_JOB_FILL_MS > 0, "IN_CARD_JOB_FILL_MS must be positive so embedded bar fills before checkmark flash");
@@ -177,12 +148,7 @@ const plannedFill = planExitBatch(
 );
 assert.deepEqual(
   plannedFill.map(p => [p.id, p.fillFirst]),
-  [
-    ["withBar", true],
-    ["noBar", false],
-    ["failedWithBar", false],
-    ["cancelledWithBar", false],
-  ],
+  [["withBar", true], ["noBar", false], ["failedWithBar", false], ["cancelledWithBar", false]],
   "Only succeeded items with a progress bar should run the fill-first phase",
 );
 
