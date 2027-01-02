@@ -127,8 +127,7 @@ object WorkerSelfUpdate {
     suspend fun downloadVerifyAndStage(
         client: HttpClient,
         downloadUrl: String,
-        userUuid: String,
-        nodeName: String,
+        workerToken: String,
         expectedSha256: String,
         expectedSizeBytes: Long,
         targetJar: File,
@@ -141,8 +140,7 @@ object WorkerSelfUpdate {
             val digest = MessageDigest.getInstance("SHA-256")
             var totalBytes = 0L
             client.prepareGet(downloadUrl) {
-                header("X-User-UUID", userUuid)
-                header("X-Node-Name", nodeName)
+                header("X-Worker-Token", workerToken)
                 timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
             }.execute { resp ->
                 if (!resp.status.isSuccess()) {

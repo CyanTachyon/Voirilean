@@ -59,7 +59,6 @@ sealed interface WorkerFrame {
     @SerialName("worker.hello")
     data class WorkerHello(
         val protocolVersion: Int,
-        val nodeName: String,
         val runtime: RuntimeEnvSnapshot = RuntimeEnvSnapshot(),
         val hardware: HardwareProfile,
         val runningJobIds: List<String> = emptyList(),

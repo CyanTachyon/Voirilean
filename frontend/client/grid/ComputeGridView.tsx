@@ -292,6 +292,7 @@ function MetricCurveCard({
 type CapacityDraft = Record<keyof WorkerCapacityConfig, string>;
 
 type NodeConfigDraft = {
+  nodeName: string;
   configuredSlots: string;
   enabled: boolean;
   trusted: boolean;
@@ -309,6 +310,7 @@ type NodeConfigDraft = {
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
+const NODE_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const CAPACITY_FIELDS: readonly {
   key: keyof WorkerCapacityConfig;
@@ -414,6 +416,7 @@ export function ComputeGridView({
     setManagingNodeId(node.id);
     setModalError("");
     setDraft({
+      nodeName: node.nodeName,
       configuredSlots: String(node.configuredSlots),
       enabled: node.enabled,
       trusted: node.trusted,
@@ -448,6 +451,16 @@ export function ComputeGridView({
     if (!managingNode || !draft) return;
     setModalError("");
     const patch: Record<string, unknown> = {};
+    if (!managingNode.isBuiltinCentral && managingNode.canEditSlots) {
+      const nextName = draft.nodeName.trim();
+      if (!NODE_NAME_RE.test(nextName)) {
+        setModalError("节点名称仅支持 1~64 位字母、数字、下划线、点或连字符");
+        return;
+      }
+      if (nextName !== managingNode.nodeName) {
+        patch.nodeName = nextName;
+      }
+    }
     if (managingNode.canEditSlots && (draft.enabled || !managingNode.canEditRoles)) {
       const slots = Number(draft.configuredSlots.trim());
       if (!Number.isInteger(slots) || slots < 1) {
@@ -491,11 +504,12 @@ export function ComputeGridView({
         }
       }
     }
+    const nextDisplayName = (patch.nodeName as string | undefined) || managingNode.nodeName;
     const ok = await runWorkerAction(
       managingNode.id,
       () => apiFetch(`/api/workers/${encodeURIComponent(managingNode.id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
       {
-        successMsg: `已保存节点 ${managingNode.nodeName} 的配置。`,
+        successMsg: `已保存节点 ${nextDisplayName} 的配置。`,
         onError: msg => setModalError(msg),
       },
     );
@@ -545,7 +559,8 @@ export function ComputeGridView({
   const isDraftDirty = Boolean(
     managingNode &&
       draft &&
-      (draft.configuredSlots !== String(managingNode.configuredSlots) ||
+      ((!managingNode.isBuiltinCentral && managingNode.canEditSlots && draft.nodeName.trim() !== managingNode.nodeName) ||
+        draft.configuredSlots !== String(managingNode.configuredSlots) ||
         draft.enabled !== managingNode.enabled ||
         draft.trusted !== managingNode.trusted ||
         draft.allowDiagnostic !== managingNode.allowDiagnostic ||
@@ -729,10 +744,7 @@ export function ComputeGridView({
                   <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
                     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
                       <span className={`vl-dot lg ${statusDot}`} title={node.online ? "节点在线" : "节点离线"} />
-                      <strong style={{ fontSize: 15.5, letterSpacing: "-0.015em" }}>{node.label || node.nodeName}</strong>
-                      {node.label && node.label !== node.nodeName && (
-                        <code style={{ fontSize: 12, color: "var(--text-3)" }}>{node.nodeName}</code>
-                      )}
+                      <strong style={{ fontSize: 15.5, letterSpacing: "-0.015em" }}>{node.nodeName}</strong>
                       {node.isBuiltinCentral && <span className="vl-badge">中央内置</span>}
                       {node.trusted && !node.isBuiltinCentral && <span className="vl-badge tone-ok">受信任</span>}
                       {projectFilter && (
@@ -1025,6 +1037,21 @@ export function ComputeGridView({
       >
         {managingNode && draft && (
           <form id="node-config-form" className="vl-form" onSubmit={handleSaveNodeConfig}>
+            {!managingNode.isBuiltinCentral && managingNode.canEditSlots && (
+              <div className="vl-dep-box">
+                <label>
+                  <span>节点名称</span>
+                  <input
+                    type="text"
+                    maxLength={64}
+                    disabled={busyId === managingNode.id}
+                    value={draft.nodeName}
+                    onChange={e => setDraft(d => (d ? { ...d, nodeName: e.target.value } : d))}
+                  />
+                  <span className="vl-dep-hint">仅支持 1~64 位字母、数字、下划线、点或连字符，同账号下唯一；支持在线或离线修改，不影响节点连接与运行中的作业。</span>
+                </label>
+              </div>
+            )}
             <div className="vl-dep-box">
               <div className="vl-dep-head">
                 <VlCheckbox

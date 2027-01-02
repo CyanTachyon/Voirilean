@@ -229,16 +229,6 @@ class WorkerRegistry {
     fun listOnlineEnabledWorkers(nowSec: Long = Clock.System.now().epochSeconds): List<LiveWorker> =
         byId.values.filter { it.enabled && isOnline(it.record, it, nowSec) }
 
-    fun findOnlineByOwnerAndName(ownerUserId: UserId, nodeName: String): LiveWorker? {
-        val nowSec = Clock.System.now().epochSeconds
-        return byId.values.firstOrNull { live ->
-            !live.isBuiltinCentral &&
-                live.record.ownerUserId == ownerUserId &&
-                live.record.nodeName == nodeName &&
-                isOnline(live.record, live, nowSec)
-        }
-    }
-
     fun hasOnlineReadyWorker(runtimeEnvHash: String, kind: JobKind): Boolean =
         listOnlineEnabledWorkers().any { it.hasReadyEnv(runtimeEnvHash) && it.allowsJobKind(kind) }
 

@@ -32,7 +32,7 @@ data class WorkerNodeRecord(
     val id: WorkerNodeId,
     val ownerUserId: UserId?,
     val nodeName: String,
-    val label: String,
+    val authToken: String? = null,
     val isBuiltinCentral: Boolean = false,
     val enabled: Boolean,
     val configuredSlots: Int,
@@ -83,6 +83,7 @@ data class WorkerNodeRecord(
 
 @Serializable
 data class UpdateWorkerConfigRequest(
+    val nodeName: String? = null,
     val configuredSlots: Int? = null,
     val trusted: Boolean? = null,
     val allowDiagnostic: Boolean? = null,

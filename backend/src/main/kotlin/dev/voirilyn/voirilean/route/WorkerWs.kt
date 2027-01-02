@@ -25,6 +25,7 @@ import io.ktor.server.websocket.*
 import io.ktor.websocket.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 fun Route.workerWsRoutes() {
     val logger = VoirileanLogger.getLogger("WorkerWs")
@@ -37,26 +38,24 @@ fun Route.workerWsRoutes() {
     val workerBundleService = getKoin().get<WorkerBundleService>()
     val agentRunService = getKoin().get<AgentRunService>()
 
-    suspend fun resolveWorkerUser(call: ApplicationCall, validateNodeName: Boolean = false): Pair<Pair<UserRecord, String>?, HttpStatusCode> {
-        val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
-        val nodeNameHeader = call.request.headers["X-Node-Name"]?.trim()
-        if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank() || (validateNodeName && !NODE_NAME_REGEX.matches(nodeNameHeader))) {
-            return null to HttpStatusCode.BadRequest
-        }
-        val owner = users.findByWorkUuid(uuidHeader)
+    suspend fun resolveWorkerRecord(call: ApplicationCall): Pair<WorkerNodeRecord?, HttpStatusCode> {
+        val tokenHeader = call.request.headers["X-Worker-Token"]?.trim()
+        if (tokenHeader.isNullOrBlank()) return null to HttpStatusCode.BadRequest
+        val rec = workerNodes.findByAuthToken(tokenHeader) ?: return null to HttpStatusCode.Unauthorized
+        val owner = rec.ownerUserId?.let { users.findById(it) }
         if (owner == null || owner.disabled) return null to HttpStatusCode.Unauthorized
-        return (owner to nodeNameHeader) to HttpStatusCode.OK
+        return rec to HttpStatusCode.OK
     }
 
-    suspend fun authenticateWorkerUser(call: ApplicationCall, validateNodeName: Boolean = false): Pair<UserRecord, String>? {
-        val (pair, status) = resolveWorkerUser(call, validateNodeName)
-        if (pair == null) call.respond(status)
-        return pair
+    suspend fun authenticateWorkerRecord(call: ApplicationCall): WorkerNodeRecord? {
+        val (rec, status) = resolveWorkerRecord(call)
+        if (rec == null) call.respond(status)
+        return rec
     }
 
     /** Authenticated worker JAR download for automatic self-update (does not require node online). */
     get("/api/worker/jar") {
-        authenticateWorkerUser(call, validateNodeName = true) ?: return@get
+        authenticateWorkerRecord(call) ?: return@get
         val jarInfo = workerBundleService.resolveWorkerJarInfo()
         if (jarInfo == null || !jarInfo.file.isFile) { call.respond(HttpStatusCode.ServiceUnavailable); return@get }
         call.response.header(HttpHeaders.CacheControl, "no-store")
@@ -65,8 +64,8 @@ fun Route.workerWsRoutes() {
     }
 
     suspend fun authenticateWorkerNode(call: ApplicationCall): WorkerRegistry.LiveWorker? {
-        val (owner, nodeName) = authenticateWorkerUser(call) ?: return null
-        val live = workerRegistry.findOnlineByOwnerAndName(owner.id, nodeName)
+        val rec = authenticateWorkerRecord(call) ?: return null
+        val live = workerRegistry.getLive(rec.id)?.takeIf { WorkerRegistry.isOnline(it.record, it) }
         if (live == null) {
             call.respond(HttpStatusCode.Forbidden)
             return null
@@ -161,13 +160,12 @@ fun Route.workerWsRoutes() {
     }
 
     webSocket("/ws/worker") {
-        val (pair, status) = resolveWorkerUser(call, validateNodeName = true)
-        if (pair == null) {
-            val msg = if (status == HttpStatusCode.BadRequest) "Missing or invalid X-User-UUID / X-Node-Name" else "Invalid or disabled X-User-UUID"
+        val (authRecord, status) = resolveWorkerRecord(call)
+        if (authRecord == null) {
+            val msg = if (status == HttpStatusCode.BadRequest) "Missing X-Worker-Token" else "Invalid or revoked X-Worker-Token"
             close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, msg))
             return@webSocket
         }
-        val (owner, nodeNameHeader) = pair
 
         val firstFrame = incoming.receiveCatching().getOrNull() as? Frame.Text
         if (firstFrame == null) {
@@ -177,23 +175,26 @@ fun Route.workerWsRoutes() {
         val hello = runCatching {
             wsJson.decodeFromString(WorkerFrame.serializer(), firstFrame.readText()) as? WorkerFrame.WorkerHello
         }.getOrNull()
-        if (hello == null || hello.nodeName != nodeNameHeader || hello.protocolVersion < 1) {
+        if (hello == null || hello.protocolVersion < 1) {
             close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "Invalid worker.hello frame or unsupported protocolVersion"))
             return@webSocket
         }
 
         val centralJar = workerBundleService.resolveWorkerJarInfo()
         if (centralJar != null && !hello.jarSha256.equals(centralJar.sha256, ignoreCase = true)) {
-            workerNodes.findByOwnerAndName(owner.id, nodeNameHeader)?.let { existing ->
-                jobDispatcher.reconcileReconnectedWorker(existing.id, emptySet())
-            }
-            logger.info("Worker $nodeNameHeader jarSha256=${hello.jarSha256?.take(12) ?: "missing"} differs from central ${centralJar.sha256.take(12)}; requesting self-update")
+            jobDispatcher.reconcileReconnectedWorker(authRecord.id, emptySet())
+            logger.info("Worker ${authRecord.nodeName} jarSha256=${hello.jarSha256?.take(12) ?: "missing"} differs from central ${centralJar.sha256.take(12)}; requesting self-update")
             send(Frame.Text(wsJson.encodeToString(WorkerFrame.serializer(), WorkerFrame.CentralUpdateRequired(centralJar.sha256, centralJar.sizeBytes))))
             close(CloseReason(CloseReason.Codes.NORMAL, "Worker JAR update required"))
             return@webSocket
         }
 
-        val record = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, call.request.origin.remoteHost)
+        val record = workerNodes.updateOnHelloById(authRecord.id, hello, call.request.origin.remoteHost)
+            ?: run {
+                close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Worker node revoked or deleted"))
+                return@webSocket
+            }
+
         val live = workerRegistry.register(record, this, hello.runtime, hello.runningJobIds, hello.pendingResultJobIds, hello.sandbox)
         snapshotService.notifyWorkersChanged()
 
@@ -242,6 +243,9 @@ fun Route.workerWsRoutes() {
                 if (msg is WorkerFrame.WorkerJobResult) application.launch(Dispatchers.IO) { handle() } else handle()
             }
         } finally {
+            runCatching { withTimeoutOrNull(200L) { closeReason.await() } }.getOrNull()?.let { cr ->
+                logger.info("Worker ${live.record.nodeName} (${record.id}) WS closeReason: ${cr.code} ${cr.message}".trim())
+            }
             if (workerRegistry.unregister(record.id, live)) {
                 snapshotService.notifyWorkersChanged()
                 if (workerRegistry.getLive(record.id) == null) {

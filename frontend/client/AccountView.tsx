@@ -424,7 +424,7 @@ export function AccountView({
   const resetUuid = async () => {
     if (!(await confirmDialog({
       title: "重置工作区 UUID",
-      message: "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与 Worker 节点都需要更换新 UUID。",
+      message: "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与请求头鉴权 MCP 客户端都需要更换新 UUID（不影响算力节点）。",
       confirmLabel: "确认重置",
       danger: true,
     }))) return;
@@ -603,7 +603,7 @@ export function AccountView({
             {tab === "workspace" && (
               <div className="vl-card-box vl-account-stack">
                 <h3><FolderArchive size={15} /> 个人工作区</h3>
-                {renderWorkUuidBox("个人 Work UUID（同时用于 Agent 工作区与名下算力节点接入）")}
+                {renderWorkUuidBox("个人 Work UUID（用于 Agent 工作区与请求头鉴权 MCP 接入）")}
                 <p className="muted" style={{ margin: 0 }}>
                   下载并解压个人工作区压缩包，即可让 Agent 直接接入平台开展探索与证明；已有工作区可通过 <code>vl.sh update</code> 原地更新。
                 </p>
@@ -625,7 +625,6 @@ export function AccountView({
             {tab === "worker" && (
               <div className="vl-card-box vl-worker-bundle-panel">
                 <h3><Cpu size={15} /> 接入我的算力节点</h3>
-                {renderWorkUuidBox("个人 Work UUID（将自动写入下载包中的 worker.yaml）")}
                 {bundleLoading && !bundleStatus ? (
                   <p className="muted">正在查询中央服务器打包状态…</p>
                 ) : bundleStatus && !bundleStatus.enabled ? (
@@ -634,7 +633,7 @@ export function AccountView({
                   <>
                     <div className="vl-bundle-meta-grid">
                       <label className="vl-bundle-field">
-                        <span>节点名称（同账号下唯一，写入 worker.yaml）</span>
+                        <span>节点名称（同账号下唯一；若已存在则复用该节点令牌）</span>
                         <input
                           type="text"
                           className="vl-input"

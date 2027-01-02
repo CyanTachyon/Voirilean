@@ -159,7 +159,6 @@ private fun sampleWorkerNode(
     id: WorkerNodeId,
     ownerUserId: UserId? = null,
     nodeName: String = "node",
-    label: String = nodeName,
     isBuiltinCentral: Boolean = false,
     remoteAddress: String? = "127.0.0.1",
     osPlatform: String? = "Linux x86_64",
@@ -168,7 +167,6 @@ private fun sampleWorkerNode(
     id = id,
     ownerUserId = ownerUserId,
     nodeName = nodeName,
-    label = label,
     isBuiltinCentral = isBuiltinCentral,
     enabled = true,
     configuredSlots = 4,
@@ -641,22 +639,26 @@ private fun testConfigLoaderSingleFileRoundTrip() {
         assertTrue("configVersion: ${ConfigLoader.CURRENT_CONFIG_VERSION}" in generatedWorkerText, "generated worker.yaml must include current configVersion")
         assertTrue(!ConfigLoader.initWorker(workerFile), "second initWorker must reload existing file")
         assertTrue(ConfigLoader.worker.configVersion == ConfigLoader.CURRENT_CONFIG_VERSION, "worker configVersion must match")
-        assertTrue(ConfigLoader.worker.worker.nodeName == "worker-1", "default worker nodeName")
+        assertTrue(ConfigLoader.worker.worker.token.isEmpty(), "default worker token must be empty")
 
         val legacyWorkerFile = tmp.resolve("worker-legacy.yaml").toFile()
         Files.writeString(
             legacyWorkerFile.toPath(),
-            "configVersion: 0\nworker:\n  nodeName: \"my-mac-node\"\ncapacity:\n  hardwareMaxSlots: 16\nremovedWorkerFlag: 42\n",
+            "configVersion: 13\nworker:\n  token: \"vlw_keep_me_token\"\n  userUuid: \"old-uuid\"\n  nodeName: \"my-mac-node\"\ncapacity:\n  hardwareMaxSlots: 16\nremovedWorkerFlag: 42\n",
             StandardCharsets.UTF_8,
         )
         assertTrue(!ConfigLoader.initWorker(legacyWorkerFile), "loading legacy worker.yaml must return false")
         assertTrue(ConfigLoader.worker.configVersion == ConfigLoader.CURRENT_CONFIG_VERSION, "legacy worker config must upgrade")
-        assertTrue(ConfigLoader.worker.worker.nodeName == "my-mac-node", "legacy worker custom nodeName must be preserved")
+        assertTrue(ConfigLoader.worker.worker.token == "vlw_keep_me_token", "legacy worker token must be preserved")
         val upgradedWorkerText = Files.readString(legacyWorkerFile.toPath(), StandardCharsets.UTF_8)
         assertTrue("configVersion: ${ConfigLoader.CURRENT_CONFIG_VERSION}" in upgradedWorkerText, "rewritten worker.yaml must persist upgraded configVersion")
         assertTrue("packageDownloadTimeoutSeconds:" in upgradedWorkerText, "rewritten worker.yaml must backfill newly added fields")
-        assertTrue("my-mac-node" in upgradedWorkerText, "rewritten worker.yaml must keep custom values")
-        assertTrue("removedWorkerFlag" !in upgradedWorkerText && "capacity:" !in upgradedWorkerText, "rewritten worker.yaml must strip obsolete capacity and removed fields")
+        assertTrue("vlw_keep_me_token" in upgradedWorkerText, "rewritten worker.yaml must keep token")
+        assertTrue(
+            "removedWorkerFlag" !in upgradedWorkerText && "capacity:" !in upgradedWorkerText &&
+                "userUuid:" !in upgradedWorkerText && "nodeName:" !in upgradedWorkerText,
+            "rewritten worker.yaml must strip obsolete capacity, userUuid, nodeName, and removed fields",
+        )
         assertTrue("capacity:" !in upgradedCentralText, "rewritten central.yaml must strip obsolete capacity section")
 
         WorkerCapacityConfig().validate()
@@ -993,7 +995,7 @@ private fun testTelemetryStoreDownsampling() {
     try {
         val nowSec = Clock.System.now().epochSeconds
         val nodeId = WorkerNodeId("33333333-2222-3333-4444-555555555555")
-        val nodeRec = sampleWorkerNode(nodeId, nodeName = "central", label = "Central", isBuiltinCentral = true)
+        val nodeRec = sampleWorkerNode(nodeId, nodeName = "central", isBuiltinCentral = true)
         val telemetryFile = File(tmpDir, "telemetry.json.gz")
         val writer = TelemetryStore(telemetryFile)
         val m1 = WorkerFrame.TelemetryMetrics(25.0, 4L shl 30, 16L shl 30, 20L shl 30, 80L shl 30, 100L shl 30, 1000.0, 500.0, 15_000L, 7_500L)
@@ -1583,7 +1585,7 @@ private fun testWorkerBundleAssembly() {
         FileOutputStream(outLinux).use { fos ->
             WorkerBundleService.streamBundleDirect(
                 fakeJar, jarCrc, normLinuxZip, WorkerBundlePlatform.LINUX_X64,
-                "wss://example.com/app/ws/worker", "11111111-2222-3333-4444-555555555555", "node-lin", fos,
+                "wss://example.com/app/ws/worker", "vlw_testtoken1234567890abcdef", "node-lin", fos,
             )
         }
         ZipFile.builder().setFile(outLinux).get().use { zf ->
@@ -1601,14 +1603,14 @@ private fun testWorkerBundleAssembly() {
             assertTrue(linkEntry != null && linkEntry.isUnixSymlink, "JRE symlink must be preserved")
             assertTrue(zf.getUnixSymlink(linkEntry) == "../libjsig.so", "JRE symlink target mismatch")
             val yaml = zf.getInputStream(zf.getEntry("worker.yaml")).readAllBytes().toString(StandardCharsets.UTF_8)
-            assertTrue("wss://example.com/app/ws/worker" in yaml && "11111111-2222-3333-4444-555555555555" in yaml && "node-lin" in yaml, "worker.yaml mismatch")
+            assertTrue("wss://example.com/app/ws/worker" in yaml && "vlw_testtoken1234567890abcdef" in yaml, "worker.yaml mismatch: $yaml")
         }
 
         val outWin = tmpRoot.resolve("bundle-win.zip").toFile()
         FileOutputStream(outWin).use { fos ->
             WorkerBundleService.streamBundleDirect(
                 fakeJar, jarCrc, normWinZip, WorkerBundlePlatform.WINDOWS_X64,
-                "ws://127.0.0.1:8080/ws/worker", "11111111-2222-3333-4444-555555555555", "node-win", fos,
+                "ws://127.0.0.1:8080/ws/worker", "vlw_testtoken_win", "node-win", fos,
             )
         }
         ZipFile.builder().setFile(outWin).get().use { zf ->
@@ -1630,7 +1632,7 @@ private fun testWorkerBundleAssembly() {
         FileOutputStream(outJarOnly).use { fos ->
             WorkerBundleService.streamBundleDirect(
                 fakeJar, jarCrc, null, WorkerBundlePlatform.JAR_ONLY,
-                "ws://127.0.0.1:8080/ws/worker", "11111111-2222-3333-4444-555555555555", "node-jar", fos,
+                "ws://127.0.0.1:8080/ws/worker", "vlw_testtoken_jar", "node-jar", fos,
             )
         }
         ZipFile.builder().setFile(outJarOnly).get().use { zf ->
@@ -2537,7 +2539,7 @@ private fun testWorkerSelfUpdateAndLauncherGuard() {
             FileOutputStream(zipOut).use { fos ->
                 WorkerBundleService.streamBundleDirect(
                     fakeJar, crc32, null, WorkerBundlePlatform.JAR_ONLY,
-                    "ws://127.0.0.1:8080/ws/worker", "11111111-2222-3333-4444-555555555555", "loop-node", fos,
+                    "ws://127.0.0.1:8080/ws/worker", "vlw_testtoken_loop", "loop-node", fos,
                 )
             }
             ZipFile.builder().setFile(zipOut).get().use { zf ->
@@ -2874,7 +2876,6 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
         id = nodeId,
         ownerUserId = ownerId,
         nodeName = "gpu-1",
-        label = "GPU-1",
         remoteAddress = "10.0.0.9",
         osPlatform = "Linux x86_64",
         cpuCores = 16,
@@ -2894,6 +2895,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
             """"ownerUsername":"alice"""" in monitorJson &&
             """"ownerDisplayName":"Alice"""" in monitorJson &&
             """"cardCode":"P01"""" in monitorJson &&
+            """"label":""" !in monitorJson &&
             "alice@example.com" !in monitorJson &&
             "secret-host" !in monitorJson &&
             "10.0.0.9" !in monitorJson &&
@@ -3513,6 +3515,7 @@ class UnitChecksTest {
     @Test fun incrementalAxiomAudit() = testIncrementalAxiomAudit()
     @Test fun computeLeaderboardAggregation() = testComputeLeaderboardAggregation()
     @Test fun usageStatsAggregationAndWindowAlignment() = testUsageStatsAggregationAndWindowAlignment()
+    @Test fun workerTokenAuthAndNodeConfig() = testWorkerTokenAuthAndNodeConfig()
 }
 
 private fun testIncrementalAxiomAudit() {
@@ -4270,7 +4273,7 @@ private fun testEmailServiceAndVerificationCodeFlow() {
     val hOther = svc.computeCodeHash(key, "bob@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "123456")
     assertTrue(hReg.length == 64 && hReg != hReset && hReg != hOther, "HMAC code hash must be 64-hex and isolated by purpose & email")
 
-    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 12, "blank MailConfig unconfigured & configVersion=12")
+    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 14, "blank MailConfig unconfigured & configVersion=14")
     val yamlText = ConfigLoader.configSerializer.encodeToString(
         dev.voirilyn.voirilean.config.CentralYamlConfig.serializer(),
         dev.voirilyn.voirilean.config.CentralYamlConfig(configVersion = ConfigLoader.CURRENT_CONFIG_VERSION),
@@ -4497,7 +4500,7 @@ private fun findLocalLakeExecutable(): File? {
 }
 
 private fun testSplitProofReductionAuditAndDomino() {
-    assertTrue(ConfigLoader.CURRENT_CONFIG_VERSION == 12, "CURRENT_CONFIG_VERSION must be 12")
+    assertTrue(ConfigLoader.CURRENT_CONFIG_VERSION == 14, "CURRENT_CONFIG_VERSION must be 14")
     val defPol = ProjectPolicyConfig()
     assertTrue(
         defPol.maxChildrenPerSplit == 32 && defPol.maxSplitDepth == 128 &&
@@ -5055,4 +5058,25 @@ private fun testUsageStatsAggregationAndWindowAlignment() {
     assertTrue(allM.size == 2 && allM[0].tokens.total == 5500L && allU.single().jobsPassed == 12 && allU.single().cardsCompleted == 8, "all-time model/user totals")
     assertTrue(allP.first { it.projectId == "alpha" }.totalTokens == 6100L && allP.first { it.projectId == "legacy" }.totalTokens == 400L, "all-time project round attribution")
     println("[PASS] UsageStatsService time-bucket alignment, overview, domino/Top5 & all-time breakdown aggregation")
+}
+
+private fun testWorkerTokenAuthAndNodeConfig() {
+    val t1 = dev.voirilyn.voirilean.database.WorkerNodes.generateAuthToken()
+    val t2 = dev.voirilyn.voirilean.database.WorkerNodes.generateAuthToken()
+    assertTrue(t1.startsWith("vlw_") && t1.length == 52 && t1 != t2, "generateAuthToken must yield unique 52-char vlw_ tokens")
+
+    val welcome = WorkerFrame.CentralWelcome(
+        nodeId = "node-1",
+        requiredEnvs = emptyList(),
+        config = WorkerFrame.CentralConfigUpdate(true, 4, true, true, false, false, true),
+        heartbeatIntervalSeconds = 15L,
+    )
+    val encWelcome = wsJson.encodeToString(WorkerFrame.serializer(), welcome)
+    assertTrue("authToken" !in encWelcome, "CentralWelcome must not carry transitional authToken")
+    val decoded = wsJson.decodeFromString(WorkerFrame.serializer(), encWelcome) as WorkerFrame.CentralWelcome
+    assertTrue(decoded.nodeId == "node-1" && decoded.heartbeatIntervalSeconds == 15L, "CentralWelcome round-trip mismatch")
+
+    val renameReq = dataJson.decodeFromString<UpdateWorkerConfigRequest>("""{"nodeName":"gpu-renamed","configuredSlots":4}""")
+    assertTrue(renameReq.nodeName == "gpu-renamed" && renameReq.configuredSlots == 4, "UpdateWorkerConfigRequest nodeName round-trip")
+    println("[PASS] Worker token generation, pure CentralWelcome & UpdateWorkerConfigRequest nodeName")
 }

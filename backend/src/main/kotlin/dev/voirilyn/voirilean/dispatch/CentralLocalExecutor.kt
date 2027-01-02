@@ -92,7 +92,6 @@ class CentralLocalExecutor(
         )
         val env = toolchainManager.runtimeSnapshot()
         val rec = workerNodes.upsertBuiltinCentral(
-            label = localExecutorConfig.label,
             defaultEnabled = localExecutorConfig.enabled,
             defaultAllowDiagnostic = localExecutorConfig.allowDiagnostic,
             defaultAllowTypecheck = localExecutorConfig.allowTypecheck,

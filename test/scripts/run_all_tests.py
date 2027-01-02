@@ -343,17 +343,19 @@ def wait_job(sid: str, uuid: str, job_id: str, timeout_sec: float = 90.0):
     return wait_for(f"job {job_id}", done, timeout_sec=timeout_sec, interval=0.5)
 
 
-def setup_worker_dir(name: str, owner_uuid: str, offline_enabled: bool = True):
+def setup_worker_dir(name: str, owner_token: str, offline_enabled: bool = True):
     wdir = TEST_DIR / name
     wdata = wdir / "data"
+    wdir.mkdir(parents=True, exist_ok=True)
     cfg_path = wdir / "worker.yaml"
-    if not cfg_path.is_file():
-        run_jar_sync(["worker", f"-workDir={wdir}", f"-dataDir={wdata}"])
-    replace_regex_in_file(cfg_path, [
-        (r'^(\s*serverUrl:\s*)["\']?ws://127\.0\.0\.1:8080/ws/worker["\']?', rf'\g<1>"ws://127.0.0.1:{CENTRAL_PORT}/ws/worker"'),
-        (r'^(\s*userUuid:\s*)["\']?00000000-0000-0000-0000-000000000000["\']?', rf'\g<1>"{owner_uuid}"'),
-        (r'^(\s*nodeName:\s*)["\']?worker-1["\']?', rf'\g<1>"{name}"'),
-    ])
+    _, _, zip_bytes = http_req(
+        "GET",
+        f"/api/user/worker-bundle.zip?platform=jar-only&nodeName={urllib.parse.quote(name)}",
+        token=owner_token,
+        raw_bytes=True,
+    )
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        cfg_path.write_bytes(zf.read("worker.yaml"))
     if offline_enabled:
         tc_dir = str(TOOLCHAIN_BIN.parent)
         offline_block = (
@@ -701,7 +703,13 @@ def test_t2_auth_and_workspace_zip():
         assert_true((java_mode & 0o111) != 0, f"jre/bin/java not executable: {oct(java_mode)}")
         wy = zf.read("worker.yaml").decode("utf-8")
         assert_true(f"ws://127.0.0.1:{CENTRAL_PORT}/ws/worker" in wy, f"worker.yaml wrong serverUrl: {wy}")
-        assert_true(alice_uuid in wy and "alice-lin" in wy, f"worker.yaml missing uuid/nodeName: {wy}")
+        assert_true("token:" in wy and "vlw_" in wy, f"worker.yaml missing independent worker token: {wy}")
+        assert_true(alice_uuid not in wy and "userUuid:" not in wy and "nodeName:" not in wy, f"worker.yaml must not contain userUuid/nodeName: {wy}")
+
+    # Re-downloading bundle with same nodeName must reuse the exact same worker token
+    _, _, lin_zip_bytes2 = http_req("GET", "/api/user/worker-bundle.zip?platform=jar-only&nodeName=alice-lin", token=alice_tok, raw_bytes=True)
+    with zipfile.ZipFile(io.BytesIO(lin_zip_bytes2), "r") as zf:
+        assert_eq(zf.read("worker.yaml").decode("utf-8"), wy, "re-downloading bundle for existing nodeName must reuse auth token")
 
     # 2) windows-x64 bundle: must have start.ps1 (UTF-8 BOM) + start.cmd + jre/bin/java.exe, NO start.sh
     _, _, win_zip_bytes = http_req("GET", "/api/user/worker-bundle.zip?platform=windows-x64&nodeName=alice-win", token=alice_tok, raw_bytes=True)
@@ -1063,19 +1071,21 @@ def test_t5_workers_and_auto_provision(users_ctx):
         wait_url=f"{BASE_URL}/api/auth/config",
     )
 
-    setup_worker_dir("worker-diag", alice_uuid, offline_enabled=True)
-    setup_worker_dir("worker-accept", bob_uuid, offline_enabled=True)
-    setup_worker_dir("worker-unready", bob_uuid, offline_enabled=False)
+    setup_worker_dir("worker-diag", alice_tok, offline_enabled=True)
+    setup_worker_dir("worker-accept", bob_tok, offline_enabled=True)
+    setup_worker_dir("worker-unready", bob_tok, offline_enabled=False)
 
     for wname in ["worker-diag", "worker-accept", "worker-unready"]:
         wdir = TEST_DIR / wname
         start_daemon(wname, ["worker", f"-workDir={wdir}", f"-dataDir={wdir / 'data'}"])
 
     # New remote workers must default to Lean disabled & sandbox disabled (no auto-download on first connect).
+    expected_online = ("central", "worker-diag", "worker-accept", "worker-unready")
+
     def workers_online():
         _, _, res = http_req("GET", "/api/monitor?range=1h&projectId=demo", token=admin_tok)
         nodes = {n["nodeName"]: n for n in res["data"]["nodes"]}
-        if {"central", "worker-diag", "worker-accept", "worker-unready"}.issubset(nodes.keys()) and all(n["online"] for n in nodes.values()):
+        if all(k in nodes and nodes[k]["online"] for k in expected_online):
             if nodes["central"]["runtimeMatched"]:
                 return nodes
         return None
@@ -1092,7 +1102,7 @@ def test_t5_workers_and_auto_provision(users_ctx):
     def workers_ready():
         _, _, res = http_req("GET", "/api/monitor?range=1h&projectId=demo", token=admin_tok)
         nodes = {n["nodeName"]: n for n in res["data"]["nodes"]}
-        if {"central", "worker-diag", "worker-accept", "worker-unready"}.issubset(nodes.keys()) and all(n["online"] for n in nodes.values()):
+        if all(k in nodes and nodes[k]["online"] for k in expected_online):
             if nodes["central"]["runtimeMatched"] and nodes["worker-diag"]["runtimeMatched"] and nodes["worker-accept"]["runtimeMatched"] and len(nodes["worker-unready"]["failedEnvs"]) > 0:
                 return nodes
         return None
@@ -1118,6 +1128,11 @@ def test_t5_workers_and_auto_provision(users_ctx):
     http_req("DELETE", f"/api/workers/{central_id}", token=admin_tok, expect_statuses=(400,))
     http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"trusted": True, "allowTypecheck": True, "allowAcceptance": True, "allowDiagnostic": True, "enabled": True})
     http_req("PATCH", f"/api/workers/{diag_id}", token=alice_tok, body={"configuredSlots": 2, "capacity": {"remoteCacheSyncMinGapModules": 3}})
+    # Verify online nodeName rename (DB-only, decoupled from auth_token) & restore
+    http_req("PATCH", f"/api/workers/{diag_id}", token=alice_tok, body={"nodeName": "worker-diag-renamed"})
+    _, _, renamed_mon = http_req("GET", "/api/monitor?range=1h", token=admin_tok)
+    assert_true(any(n["id"] == diag_id and n["nodeName"] == "worker-diag-renamed" and n["online"] for n in renamed_mon["data"]["nodes"]), "online worker rename failed")
+    http_req("PATCH", f"/api/workers/{diag_id}", token=alice_tok, body={"nodeName": "worker-diag"})
     http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"configuredSlots": 2})
     # Temporarily disable built-in central executor so T6~T12 isolate remote-worker & 0-worker behavior; T14 re-enables and tests it.
     http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"enabled": False})
