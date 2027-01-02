@@ -101,7 +101,9 @@ function bakeMacro({ projects, size, step, cx, cz, focus, cache }: BakeInput, fu
   if (cache && !full) {
     for (let i = 0; i < cache.relax.length; i++) h[i * 4 + 3] = cache.relax[i];
   }
-  for (const project of projects) {
+  for (let pIdx = 0; pIdx < projects.length; pIdx++) {
+    const project = projects[pIdx];
+    const writeFull = Boolean(full && fullPeaks && (!focus || pIdx === 0));
     const base = project.ridges[0];
     let radius = base.length * 3.7;
     for (const ridge of project.ridges) {
@@ -134,10 +136,10 @@ function bakeMacro({ projects, size, step, cx, cz, focus, cache }: BakeInput, fu
           const y = ridge.height * shape;
           if (ridge === base) h[i] += y;
           else peaks[cell] += y * y * y;
-          if (fullPeaks && full) {
+          if (writeFull) {
             const max = ridge.fullHeight * shape;
-            if (ridge === base) full[cell] += max;
-            else fullPeaks[cell] += max * max * max;
+            if (ridge === base) full![cell] += max;
+            else fullPeaks![cell] += max * max * max;
           }
           // Use the relief and shade channels as scratch space until the final pass.
           h[i + 1] += y;
@@ -148,9 +150,9 @@ function bakeMacro({ projects, size, step, cx, cz, focus, cache }: BakeInput, fu
     stamp(base, radius, i => {
       h[i] += Math.cbrt(peaks[i / 4]);
       peaks[i / 4] = 0;
-      if (fullPeaks && full) {
-        full[i / 4] += Math.cbrt(fullPeaks[i / 4]);
-        fullPeaks[i / 4] = 0;
+      if (writeFull) {
+        full![i / 4] += Math.cbrt(fullPeaks![i / 4]);
+        fullPeaks![i / 4] = 0;
       }
     });
     const { summit, summitCrownRadius: crown } = project;
@@ -162,7 +164,7 @@ function bakeMacro({ projects, size, step, cx, cz, focus, cache }: BakeInput, fu
       const edge = smoothstep(r, dome, dome + 0.36);
       h[i] = lerp(crest - 0.30 * r * r, h[i], edge);
       h[i + 2] = lerp(project.summitMaturity * h[i + 1], h[i + 2], edge);
-      if (fullPeaks && full) full[i / 4] = lerp(fullCrest - 0.30 * r * r, full[i / 4], edge);
+      if (writeFull) full![i / 4] = lerp(fullCrest - 0.30 * r * r, full![i / 4], edge);
     });
   }
   for (let k = 0; k < h.length; k += 4) {
@@ -249,7 +251,7 @@ function bakeFocusPayload(input: FocusBakeInput, macroFn: (b: BakeInput, f?: Flo
   const { data, maturity } = macroFn(macro, full);
   let top = 0;
   for (let i = 0; i < full.length; i++) {
-    const h = full[i] + 0.28;
+    const h = Math.max(full[i], data[i * 4]) + 0.28;
     if (h > top) top = h;
   }
   const sampleFull = (x: number, z: number) => {
@@ -413,24 +415,39 @@ function focusWorker() {
   }`);
 }
 
-function buildFocusInput(project: TopoProjectLayout): FocusBakeInput {
+function toBakeProject(project: TopoProjectLayout, focus: boolean): BakeProject {
+  return {
+    ridges: focus ? project.ridges : project.ridges.filter(r => r.macroVisible),
+    summit: project.summit,
+    summitCrownRadius: project.summitCrownRadius,
+    summitMaturity: project.summitMaturity,
+    knolls: focus ? project.knolls.map(({ x, z, radius, height, completion }) => ({ x, z, radius, height, completion })) : [],
+    leafSites: focus ? project.cards.filter(c => c.tier === 3).map(({ x, z, knollRadius, knollHeight }) =>
+      ({ x, z, radius: knollRadius, height: knollHeight })) : [],
+  };
+}
+
+function focusBakeProjects(project: TopoProjectLayout, allProjects: readonly TopoProjectLayout[]): TopoProjectLayout[] {
+  const { cx, cz, size } = project.focusBox;
+  const boxHalf = size * 0.5;
+  const intersects = (p: XZ, radius: number) =>
+    Math.abs(p.x - cx) <= boxHalf + radius && Math.abs(p.z - cz) <= boxHalf + radius;
+  const neighbors = allProjects.filter(other => {
+    if (other === project) return false;
+    const base = other.ridges[0];
+    return other.ridges.some(r => r.macroVisible && intersects(r, r.length * 3.25))
+      || (base && intersects(base, base.length * 3.7))
+      || intersects(other.summit, other.summitCrownRadius * 0.86 + 0.36);
+  });
+  return [project, ...neighbors];
+}
+
+function buildFocusInput(project: TopoProjectLayout, allProjects: readonly TopoProjectLayout[]): FocusBakeInput {
   const { cx, cz, size } = project.focusBox;
   const step = size / (FOCUS_GRID - 1);
   const macro: BakeInput = {
-    size: FOCUS_GRID,
-    step,
-    cx,
-    cz,
-    focus: true,
-    projects: [{
-      ridges: project.ridges,
-      summit: project.summit,
-      summitCrownRadius: project.summitCrownRadius,
-      summitMaturity: project.summitMaturity,
-      knolls: project.knolls.map(({ x, z, radius, height, completion }) => ({ x, z, radius, height, completion })),
-      leafSites: project.cards.filter(c => c.tier === 3).map(({ x, z, knollRadius, knollHeight }) =>
-        ({ x, z, radius: knollRadius, height: knollHeight })),
-    }],
+    size: FOCUS_GRID, step, cx, cz, focus: true,
+    projects: focusBakeProjects(project, allProjects).map((p, i) => toBakeProject(p, i === 0)),
   };
   const cards: FocusCellCard[] = project.cards.map(c => ({ id: c.id, x: c.x, z: c.z, tier: c.tier, tier1Id: c.tier1Id, tier2Id: c.tier2Id, weight: c.weight, statusCode: c.statusCode }));
   return { macro, cx, cz, size, step, focusGrid: FOCUS_GRID, hoverGrid: HOVER_GRID, cards };
@@ -522,12 +539,7 @@ class HeightField {
       transfer.push(cache.shapes.buffer, cache.relax.buffer);
       this.cache = undefined;
     }
-    const fields = projects.map(({ ridges, summit, summitCrownRadius, summitMaturity, knolls, cards }) => ({
-      ridges: focus ? ridges : ridges.filter(r => r.macroVisible), summit, summitCrownRadius, summitMaturity,
-      knolls: focus ? knolls.map(({ x, z, radius, height, completion }) => ({ x, z, radius, height, completion })) : [],
-      leafSites: focus ? cards.filter(c => c.tier === 3).map(({ x, z, knollRadius, knollHeight }) =>
-        ({ x, z, radius: knollRadius, height: knollHeight })) : [],
-    }));
+    const fields = projects.map((p, i) => toBakeProject(p, focus && i === 0));
     return { size, step, cx, cz, projects: fields, focus, cache };
   }
   apply({ data, maturity }: Relief) {
@@ -728,6 +740,13 @@ class Terrain extends HeightField {
   baseHeight(p: XZ, mix = this.uniforms.uFocusMix.value, full = false) {
     const growth = full ? 1 : this.growth.value;
     if (!this.focus || mix <= 0 || !this.focus.containsXZ(p.x, p.z)) return this.sample(p.x, p.z, 0, growth, full);
+    if (!full) {
+      const fe = Math.max(Math.abs(p.x - this.focus.cx), Math.abs(p.z - this.focus.cz)) / this.focus.boxSize;
+      const m = mix * (1 - smoothstep(fe, 0.39, 0.49));
+      if (m <= 0.001) return this.sample(p.x, p.z, 0, growth, false);
+      const local = this.focus.sample(p.x, p.z, this.uniforms.uReliefMix.value, growth, false);
+      return m >= 0.999 ? local : lerp(this.sample(p.x, p.z, 0, growth, false), local, m);
+    }
     const local = this.focus.sample(p.x, p.z, this.uniforms.uReliefMix.value, growth, full);
     return mix === 1 ? local : lerp(this.sample(p.x, p.z, 0, growth, full), local, mix);
   }
@@ -822,8 +841,11 @@ const field = sampling + /* glsl */ `
   }
   float terrainHeight(vec2 p) {
     if(uFocusMix<=0.) return overview(p).r;
-    if(uFocusMix>=1.) return localHeight(p);
-    return mix(overview(p).r,localHeight(p),uFocusMix);
+    vec2 fe=abs(p-uFocusBox.xy)/uFocusBox.z;
+    float m=uFocusMix*(1.-smoothstep(.39,.49,max(fe.x,fe.y)));
+    if(m<=0.001) return overview(p).r;
+    if(m>=0.999) return localHeight(p);
+    return mix(overview(p).r,localHeight(p),m);
   }
 `;
 
@@ -920,7 +942,7 @@ function stone(terrain: Terrain, focus = false) {
             vec2 fe=abs(vXZ-uFocusBox.xy)/uFocusBox.z;
             float fMask=1.-smoothstep(.39,.48,max(fe.x,fe.y));
             if(fMask>0.001) {
-              fSink=0.06*uFocusMix*fMask*smoothstep(.004,.04,localHeight(vXZ));
+              fSink=0.015*uFocusMix*fMask*smoothstep(.004,.04,localHeight(vXZ));
             }
           }
           vec4 eye=modelViewMatrix*vec4(position.x,vHeight-fSink,position.z,1.);
@@ -1073,7 +1095,7 @@ function stone(terrain: Terrain, focus = false) {
           float boxMask=1.-smoothstep(.39,.50,max(edge.x,edge.y));
           float footMask=smoothstep(.004,.055,h);
           float alpha=uFocusMix*boxMask*footMask;
-          if(alpha<0.004) discard;
+          if(alpha<0.04) discard;
           gl_FragColor=vec4(mix(color,mist,fog),alpha);
         #else
           if(uFocusMix>0.96) {
@@ -1581,7 +1603,7 @@ const ridgeRelief = (r: TopoRidge) => [r.height, r.maturity];
 export class TopographySceneController {
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "default" });
   private readonly canvas = this.renderer.domElement;
-  private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 160);
+  private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -80, 240);
   private readonly scene = new THREE.Scene();
   private readonly controls = new OrbitControls(this.camera, this.canvas);
   private readonly terrain = new Terrain();
@@ -1731,9 +1753,16 @@ export class TopographySceneController {
     return Boolean(pid && this.terrain.focus && this.focusReadyProjectId === pid);
   }
   private focusCacheLimit(): number { return this.width >= 768 ? 2 : 1; }
-  private computeFocusKeys(p: TopoProjectLayout) {
-    const structKey = JSON.stringify([p.project.id, p.focusBox, p.ridges.map(ridgeStructure), p.cards.map(c => [c.id, c.x, c.z, c.weight, c.tier, c.tier1Id, c.tier2Id, c.knollRadius])]);
-    const reliefKey = JSON.stringify([p.ridges.map(ridgeRelief), p.knolls.map(k => k.completion), p.cards.map(c => c.knollHeight)]);
+  private computeFocusKeys(p: TopoProjectLayout, allProjects = this.layout?.projects ?? [p]) {
+    const neighbors = focusBakeProjects(p, allProjects).slice(1);
+    const structKey = JSON.stringify([
+      p.project.id, p.focusBox, p.ridges.map(ridgeStructure), p.cards.map(c => [c.id, c.x, c.z, c.weight, c.tier, c.tier1Id, c.tier2Id, c.knollRadius]),
+      neighbors.map(n => [n.project.id, n.summitCrownRadius, n.ridges.filter(r => r.macroVisible).map(ridgeStructure)]),
+    ]);
+    const reliefKey = JSON.stringify([
+      p.ridges.map(ridgeRelief), p.knolls.map(k => k.completion), p.cards.map(c => c.knollHeight),
+      neighbors.map(n => n.ridges.filter(r => r.macroVisible).map(ridgeRelief)),
+    ]);
     return { structKey, reliefKey, cacheKey: `${structKey}|${reliefKey}` };
   }
   private putFocusPool(cacheKey: string, field: FocusField) {
@@ -1852,7 +1881,7 @@ export class TopographySceneController {
       return;
     }
     if (sync) {
-      const payload = bakeFocusPayload(buildFocusInput(project), bakeMacro);
+      const payload = bakeFocusPayload(buildFocusInput(project, this.layout?.projects ?? [project]), bakeMacro);
       const field = new FocusField(this.terrain, project, payload, keys.cacheKey);
       field.uploadStep(this.renderer);
       field.uploadStep(this.renderer);
@@ -1869,7 +1898,7 @@ export class TopographySceneController {
       this.focusBakeMeta.delete(seq);
       if (this.focusBakeInFlightKey === keys.cacheKey) this.focusBakeInFlightKey = "";
       if (seq !== this.focusBakeSeq) return;
-      this.finishFocusBake(seq, keys.cacheKey, targetProjectId, bakeFocusPayload(buildFocusInput(project), bakeMacro));
+      this.finishFocusBake(seq, keys.cacheKey, targetProjectId, bakeFocusPayload(buildFocusInput(project, this.layout?.projects ?? [project]), bakeMacro));
     };
     if (this.fWorker === null) return runSyncFallback();
     try {
@@ -1898,7 +1927,7 @@ export class TopographySceneController {
         };
         this.fWorker = worker;
       }
-      this.fWorker.postMessage({ seq, key: keys.cacheKey, input: buildFocusInput(project) });
+      this.fWorker.postMessage({ seq, key: keys.cacheKey, input: buildFocusInput(project, this.layout?.projects ?? [project]) });
     } catch {
       this.fWorker = null;
       runSyncFallback();
@@ -2281,7 +2310,7 @@ export class TopographySceneController {
       this.invalidate();
     };
     // Transferred shape buffers may be detached. Rebuild inputs from the current layout.
-    const bakeSync = () => apply(macro ? bakeMacro(this.terrain.input(this.layout.projects, false)) : undefined, local ? bakeMacro(this.terrain.focus!.input([this.focused!], true)) : undefined);
+    const bakeSync = () => apply(macro ? bakeMacro(this.terrain.input(this.layout.projects, false)) : undefined, local ? bakeMacro(this.terrain.focus!.input(focusBakeProjects(this.focused!, this.layout.projects), true)) : undefined);
     if (this.worker === null) return bakeSync();
     const fallback = () => {
       this.worker?.terminate();
@@ -2294,7 +2323,7 @@ export class TopographySceneController {
       worker.onmessageerror = fallback;
       worker.onmessage = ({ data }: MessageEvent<{ seq: number; fields: [Relief?, Relief?] }>) => { if (this.growthJob?.seq === data.seq) apply(...data.fields); };
       const transfer: Transferable[] = [];
-      const inputs = [macro && this.terrain.input(this.layout.projects, false, transfer), local && this.terrain.focus!.input([this.focused!], true, transfer)];
+      const inputs = [macro && this.terrain.input(this.layout.projects, false, transfer), local && this.terrain.focus!.input(focusBakeProjects(this.focused!, this.layout.projects), true, transfer)];
       worker.postMessage({ seq, inputs }, transfer);
     } catch { fallback(); }
   }
