@@ -831,14 +831,7 @@ export function JobDetailDrawer({
 
           <div className="vlm-row-wrap vlm-row-between jd-log-toolbar">
             <div className="mission-terminal-toolbar-left">
-              <SearchInput
-                className="mission-log-search"
-                iconSize={13}
-                value={logSearch}
-                onChange={setLogSearch}
-                placeholder="过滤日志关键词…"
-                ariaLabel="过滤日志关键词"
-              />
+              <SearchInput className="mission-log-search" iconSize={13} value={logSearch} onChange={setLogSearch} placeholder="过滤日志关键词…" ariaLabel="过滤日志关键词" />
               <button
                 type="button"
                 className={`vlm-drawer-tool-btn${onlyErrors ? " is-active" : ""}`}

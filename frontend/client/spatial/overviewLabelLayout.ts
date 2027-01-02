@@ -1,18 +1,8 @@
 import { clamp, lerp, smoothstep } from "../mathCore";
 
-export interface OverviewDepthItem {
-  id: string;
-  depth: number;
-  priority: number;
-  isHot: boolean;
-  inViewport: boolean;
-}
+export interface OverviewDepthItem { id: string; depth: number; priority: number; isHot: boolean; inViewport: boolean; }
 
-export interface RankedOverviewDepth<T extends OverviewDepthItem> {
-  item: T;
-  depthT: number;
-  depthFade: number;
-}
+export interface RankedOverviewDepth<T extends OverviewDepthItem> { item: T; depthT: number; depthFade: number; }
 
 export function rankOverviewByDepth<T extends OverviewDepthItem>(
   items: readonly T[],
@@ -41,33 +31,12 @@ export function rankOverviewByDepth<T extends OverviewDepthItem>(
     if (a.item.priority !== b.item.priority) return b.item.priority - a.item.priority;
     return a.item.id.localeCompare(b.item.id);
   });
-  return {
-    ranked: scored.map(({ item, depthT, depthFade }) => ({ item, depthT, depthFade })),
-    inViewCount,
-    hasAnyHot,
-  };
+  return { ranked: scored.map(({ item, depthT, depthFade }) => ({ item, depthT, depthFade })), inViewCount, hasAnyHot };
 }
 
-export interface OverviewLabelCandidate {
-  id: string;
-  x: number;
-  y: number;
-  depth: number;
-  priority: number;
-  width: number;
-  height: number;
-  isHot: boolean;
-}
+export interface OverviewLabelCandidate { id: string; x: number; y: number; depth: number; priority: number; width: number; height: number; isHot: boolean; }
 
-export interface OverviewLabelPlacement {
-  id: string;
-  x: number;
-  y: number;
-  visible: boolean;
-  isHot: boolean;
-  depthFade: number;
-  dimmed: boolean;
-}
+export interface OverviewLabelPlacement { id: string; x: number; y: number; visible: boolean; isHot: boolean; depthFade: number; dimmed: boolean; }
 
 export function placeOverviewLabels(
   candidates: readonly OverviewLabelCandidate[],
@@ -77,10 +46,7 @@ export function placeOverviewLabels(
   const mobile = width <= 640;
   const padX = mobile ? 14 : 24;
   const padY = mobile ? 12 : 18;
-  const items = candidates.map(c => ({
-    ...c,
-    inViewport: c.x >= -24 && c.x <= width + 24 && c.y >= 36 && c.y <= height - 48,
-  }));
+  const items = candidates.map(c => ({ ...c, inViewport: c.x >= -24 && c.x <= width + 24 && c.y >= 36 && c.y <= height - 48 }));
   const { ranked, hasAnyHot } = rankOverviewByDepth(items, prevVisibleIds);
   const placed: { l: number; r: number; t: number; b: number }[] = [];
   const out = new Map<string, OverviewLabelPlacement>();

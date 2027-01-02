@@ -85,10 +85,7 @@ export function SpatialCardPreview({
   }, [active, projectId, nodeId, stateVersion, cacheRef]);
 
   const previewDetail = detail && detail.projectId === projectId && detail.code === nodeId ? detail : null;
-  const leanCount = useMemo(
-    () => (previewDetail ? previewDetail.ownedPaths.filter(p => p.endsWith(".lean")).length : 0),
-    [previewDetail],
-  );
+  const leanCount = useMemo(() => (previewDetail ? previewDetail.ownedPaths.filter(p => p.endsWith(".lean")).length : 0), [previewDetail]);
 
   if (!active || !node) return null;
 

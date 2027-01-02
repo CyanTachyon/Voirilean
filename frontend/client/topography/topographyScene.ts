@@ -1439,15 +1439,7 @@ function buildEntryRings(projects: TopoProjectLayout[], terrain: Terrain, group:
   group.add(rings);
 }
 
-interface SurveyPin {
-  type: "active";
-  group: THREE.Group;
-  stem: THREE.Mesh;
-  head: THREE.Mesh;
-  opacity: { value: number };
-  headY: number;
-  radius: number;
-}
+interface SurveyPin { type: "active"; group: THREE.Group; stem: THREE.Mesh; head: THREE.Mesh; opacity: { value: number }; headY: number; radius: number; }
 interface Monument {
   body: THREE.Group;
   milestoneState?: "completed" | "active" | "blocked" | "pending";
@@ -3216,12 +3208,7 @@ export class TopographySceneController {
     } else if (this.pivotLock) {
       const target = this.layout?.projects.find(p => p.project.id === this.pivotLock!.projectId);
       const goalAim = target ? this.computeProjectPose(target).aim : this.pivotLock.aim;
-      const step = stepPivotTarget(
-        [this.controls.target.x, this.controls.target.y, this.controls.target.z],
-        goalAim,
-        dt,
-        still,
-      );
+      const step = stepPivotTarget([this.controls.target.x, this.controls.target.y, this.controls.target.z], goalAim, dt, still);
       this.shiftTargetAndCamera(step.dx, step.dy, step.dz);
       if (step.done) this.pivotLock = null;
       this.pillsDirty = true;

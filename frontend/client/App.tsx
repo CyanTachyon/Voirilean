@@ -53,20 +53,10 @@ const THEME_KEY = "voirilean_theme";
 const THEME_TRANSITION_DURATION_MS = 300;
 const STANDBY_REALM_EVICT_MS = 180_000;
 
-interface FrozenRealmSlotProps {
-  kind: ThemeMode;
-  active: boolean;
-  sceneProps: SpatialSceneProps;
-  fallback: ReactNode;
-}
+interface FrozenRealmSlotProps { kind: ThemeMode; active: boolean; sceneProps: SpatialSceneProps; fallback: ReactNode; }
 
 const FrozenRealmSlot = memo(function FrozenRealmSlot({ kind, active, sceneProps, fallback }: FrozenRealmSlotProps) {
-  const props: SpatialSceneProps = {
-    ...sceneProps,
-    active,
-    suspended: sceneProps.suspended || !active,
-    cameraCmd: active ? sceneProps.cameraCmd : null,
-  };
+  const props: SpatialSceneProps = { ...sceneProps, active, suspended: sceneProps.suspended || !active, cameraCmd: active ? sceneProps.cameraCmd : null };
   return (
     <div className={`vl-spatial-slot ${active ? "is-active" : "is-inactive"}`} aria-hidden={!active} inert={!active || undefined}>
       <Suspense fallback={active ? fallback : null}>

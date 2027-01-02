@@ -265,12 +265,7 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
         </div>
 
         <div className="vlm-row vlm-gap-md vlm-shrink-0 ma-masthead-right">
-          <TabStrip
-            ariaLabel="耗时分析时间窗口"
-            value={analyticsHours}
-            onChange={setAnalyticsHours}
-            items={WINDOW_OPTIONS}
-          />
+          <TabStrip ariaLabel="耗时分析时间窗口" value={analyticsHours} onChange={setAnalyticsHours} items={WINDOW_OPTIONS} />
 
           <div className="vlm-row vlm-gap-sm ma-actions-group">
             <span className="vlm-row vlm-gap-sm vlm-mono ma-live-meta ma-live-meta-mobile">

@@ -402,12 +402,7 @@ export function CardPracticalViews({
 
             <div className="vlm-row vlm-shrink-0 ca-filter-actions">
               {filterActive && (
-                <button
-                  type="button"
-                  className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon ca-clear-btn"
-                  onClick={clearFilters}
-                  title="清除当前搜索与状态筛选"
-                >
+                <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon ca-clear-btn" onClick={clearFilters} title="清除当前搜索与状态筛选">
                   清空筛选 ({activeFilterCount})
                 </button>
               )}

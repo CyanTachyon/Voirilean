@@ -211,11 +211,7 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
     emailSt.clear();
     if (!emailForm.password) { emailSt.setError("请先输入当前登录密码。"); return; }
     if (!emailForm.newEmail.trim()) { emailSt.setError("请先输入新邮箱地址。"); return; }
-    await sendEmailCode(
-      "/api/user/email/send-code",
-      { newEmail: emailForm.newEmail.trim(), password: emailForm.password },
-      "验证码已发送至新邮箱，10 分钟内有效。",
-    );
+    await sendEmailCode("/api/user/email/send-code", { newEmail: emailForm.newEmail.trim(), password: emailForm.password }, "验证码已发送至新邮箱，10 分钟内有效。");
   };
 
   const handleChangeEmail = async (e: FormEvent) => {
@@ -468,22 +464,10 @@ export function AccountView({
   };
 
   const resetUuid = () =>
-    resetSecret(
-      "uuid",
-      "重置工作区 UUID",
-      "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与请求头鉴权 MCP 客户端都需要更换新 UUID（不影响算力节点）。",
-      "/api/user/uuid/reset",
-      "已重置工作区 UUID。",
-    );
+    resetSecret("uuid", "重置工作区 UUID", "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与请求头鉴权 MCP 客户端都需要更换新 UUID（不影响算力节点）。", "/api/user/uuid/reset", "已重置工作区 UUID。");
 
   const resetMcpToken = () =>
-    resetSecret(
-      "mcp",
-      "重置 MCP 私密链接密钥",
-      "确定重置个人 MCP 密钥吗？旧链接将立即失效，已使用该链接接入的客户端需更新地址（不影响 Work UUID 与算力节点）。",
-      "/api/user/mcp-token/reset",
-      "已重置 MCP 私密链接密钥。",
-    );
+    resetSecret("mcp", "重置 MCP 私密链接密钥", "确定重置个人 MCP 密钥吗？旧链接将立即失效，已使用该链接接入的客户端需更新地址（不影响 Work UUID 与算力节点）。", "/api/user/mcp-token/reset", "已重置 MCP 私密链接密钥。");
 
   const runDownload = (
     kind: "workspace" | "worker",

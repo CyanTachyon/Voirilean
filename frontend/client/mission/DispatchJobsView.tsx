@@ -236,12 +236,7 @@ export function DispatchJobsView({
           ariaLabel="作业状态筛选"
           value={quickFilter}
           onChange={setQuickFilter}
-          items={[
-            { value: "all", label: "全部" },
-            { value: "running", label: "运行" },
-            { value: "queued", label: "排队" },
-            { value: "domino", label: "多米诺" },
-          ]}
+          items={[{ value: "all", label: "全部" }, { value: "running", label: "运行" }, { value: "queued", label: "排队" }, { value: "domino", label: "多米诺" }]}
         />
       </div>
 

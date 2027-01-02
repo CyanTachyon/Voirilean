@@ -507,10 +507,7 @@ export function StatsView({ projects, user, authVersion }: StatsViewProps) {
                 ariaLabel="切换趋势主图"
                 value={focusChart}
                 onChange={setFocusChart}
-                items={[
-                  { value: "token", label: "Token 消耗趋势" },
-                  { value: "output", label: "产出与作业趋势" },
-                ]}
+                items={[{ value: "token", label: "Token 消耗趋势" }, { value: "output", label: "产出与作业趋势" }]}
               />
             ) : (
               <h3 className="st-chart-title">{isToken ? "Token 消耗趋势" : "产出与作业趋势"}</h3>
