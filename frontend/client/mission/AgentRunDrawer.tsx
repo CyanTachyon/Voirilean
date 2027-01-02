@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import DOMPurify from "dompurify";
-import { ArrowUp, Bot, Brain, Check, ChevronRight, Cpu, Eye, MemoryStick, Play, Sparkles, Square, Terminal, XCircle } from "lucide-react";
+import { ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, Eye, Play, Square, XCircle } from "lucide-react";
 import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
 import { isProjectAdmin } from "../domain";
 import { clockTimeMs, errorMessage, formatSandboxMemMb, formatTokens, liveDuration } from "../format";
@@ -14,6 +14,7 @@ import type {
 } from "../schema";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { useSseEvents } from "../useSseEvents";
+import "./agentRun.css";
 
 const RUN_EVENTS = ["agent_runs_changed"] as const;
 const RESUME_WATCH_EVENTS = ["agent_runs_changed", "project_changed", "jobs_changed"] as const;
@@ -49,6 +50,24 @@ const AGENT_STATUS_META: Record<AgentRunSummary["status"], { label: string; cls:
   COMPLETED: { label: "已完成", cls: "vl-badge tone-ok" },
   STOPPED: { label: "已停止", cls: "vl-badge tone-muted" },
   FAILED: { label: "失败", cls: "vl-badge tone-danger" },
+};
+
+const ROUND_TONE_TO_MINERAL: Record<string, string> = {
+  ok: "vlm-tone-jade",
+  info: "vlm-tone-celadon",
+  warn: "vlm-tone-ochre",
+  danger: "vlm-tone-cinnabar",
+  muted: "vlm-tone-muted",
+};
+
+const AGENT_STATUS_TONE: Record<AgentRunSummary["status"], string> = {
+  RUNNING: "is-celadon",
+  WAITING: "is-ochre",
+  STARTING: "is-ochre",
+  QUEUED: "is-ochre",
+  COMPLETED: "is-jade",
+  STOPPED: "is-muted",
+  FAILED: "is-cinnabar",
 };
 
 export const isAgentRunActive = (s: AgentRunSummary["status"]): boolean =>
@@ -141,7 +160,7 @@ const levelsFor = (cat: CatalogProviderView | null | undefined, modelId: string)
 
 function AgentMarkdownBody({ text }: { text: string }) {
   const html = useMemo(() => sanitizeReadingHtml(renderMarkdownMath(text).html, DOMPurify), [text]);
-  return <div className="agent-msg-assistant-body" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="ar-msg-assistant-body" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 function TokenBreakdownBody({ run, includeContext }: { run: AgentRunSummary; includeContext: boolean }) {
@@ -214,6 +233,8 @@ export function StartAgentModal({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [customModelMode, setCustomModelMode] = useState(false);
+  const [nodePickerOpen, setNodePickerOpen] = useState(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
   const [error, setError] = useState("");
   const activeProjects = useMemo(() => projects.filter(p => p.status !== "ARCHIVED"), [projects]);
   const [form, setForm] = useState({
@@ -260,7 +281,7 @@ export function StartAgentModal({
       maxDurationUnit: "h",
       extraInstruction: "",
     }));
-    setError(""); setLoading(true);
+    setError(""); setLoading(true); setNodePickerOpen(false); setBudgetOpen(false);
     const ac = new AbortController();
     void Promise.all([
       apiFetch<UserLlmProfileView[]>("/api/agent/profiles", { signal: ac.signal }),
@@ -319,6 +340,39 @@ export function StartAgentModal({
     };
   }, [availSandboxes]);
 
+  const selectedSandbox = useMemo(
+    () => (form.workerNodeId ? sortedSandboxes.find(s => s.id === form.workerNodeId) || null : null),
+    [form.workerNodeId, sortedSandboxes],
+  );
+  const sandboxSummary = selectedSandbox
+    ? {
+        name: selectedSandbox.nodeName,
+        free: `${selectedSandbox.freeSlots}/${selectedSandbox.configuredSlots} 空闲`,
+        spec: `${fmtCpu(selectedSandbox.cpuCores)} 核`,
+        ok: isSandboxSelectable(selectedSandbox),
+      }
+    : {
+        name: "自动选择",
+        free: autoStats ? `${autoStats.totalFree}/${autoStats.totalSlots} 空闲` : "暂无可用",
+        spec: autoStats ? `${autoStats.count} 台 · ${autoStats.cpuText}` : "请在算力网开启沙箱",
+        ok: Boolean(autoStats),
+      };
+  const durationUnitLabel = DURATION_UNIT_OPTIONS.find(o => o.value === form.maxDurationUnit)?.label || "小时";
+  const budgetSummary = useMemo(() => {
+    const stepsNum = Number(form.maxSteps);
+    const tokensNum = Number(form.maxTokensM);
+    const parts = [
+      form.maxSteps.trim() === "" || !Number.isFinite(stepsNum) || stepsNum <= 0 ? "步数不限" : `${stepsNum} 步`,
+      form.maxTokensM.trim() === "" || !Number.isFinite(tokensNum) || tokensNum <= 0 ? "Token 不限" : `${tokensNum}M`,
+      form.maxDurationValue.trim() ? `${form.maxDurationValue.trim()} ${durationUnitLabel}` : "时长不限",
+    ];
+    if (!form.targeted) parts.push(`${form.maxCards || "10"} 卡`);
+    if (!form.targeted && !form.waitWhenIdle) parts.push("不自动挂起");
+    if (!form.autoGiveUpOnFailure) parts.push("保留异常会话");
+    if (canAutoMaintenance && form.autoMaintenance) parts.push("允许维护卡");
+    return parts.join(" · ");
+  }, [form.maxSteps, form.maxTokensM, form.maxDurationValue, durationUnitLabel, form.targeted, form.maxCards, form.waitWhenIdle, form.autoGiveUpOnFailure, canAutoMaintenance, form.autoMaintenance]);
+
   const handleModelChange = (nextModel: string) => {
     const levels = levelsFor(selectedProvider, nextModel);
     setForm(f => ({ ...f, model: nextModel, reasoningEffort: f.reasoningEffort && levels.includes(f.reasoningEffort) ? f.reasoningEffort : "" }));
@@ -375,155 +429,260 @@ export function StartAgentModal({
   return (
     <Modal
       open={open}
-      wide
-      title={resumeTarget ? `续跑会话 · ${resumeTarget.cardCode}` : initialCardCode ? `派托管 Agent 攻克 ${initialCardCode}` : "启动托管 Agent"}
+      modalClassName="ar-modal"
+      title={resumeTarget ? `续跑会话 · ${resumeTarget.cardCode}` : initialCardCode ? `攻克卡片 · ${initialCardCode}` : "启动托管 Agent"}
       ariaLabel="启动托管 Agent"
       onClose={onClose}
       footer={!loading && profiles.length > 0 ? (
         <>
-          <button type="button" className="vlm-btn" onClick={onClose} disabled={submitting}>取消</button>
-          <button type="submit" form="start-agent-form" className="vlm-btn vlm-btn-cta" disabled={submitting || availSandboxes.length === 0}>
-            <Bot size={14} /> {submitting ? (isResume ? "续跑中…" : "启动中…") : (isResume ? "确认续跑" : "启动托管 Agent")}
-          </button>
+          <span className={`ar-modal-foot-hint${availSandboxes.length === 0 ? " is-warn" : ""}`}>
+            {availSandboxes.length === 0
+              ? "当前无可用云电脑沙箱节点"
+              : form.autoGiveUpOnFailure ? "异常时自动释放未验收会话" : "异常时保留当前会话锁"}
+          </span>
+          <div className="ar-modal-foot-acts">
+            <button type="button" className="vlm-btn" onClick={onClose} disabled={submitting}>取消</button>
+            <button type="submit" form="start-agent-form" className="vlm-btn vlm-btn-cta" disabled={submitting || availSandboxes.length === 0}>
+              {submitting ? (isResume ? "续跑中…" : "启动中…") : (isResume ? "确认续跑" : "启动托管 Agent")}
+            </button>
+          </div>
         </>
       ) : undefined}
     >
-      <form id="start-agent-form" className="vl-form" onSubmit={handleSubmit}>
-        {loading ? <p className="muted">正在加载厂商账号、模型目录与可用云电脑节点…</p> : profiles.length === 0 ? (
-          <div className="vl-dep-box">
-            <p className="vl-dep-hint" style={{ margin: 0 }}>尚未配置厂商账号，请先在「个人中心 → 托管 Agent」中添加至少一个厂商 API Key 或 OAuth 订阅。</p>
+      <form id="start-agent-form" className="vl-form ar-form" onSubmit={handleSubmit}>
+        {loading ? <p className="ar-muted" style={{ padding: "18px 0" }}>正在加载厂商账号、模型目录与可用云电脑节点…</p> : profiles.length === 0 ? (
+          <div className="ar-empty-state vlm-stack vlm-gap-md">
+            <p className="ar-muted" style={{ margin: 0, lineHeight: 1.6 }}>尚未配置厂商账号，请先在「个人中心 → 托管 Agent」中添加至少一个厂商 API Key 或 OAuth 订阅。</p>
             <div className="vl-form-actions"><button type="button" className="vlm-btn vlm-btn-cta" onClick={() => { onClose(); onOpenAgentProfiles(); }}>前往配置厂商账号</button></div>
           </div>
         ) : (
           <>
             {resumeTarget && (
-              <p className="vl-dep-hint" style={{ margin: 0 }}>
-                基于活跃会话 <code>{resumeTarget.resumeSessionId.slice(0, 8)}</code> 续跑（仅继承云端虚拟层已有改动，本地未上传草稿不会带入沙箱），可按需调整模型、节点与预算。
-              </p>
+              <div className="ar-resume-meta">
+                <span className="ar-accent">继承会话 <code className="vlm-mono">{resumeTarget.resumeSessionId.slice(0, 8)}</code></span>
+                <span className="ar-sep">·</span>
+                <span className="vlm-mono">{resumeTarget.projectId}</span>
+                <span className="ar-sep">·</span>
+                <span>仅继承云端虚拟层已有改动</span>
+              </div>
             )}
-            <div className="vl-stat-row">
-              <label>
-                <span>目标方式</span>
-                <VlSelect ariaLabel="目标方式" disabled={isResume} value={form.targeted ? "targeted" : "auto"} onChange={v => {
-                  const targeted = v === "targeted";
-                  setForm(f => ({ ...f, targeted, projectId: targeted && !f.projectId ? (initialProjectId || activeProjects[0]?.id || "") : f.projectId }));
-                }} options={[{ value: "auto", label: "自动领卡" }, { value: "targeted", label: "指定单卡" }]} />
-              </label>
-              <label><span>目标项目</span><VlSelect ariaLabel="目标项目" disabled={isResume} value={form.projectId} onChange={v => setForm(f => ({ ...f, projectId: v }))} options={projectOptions} /></label>
-              {form.targeted && <label><span>目标卡号</span><input required disabled={isResume} value={form.cardCode} onChange={e => setForm(f => ({ ...f, cardCode: e.target.value }))} placeholder="如 P01 / GENESIS" /></label>}
-            </div>
-            <div className="vl-stat-row">
-              <label><span>厂商账号</span><VlSelect ariaLabel="厂商账号" value={form.profileId} onChange={pid => setForm(f => ({ ...f, ...pickProfileDefaults(pid, profiles, providers) }))} options={profiles.map(p => ({ value: p.id, label: `${p.name} (${p.provider})` }))} /></label>
-              {modelOptions.length > 0 && (
-                <label>
-                  <span>选择模型</span>
-                  <VlSelect
-                    ariaLabel="选择模型"
-                    searchable searchPlaceholder="搜索模型…"
-                    value={customModelMode || !modelOptions.some(m => m.value === form.model) ? CUSTOM_MODEL_VALUE : form.model}
-                    onChange={v => {
-                      if (v === CUSTOM_MODEL_VALUE) { setCustomModelMode(true); if (modelOptions.some(m => m.value === form.model)) handleModelChange(""); }
-                      else { setCustomModelMode(false); handleModelChange(v); }
-                    }}
-                    options={[...modelOptions, { value: CUSTOM_MODEL_VALUE, label: "自定义模型 ID…" }]}
-                  />
-                </label>
+            <div className="ar-kv-list">
+              {!isResume && (
+                <div className="ar-kv">
+                  <span className="ar-kv-k">任务目标</span>
+                  <div className="ar-kv-v">
+                    <div className="vlm-utabs ar-mode-tabs" role="tablist" aria-label="目标方式">
+                      <button
+                        type="button" role="tab" aria-selected={!form.targeted}
+                        className={`vlm-utab${!form.targeted ? " is-active" : ""}`}
+                        onClick={() => setForm(f => ({ ...f, targeted: false }))}
+                      >自动领卡</button>
+                      <button
+                        type="button" role="tab" aria-selected={form.targeted}
+                        className={`vlm-utab${form.targeted ? " is-active" : ""}`}
+                        onClick={() => setForm(f => ({ ...f, targeted: true, projectId: f.projectId || initialProjectId || activeProjects[0]?.id || "" }))}
+                      >指定单卡</button>
+                    </div>
+                    <span className="ar-sep">·</span>
+                    <VlSelect size="sm" className="ar-ghost-select ar-project-select" ariaLabel="目标项目" value={form.projectId} onChange={v => setForm(f => ({ ...f, projectId: v }))} options={projectOptions} />
+                    {form.targeted && (
+                      <input required className="ar-inline-input is-card vlm-mono" value={form.cardCode} onChange={e => setForm(f => ({ ...f, cardCode: e.target.value }))} placeholder="卡号，如 P01" aria-label="目标卡号" />
+                    )}
+                  </div>
+                </div>
               )}
-              {(modelOptions.length === 0 || customModelMode) && (
-                <label><span>{modelOptions.length === 0 ? "模型 ID" : "自定义模型 ID"}</span><input required autoFocus={customModelMode} value={form.model} onChange={e => handleModelChange(e.target.value)} placeholder="如 gpt-5 / glm-5.4" /></label>
-              )}
-              <label>
-                <span>思考强度</span>
-                {selectedModelInfo && supportedEfforts.length === 0 ? <input disabled value="不支持" /> : (
-                  <VlSelect ariaLabel="思考强度" value={form.reasoningEffort} onChange={v => setForm(f => ({ ...f, reasoningEffort: v }))} options={[{ value: "", label: "默认" }, ...supportedEfforts.map(lvl => ({ value: lvl, label: lvl }))]} />
+
+              <div className="ar-kv">
+                <span className="ar-kv-k">模型与推理</span>
+                <div className="ar-kv-v">
+                  <VlSelect size="sm" className="ar-ghost-select" ariaLabel="厂商账号" value={form.profileId} onChange={pid => setForm(f => ({ ...f, ...pickProfileDefaults(pid, profiles, providers) }))} options={profiles.map(p => ({ value: p.id, label: `${p.name} (${p.provider})` }))} />
+                  <span className="ar-sep">/</span>
+                  {modelOptions.length > 0 && (
+                    <VlSelect
+                      size="sm"
+                      className="ar-ghost-select ar-model-select vlm-mono"
+                      ariaLabel="选择模型"
+                      searchable searchPlaceholder="搜索模型…"
+                      value={customModelMode || !modelOptions.some(m => m.value === form.model) ? CUSTOM_MODEL_VALUE : form.model}
+                      onChange={v => {
+                        if (v === CUSTOM_MODEL_VALUE) { setCustomModelMode(true); if (modelOptions.some(m => m.value === form.model)) handleModelChange(""); }
+                        else { setCustomModelMode(false); handleModelChange(v); }
+                      }}
+                      options={[...modelOptions, { value: CUSTOM_MODEL_VALUE, label: "自定义模型 ID…" }]}
+                    />
+                  )}
+                  {(modelOptions.length === 0 || customModelMode) && (
+                    <input
+                      required autoFocus={customModelMode}
+                      className="ar-inline-input is-model vlm-mono"
+                      aria-label={modelOptions.length === 0 ? "模型 ID" : "自定义模型 ID"}
+                      value={form.model}
+                      onChange={e => handleModelChange(e.target.value)}
+                      placeholder="如 gpt-5 / glm-5.4"
+                    />
+                  )}
+                  <span className="ar-sep">·</span>
+                  {selectedModelInfo && supportedEfforts.length === 0 ? (
+                    <span className="ar-muted">思考不支持</span>
+                  ) : (
+                    <VlSelect
+                      size="sm"
+                      className="ar-ghost-select"
+                      ariaLabel="思考强度"
+                      value={form.reasoningEffort}
+                      onChange={v => setForm(f => ({ ...f, reasoningEffort: v }))}
+                      options={[{ value: "", label: "思考：默认" }, ...supportedEfforts.map(lvl => ({ value: lvl, label: `思考：${lvl}` }))]}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className={`ar-kv${nodePickerOpen ? " is-top" : ""}`}>
+                <span className="ar-kv-k">沙箱节点</span>
+                <div className="ar-kv-v">
+                  <span className="ar-node-current">
+                    <span className={`vlm-dot ${sandboxSummary.ok ? "is-jade" : "is-cinnabar"}`} />
+                    <span className="ar-node-current-name">{sandboxSummary.name}</span>
+                  </span>
+                  <span className="ar-muted vlm-mono">{sandboxSummary.free}</span>
+                  <span className="ar-sep">·</span>
+                  <span className="ar-muted vlm-mono">{sandboxSummary.spec}</span>
+                  <button
+                    type="button"
+                    className={`ar-toggle-btn${nodePickerOpen ? " is-open" : ""}`}
+                    aria-expanded={nodePickerOpen}
+                    onClick={() => setNodePickerOpen(v => !v)}
+                  >
+                    {nodePickerOpen ? "收起" : "切换节点"} <ChevronDown size={13} />
+                  </button>
+                </div>
+                {nodePickerOpen && (
+                  <div className="ar-sub-panel">
+                    <div className="ar-node-list" role="radiogroup" aria-label="选择云电脑沙箱节点">
+                      <button
+                        type="button" role="radio" aria-checked={form.workerNodeId === ""} disabled={!autoStats}
+                        className={`ar-node-opt${form.workerNodeId === "" && autoStats ? " is-selected" : ""}`}
+                        onClick={() => { setForm(f => ({ ...f, workerNodeId: "" })); setNodePickerOpen(false); }}
+                      >
+                        <span className="ar-node-opt-main">
+                          <span className="ar-node-opt-name">自动选择</span>
+                          <span className="ar-node-opt-spec vlm-mono">{autoStats ? `${autoStats.count} 台 · ${autoStats.cpuText} · ${autoStats.memText}` : "请在算力网开启沙箱"}</span>
+                        </span>
+                        <span className={`ar-node-opt-stat vlm-mono ${autoStats ? "vlm-tone-jade" : "vlm-tone-cinnabar"}`}>
+                          <span className={`vlm-dot ${autoStats ? "is-jade" : "is-cinnabar"}`} />
+                          {autoStats ? `${autoStats.totalFree}/${autoStats.totalSlots}` : "无可用"}
+                        </span>
+                      </button>
+                      {sortedSandboxes.map(s => {
+                        const selectable = isSandboxSelectable(s);
+                        const stat = selectable
+                          ? { text: `${s.freeSlots}/${s.configuredSlots}`, tone: "vlm-tone-jade", dot: "is-jade" }
+                          : s.backend !== "DOCKER"
+                            ? { text: "无 Docker", tone: "vlm-tone-cinnabar", dot: "is-cinnabar" }
+                            : !s.imageReady
+                              ? { text: "镜像构建中", tone: "vlm-tone-ochre", dot: "is-ochre" }
+                              : { text: "已满", tone: "vlm-tone-muted", dot: "" };
+                        return (
+                          <button
+                            key={s.id} type="button" role="radio"
+                            aria-checked={selectable && form.workerNodeId === s.id}
+                            disabled={!selectable}
+                            className={`ar-node-opt${selectable && form.workerNodeId === s.id ? " is-selected" : ""}`}
+                            onClick={() => { setForm(f => ({ ...f, workerNodeId: s.id })); setNodePickerOpen(false); }}
+                          >
+                            <span className="ar-node-opt-main">
+                              <span className="ar-node-opt-name" title={s.nodeName}>{s.nodeName}</span>
+                              <span className="ar-node-opt-spec vlm-mono">{fmtCpu(s.cpuCores)} 核 · {fmtMem(s.memoryMb)} · {s.pidsLimit} pids</span>
+                            </span>
+                            <span className={`ar-node-opt-stat vlm-mono ${stat.tone}`}>
+                              <span className={`vlm-dot${stat.dot ? ` ${stat.dot}` : ""}`} />
+                              {stat.text}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
-              </label>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span style={{ fontSize: 12.5, color: "var(--text-2)" }}>云电脑沙箱节点</span>
-              <div className="agent-sandbox-strip" role="radiogroup" aria-label="选择云电脑沙箱节点">
-                <button
-                  type="button" role="radio" aria-checked={form.workerNodeId === ""} disabled={!autoStats}
-                  className={`agent-sandbox-card${form.workerNodeId === "" && autoStats ? " selected" : ""}`}
-                  onClick={() => setForm(f => ({ ...f, workerNodeId: "" }))}
-                >
-                  <div className="agent-sandbox-card-head">
-                    <strong>自动选择</strong>
-                    <span className={`vl-badge ${autoStats ? "tone-ok" : "tone-danger"}`}>{autoStats ? `空闲 ${autoStats.totalFree}/${autoStats.totalSlots}` : "暂无可用"}</span>
+              </div>
+
+              <div className={`ar-kv${budgetOpen ? " is-top" : ""}`}>
+                <span className="ar-kv-k">预算与策略</span>
+                <div className="ar-kv-v">
+                  <span className="ar-summary-line vlm-mono" title={budgetSummary}>{budgetSummary}</span>
+                  <button
+                    type="button"
+                    className={`ar-toggle-btn${budgetOpen ? " is-open" : ""}`}
+                    aria-expanded={budgetOpen}
+                    onClick={() => setBudgetOpen(v => !v)}
+                  >
+                    {budgetOpen ? "收起" : "调整"} <ChevronDown size={13} />
+                  </button>
+                </div>
+                {budgetOpen && (
+                  <div className="ar-sub-panel">
+                    <div className="ar-budget-row">
+                      <span className="ar-budget-field">
+                        <span>步数上限</span>
+                        <input type="number" min={0} className="ar-inline-input is-num vlm-mono" aria-label="总步数上限（0 = 不限）" value={form.maxSteps} onChange={e => setForm(f => ({ ...f, maxSteps: e.target.value }))} />
+                      </span>
+                      <span className="ar-budget-field">
+                        <span>Token (M)</span>
+                        <input type="number" min={0} step="any" className="ar-inline-input is-num vlm-mono" aria-label="总 Token 预算（M，0 = 不限）" value={form.maxTokensM} onChange={e => setForm(f => ({ ...f, maxTokensM: e.target.value }))} />
+                      </span>
+                      <span className="ar-budget-field">
+                        <span>时长</span>
+                        <input
+                          type="number"
+                          className="ar-inline-input is-num vlm-mono"
+                          aria-label="总时长上限"
+                          min={form.maxDurationUnit === "m" ? 1 : 0.01}
+                          step={form.maxDurationUnit === "m" ? 1 : "any"}
+                          inputMode={form.maxDurationUnit === "m" ? "numeric" : "decimal"}
+                          value={form.maxDurationValue}
+                          onKeyDown={e => {
+                            if (form.maxDurationUnit === "m" && (e.key === "." || e.key === "e" || e.key === "E" || e.key === "-")) e.preventDefault();
+                          }}
+                          onChange={e => setForm(f => ({ ...f, maxDurationValue: e.target.value }))}
+                        />
+                        <VlSelect size="sm" className="ar-ghost-select ar-unit-select" ariaLabel="总时长单位" value={form.maxDurationUnit} onChange={handleDurationUnitChange} options={DURATION_UNIT_OPTIONS} />
+                      </span>
+                      {!form.targeted && (
+                        <span className="ar-budget-field">
+                          <span>连续卡数</span>
+                          <input type="number" min={1} max={100} className="ar-inline-input is-num vlm-mono" aria-label="最大连续卡数" value={form.maxCards} onChange={e => setForm(f => ({ ...f, maxCards: e.target.value }))} />
+                        </span>
+                      )}
+                    </div>
+                    {!form.targeted && (
+                      <span className="ar-budget-hint">0 表示不限；步数、Token（含缓存）与时长均为累计总上限（时长含挂起等待）。</span>
+                    )}
+                    <div className="ar-policy-checks">
+                      {!form.targeted && (
+                        <VlCheckbox checked={form.waitWhenIdle} onChange={v => setForm(f => ({ ...f, waitWhenIdle: v }))} label="无卡可领时挂起等待，有新任务卡时自动领取恢复" />
+                      )}
+                      <VlCheckbox checked={form.autoGiveUpOnFailure} onChange={v => setForm(f => ({ ...f, autoGiveUpOnFailure: v }))} label="异常终止或超预算时自动放弃未验收会话并释放卡片锁（已提交验收的会话不受影响）" />
+                      {canAutoMaintenance && (
+                        <VlCheckbox
+                          checked={form.autoMaintenance}
+                          onChange={v => setForm(f => ({ ...f, autoMaintenance: v }))}
+                          title={`勾选后将自动追加提示词：${AUTO_MAINTENANCE_PROMPT}`}
+                          label="允许遇阻时自行发布维护卡并放弃当前卡片（自动附加引导提示词）"
+                        />
+                      )}
+                    </div>
                   </div>
-                  <div className="agent-sandbox-card-specs mono">
-                    <span><Cpu size={12} /> {autoStats ? `${autoStats.cpuText} CPU` : "—"}</span>
-                    <span><MemoryStick size={12} /> {autoStats ? `${autoStats.memText} 内存` : "—"}</span>
-                  </div>
-                  <div className="agent-sandbox-card-foot mono">
-                    <span>{autoStats ? `${autoStats.count} 台可用` : "请在算力网开启沙箱"}</span>
-                    {autoStats && <span>{autoStats.pidsText}</span>}
-                  </div>
-                </button>
-                {sortedSandboxes.map(s => {
-                  const selectable = isSandboxSelectable(s);
-                  const badge = selectable ? [`空闲 ${s.freeSlots}/${s.configuredSlots}`, "tone-ok"]
-                    : s.backend !== "DOCKER" ? ["无 Docker", "tone-danger"]
-                      : !s.imageReady ? ["镜像构建中", "tone-warn"] : ["槽位已满", "tone-muted"];
-                  return (
-                    <button
-                      key={s.id} type="button" role="radio" aria-checked={selectable && form.workerNodeId === s.id} disabled={!selectable}
-                      className={`agent-sandbox-card${selectable && form.workerNodeId === s.id ? " selected" : ""}`}
-                      onClick={() => setForm(f => ({ ...f, workerNodeId: s.id }))}
-                    >
-                      <div className="agent-sandbox-card-head"><strong title={s.nodeName}>{s.nodeName}</strong><span className={`vl-badge ${badge[1]}`}>{badge[0]}</span></div>
-                      <div className="agent-sandbox-card-specs mono">
-                        <span><Cpu size={12} /> {fmtCpu(s.cpuCores)} 核 CPU</span>
-                        <span><MemoryStick size={12} /> {fmtMem(s.memoryMb)} 内存</span>
-                      </div>
-                      <div className="agent-sandbox-card-foot mono"><span>{s.pidsLimit} pids</span></div>
-                    </button>
-                  );
-                })}
+                )}
+              </div>
+
+              <div className="ar-kv is-top">
+                <span className="ar-kv-k">附加引导</span>
+                <div className="ar-kv-v" style={{ width: "100%" }}>
+                  <textarea className="ar-note-input" rows={1} value={form.extraInstruction} onChange={e => setForm(f => ({ ...f, extraInstruction: e.target.value }))} placeholder="可选，如：优先参考 docs/shared/ 中的论文引理 3.2…" aria-label="附加引导提示词（可选）" />
+                </div>
               </div>
             </div>
-            <div className="vl-stat-row">
-              <label><span>总步数上限（0 = 不限）</span><input type="number" min={0} value={form.maxSteps} onChange={e => setForm(f => ({ ...f, maxSteps: e.target.value }))} /></label>
-              <label><span>总 Token 预算（M，0 = 不限）</span><input type="number" min={0} step="any" value={form.maxTokensM} onChange={e => setForm(f => ({ ...f, maxTokensM: e.target.value }))} /></label>
-              <label>
-                <span>总时长上限</span>
-                <div className="vl-code-row">
-                  <input
-                    type="number"
-                    min={form.maxDurationUnit === "m" ? 1 : 0.01}
-                    step={form.maxDurationUnit === "m" ? 1 : "any"}
-                    inputMode={form.maxDurationUnit === "m" ? "numeric" : "decimal"}
-                    value={form.maxDurationValue}
-                    onKeyDown={e => {
-                      if (form.maxDurationUnit === "m" && (e.key === "." || e.key === "e" || e.key === "E" || e.key === "-")) e.preventDefault();
-                    }}
-                    onChange={e => setForm(f => ({ ...f, maxDurationValue: e.target.value }))}
-                  />
-                  <VlSelect ariaLabel="总时长单位" value={form.maxDurationUnit} onChange={handleDurationUnitChange} options={DURATION_UNIT_OPTIONS} />
-                </div>
-              </label>
-              {!form.targeted && <label><span>最大连续卡数</span><input type="number" min={1} max={100} value={form.maxCards} onChange={e => setForm(f => ({ ...f, maxCards: e.target.value }))} /></label>}
-            </div>
-            {!form.targeted && (
-              <>
-                <span className="vl-dep-hint" style={{ marginTop: -4 }}>自动领卡模式下，以上步数、Token（含缓存）与时长均为本次运行全部轮次的累计总上限（时长包含挂起等待新卡期间）。</span>
-                <VlCheckbox checked={form.waitWhenIdle} onChange={v => setForm(f => ({ ...f, waitWhenIdle: v }))} label="无卡可领时挂起等待，有新任务卡时自动领取恢复" />
-              </>
-            )}
-            <VlCheckbox checked={form.autoGiveUpOnFailure} onChange={v => setForm(f => ({ ...f, autoGiveUpOnFailure: v }))} label="异常终止或超预算时自动放弃未验收会话并释放卡片锁（已提交验收的会话不受影响）" />
-            {canAutoMaintenance && (
-              <VlCheckbox
-                checked={form.autoMaintenance}
-                onChange={v => setForm(f => ({ ...f, autoMaintenance: v }))}
-                title={`勾选后将自动追加提示词：${AUTO_MAINTENANCE_PROMPT}`}
-                label="允许遇阻时自行发布维护卡并放弃当前卡片（自动附加引导提示词）"
-              />
-            )}
-            <label>
-              <span>附加引导提示词（可选）</span>
-              <textarea rows={2} value={form.extraInstruction} onChange={e => setForm(f => ({ ...f, extraInstruction: e.target.value }))} placeholder="如：优先参考 docs/shared/ 中的论文引理 3.2…" />
-            </label>
-            {error && <p className="vl-error" role="alert">{error}</p>}
+            {error && <p className="vl-error ar-form-error" role="alert">{error}</p>}
           </>
         )}
       </form>
@@ -781,52 +940,60 @@ export function AgentRunDrawer({
     });
   };
 
+  const statusTone = run ? AGENT_STATUS_TONE[run.status] : "is-muted";
+
   return (
     <>
       <SlideOverDrawer
         open ariaLabel={`托管 Agent 运行 ${runId}`} onClose={onClose}
+        panelClassName="ar-drawer"
         headerLeft={(
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
-            <Bot size={16} style={{ flexShrink: 0 }} />
-            <code style={{ fontWeight: 700, whiteSpace: "nowrap" }}>{run?.projectId || "全部项目"}</code>
-            <span className={badge.cls}>{badge.label}</span>
-            {elapsedSec != null && <span className={`vl-badge mono${isActive ? " tone-info" : ""}`}>{liveDuration(elapsedSec)}</span>}
-            {run?.model && (
-              <span className="vl-badge mono" style={{ whiteSpace: "nowrap" }}>
-                {run.reasoningEffort ? `${run.model}·${run.reasoningEffort}` : run.model}
-              </span>
+          <div className="ar-eyebrow">
+            {rounds.length === 0 && (
+              <>
+                <span className="ar-project-id vlm-mono">{run?.projectId || "全部项目"}</span>
+                <span className="ar-sep">·</span>
+              </>
             )}
-            {run?.username && <span className="vl-badge tone-muted mono" style={{ whiteSpace: "nowrap" }}>@{run.username}</span>}
+            <span className={`vlm-dot ${statusTone}${isActive ? " is-pulse" : ""}`} />
+            <span className={`ar-state-text ${statusTone}`}>{badge.label}</span>
+            {elapsedSec != null && (
+              <>
+                <span className="ar-sep">·</span>
+                <span className="ar-elapsed vlm-mono">{liveDuration(elapsedSec)}</span>
+              </>
+            )}
+            {run?.model && (
+              <>
+                <span className="ar-sep">·</span>
+                <span className="ar-meta-seg vlm-mono" title={run.reasoningEffort ? `${run.model}·${run.reasoningEffort}` : run.model}>
+                  {run.reasoningEffort ? `${run.model}·${run.reasoningEffort}` : run.model}
+                </span>
+              </>
+            )}
+            {run?.username && (
+              <>
+                <span className="ar-sep">·</span>
+                <span className="ar-meta-seg vlm-mono">@{run.username}</span>
+              </>
+            )}
           </div>
         )}
         headerActions={isOwner ? (
           isActive ? (
-            <button type="button" className="vlm-btn is-danger vlm-btn-sm" style={{ marginRight: 8 }} disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={12} /> 停止运行</button>
+            <button type="button" className="vlm-btn is-danger vlm-btn-sm" disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={11} /> 停止</button>
           ) : run?.resumable ? (
-            <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" style={{ marginRight: 8 }} disabled={busy} onClick={openResumeModal}><Play size={12} /> 继续运行</button>
+            <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" disabled={busy} onClick={openResumeModal}><Play size={11} /> 继续运行</button>
           ) : undefined
         ) : undefined}
         headerExtra={run ? (
           <>
-            <div className="agent-kpi-strip mono">
-              <span className="agent-kpi-chip">步数 <strong>{run.stepCount}/{run.maxSteps <= 0 ? "∞" : run.maxSteps}</strong></span>
-              <span
-                className={`agent-kpi-chip agent-popover-anchor${pinnedPopover === "kpi" ? " is-open" : ""}`}
-                onClick={e => { e.stopPropagation(); setPinnedPopover(p => (p === "kpi" ? null : "kpi")); }}
-                aria-label="查看 Token 明细与缓存命中率"
-              >
-                Token <strong>{formatTokens(totalTok)}/{run.maxTotalTokens <= 0 ? "∞" : `${(run.maxTotalTokens / 1e6).toFixed(0)}M`}</strong>
-                <div className="agent-popover" onClick={e => e.stopPropagation()}><TokenBreakdownBody run={run} includeContext={false} /></div>
-              </span>
-              {run.workerNodeName && <span className="agent-kpi-chip">节点 <strong>{run.workerNodeName}</strong></span>}
-              <span className="agent-kpi-chip">目标完成 <strong>{run.cardsCompleted}/{run.maxCards}</strong></span>
-            </div>
             {rounds.length > 0 && (
-              <div className="agent-round-tabs" aria-label="托管 Agent 轮次切换">
-                <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+              <div className="ar-round-bar" aria-label="托管 Agent 轮次切换">
+                <div className="ar-round-select-wrap">
                   <VlSelect
                     size="sm"
-                    className="vl-select-wide"
+                    className="vl-select-wide ar-round-select vlm-mono"
                     searchable={rounds.length > 5}
                     ariaLabel="切换托管 Agent 轮次"
                     value={String(activeRoundTab ?? latestRoundNum ?? "")}
@@ -837,7 +1004,7 @@ export function AgentRunDrawer({
                         value: String(r.round),
                         label: `#${r.round} ${label}`,
                         dotColor: meta.dotColor,
-                        meta: <span className={`vl-badge tone-${meta.tone}`}>{meta.label} · {r.stepCount} 步</span>,
+                        meta: <span className={`ar-round-opt-meta vlm-mono ${ROUND_TONE_TO_MINERAL[meta.tone] || "vlm-tone-muted"}`}>{meta.label} · {r.stepCount} 步</span>,
                       };
                     })}
                     onChange={v => {
@@ -850,23 +1017,55 @@ export function AgentRunDrawer({
                   <button
                     type="button"
                     className="vlm-btn vlm-btn-sm"
-                    style={{ flexShrink: 0 }}
                     title={`打开卡片 ${activeRoundMeta.cardCode} 的完整档案`}
                     onClick={() => onOpenCardDossier(activeRoundMeta.cardCode, activeCardProjectId)}
                   >
                     档案
                   </button>
                 )}
-                {rounds.length > 1 && <span className="vl-badge mono" style={{ flexShrink: 0 }}>共 {rounds.length} 轮</span>}
+                {rounds.length > 1 && <span className="ar-round-count vlm-mono">共 {rounds.length} 轮</span>}
               </div>
             )}
+            <div className="ar-ledger vlm-mono">
+              <div className="ar-ledger-cell">
+                <span className="ar-ledger-k">步数</span>
+                <span className="ar-ledger-v">{run.stepCount} / {run.maxSteps <= 0 ? "∞" : run.maxSteps}</span>
+              </div>
+              <div
+                className={`ar-ledger-cell agent-popover-anchor${pinnedPopover === "kpi" ? " is-open" : ""}`}
+                role="button"
+                tabIndex={0}
+                aria-expanded={pinnedPopover === "kpi"}
+                onClick={e => { e.stopPropagation(); setPinnedPopover(p => (p === "kpi" ? null : "kpi")); }}
+                onKeyDown={e => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setPinnedPopover(p => (p === "kpi" ? null : "kpi"));
+                  }
+                }}
+                aria-label="查看 Token 明细与缓存命中率"
+              >
+                <span className="ar-ledger-k">Token</span>
+                <span className="ar-ledger-v">{formatTokens(totalTok)} / {run.maxTotalTokens <= 0 ? "∞" : `${(run.maxTotalTokens / 1e6).toFixed(0)}M`}</span>
+                <div className="agent-popover" onClick={e => e.stopPropagation()}><TokenBreakdownBody run={run} includeContext={false} /></div>
+              </div>
+              <div className="ar-ledger-cell">
+                <span className="ar-ledger-k">节点</span>
+                <span className="ar-ledger-v" title={run.workerNodeName || "未分配"}>{run.workerNodeName || "—"}</span>
+              </div>
+              <div className="ar-ledger-cell">
+                <span className="ar-ledger-k">目标完成</span>
+                <span className="ar-ledger-v">{run.cardsCompleted} / {run.maxCards}</span>
+              </div>
+            </div>
           </>
         ) : undefined}
       >
-        <div ref={scrollRef} className="dossier-body agent-chat-scroll" onScroll={e => { stickToBottomRef.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 64; }}>
-          {error && <p className="vl-error" role="alert" style={{ margin: 0 }}>{error}</p>}
+        <div ref={scrollRef} className="dossier-body ar-stream" onScroll={e => { stickToBottomRef.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 64; }}>
+          {error && <p className="vl-error" role="alert" style={{ margin: "0 0 8px" }}>{error}</p>}
           {hasMoreEarlier && (
-            <div style={{ display: "flex", justifyContent: "center" }}>
+            <div className="ar-load-more">
               <button type="button" className="vlm-btn vlm-btn-sm" disabled={loadingEarlier} onClick={() => void loadEarlierEvents()}>{loadingEarlier ? "正在加载更早记录…" : "加载更早记录"}</button>
             </div>
           )}
@@ -874,116 +1073,117 @@ export function AgentRunDrawer({
             !eventsLoaded ? (
               <div className="vl-loading" style={{ minHeight: 96 }}>正在加载 Agent 轨迹记录…</div>
             ) : isWaiting && isViewingLatest ? (
-              <div className="agent-sys-pill">当前处于挂起等待状态，尚未领取到新任务卡，暂无执行轨迹。</div>
+              <div className="ar-sys-note">当前处于挂起等待状态，尚未领取到新任务卡，暂无执行轨迹。</div>
             ) : isViewingRunningRound ? (
-              <div className="agent-sys-pill">沙箱已就绪，等待 Agent 首条轨迹事件…</div>
+              <div className="ar-sys-note">沙箱已就绪，等待 Agent 首条轨迹事件…</div>
             ) : (
-              <div className="agent-sys-pill">本次运行无历史对话轨迹记录（可能已结束于启动阶段或该轮尚无记录）。</div>
+              <div className="ar-sys-note">本次运行无历史对话轨迹记录（可能已结束于启动阶段或该轮尚无记录）。</div>
             )
           ) : chatItems.map(item => {
             if (item.kind === "tool") {
               const preview = extractToolPreview(item.toolName, item.toolArgs);
               return (
-                <details key={item.key} className="agent-tool-row">
-                  <summary className="agent-tool-summary">
-                    <ChevronRight size={13} style={{ flexShrink: 0, color: "var(--text-3)" }} />
-                    {item.pending ? <span className="vl-dot dot-running" /> : item.isError ? <XCircle size={13} style={{ flexShrink: 0, color: "var(--danger-text)" }} /> : <Check size={13} style={{ flexShrink: 0, color: "var(--ok-text)" }} />}
-                    <Terminal size={12} style={{ flexShrink: 0, color: "var(--text-3)" }} />
-                    <span className="agent-tool-name mono">{item.toolName}</span>
-                    {preview && <span className="agent-tool-preview mono">{preview}</span>}
-                    <span className="agent-msg-meta mono" style={{ marginLeft: "auto" }}>{item.pending ? "执行中…" : fmtEventTs(item.ts)}</span>
+                <details key={item.key} className="ar-trace">
+                  <summary className="ar-trace-summary">
+                    <span className="ar-trace-mark">
+                      {item.pending ? <span className="vlm-dot is-celadon is-pulse" /> : item.isError ? <XCircle size={13} className="ar-ic-err" /> : <Check size={13} className="ar-ic-ok" />}
+                    </span>
+                    <span className="ar-tool-name vlm-mono">{item.toolName}</span>
+                    {preview && <span className="ar-trace-preview vlm-mono">{preview}</span>}
+                    <span className="ar-trace-ts vlm-mono">{item.pending ? "执行中…" : fmtEventTs(item.ts)}</span>
+                    <ChevronRight size={12} className="ar-trace-chev" />
                   </summary>
-                  <div className="agent-tool-body">
-                    {item.toolArgs && <div className="agent-tool-section"><span className="muted" style={{ fontSize: 11.5 }}>调用参数</span><pre className="agent-tool-pre">{item.toolArgs}</pre></div>}
-                    {item.toolResult && <div className="agent-tool-section"><span className="muted" style={{ fontSize: 11.5 }}>执行输出 ({item.toolResult.length} 字符)</span><pre className="agent-tool-pre">{item.toolResult}</pre></div>}
-                    {item.imageBase64 && item.imageMime && <img src={`data:${item.imageMime};base64,${item.imageBase64}`} alt="sandbox visual" className="agent-tool-img" />}
+                  <div className="ar-tool-body">
+                    {item.toolArgs && <div className="ar-tool-section"><span className="ar-tool-section-label">调用参数</span><pre className="ar-tool-pre">{item.toolArgs}</pre></div>}
+                    {item.toolResult && <div className="ar-tool-section"><span className="ar-tool-section-label">执行输出 ({item.toolResult.length} 字符)</span><pre className="ar-tool-pre">{item.toolResult}</pre></div>}
+                    {item.imageBase64 && item.imageMime && <img src={`data:${item.imageMime};base64,${item.imageBase64}`} alt="sandbox visual" className="ar-tool-img" />}
                   </div>
                 </details>
               );
             }
             const { ev } = item;
             const timePart = fmtEventTs(ev.ts);
-            const tsText = [ev.step != null ? `Step #${ev.step}` : "", timePart].filter(Boolean).join(" · ");
-            if (ev.type === "steer") return <div key={ev.seq} className="agent-msg-user"><div className="agent-msg-user-bubble">{ev.text}</div><span className="agent-msg-meta mono">{["人工引导", timePart].filter(Boolean).join(" · ")}</span></div>;
+            const tsText = [ev.step != null ? `#${ev.step}` : "", timePart].filter(Boolean).join(" · ");
+            if (ev.type === "steer") return <div key={ev.seq} className="ar-msg-user"><div className="ar-msg-user-bubble">{ev.text}</div><span className="ar-msg-meta vlm-mono">{["人工引导", timePart].filter(Boolean).join(" · ")}</span></div>;
             if (ev.type === "thinking") return (
-              <details key={ev.seq} className="agent-thought">
-                <summary className="agent-thought-summary">
-                  <Sparkles size={12} style={{ flexShrink: 0, color: "var(--text-3)" }} /><span>思考过程</span>
-                  <span className="agent-tool-preview">
+              <details key={ev.seq} className="ar-trace">
+                <summary className="ar-trace-summary">
+                  <span className="ar-trace-mark"><span className="ar-thought-bar" /></span>
+                  <span className="ar-thought-label">思考</span>
+                  <span className="ar-trace-preview">
                     {(() => {
                       const s = (ev.text || "").replace(/\s+/g, " ").trim();
                       return s.length > 220 ? `${s.slice(0, 219)}…` : s;
                     })()}
                   </span>
-                  <span className="agent-msg-meta mono" style={{ marginLeft: "auto" }}>{tsText}</span>
+                  <span className="ar-trace-ts vlm-mono">{tsText}</span>
+                  <ChevronRight size={12} className="ar-trace-chev" />
                 </summary>
-                <pre className="agent-thought-body">{ev.text}</pre>
+                <pre className="ar-thought-body">{ev.text}</pre>
               </details>
             );
             if (ev.type === "assistant") return (
-              <div key={ev.seq} className="agent-msg-assistant">
-                <div className="agent-msg-assistant-head"><Bot size={13} /><span>{run?.model || "Agent"}</span><span className="agent-msg-meta mono">{tsText}</span></div>
+              <div key={ev.seq} className="ar-msg-assistant">
+                <div className="ar-msg-assistant-head"><Bot size={13} /><span>{run?.model || "Agent"}</span><span className="ar-msg-meta vlm-mono">{tsText}</span></div>
                 <AgentMarkdownBody text={ev.text || ""} />
               </div>
             );
             if (ev.type === "error" || (ev.type === "complete" && ev.isError)) return (
-              <div key={ev.seq} className="job-failure-banner">
-                <div className="vl-dep-head"><strong>{ev.type === "complete" ? "运行失败" : "错误"}</strong><span className="mono" style={{ fontSize: 11 }}>{tsText}</span></div>
-                <div className="mono" style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{ev.text}</div>
+              <div key={ev.seq} className="ar-failure-note">
+                <div className="ar-failure-head"><strong>{ev.type === "complete" ? "运行失败" : "错误"}</strong><span className="vlm-mono" style={{ fontSize: 11 }}>{tsText}</span></div>
+                <div className="ar-failure-text vlm-mono">{ev.text}</div>
               </div>
             );
-            return <div key={ev.seq} className="agent-sys-pill"><span>{ev.text}</span>{timePart && <span className="agent-msg-meta mono">{timePart}</span>}</div>;
+            return <div key={ev.seq} className="ar-sys-note"><span>{ev.text}</span>{timePart && <span className="ar-msg-meta vlm-mono">{timePart}</span>}</div>;
           })}
 
           {(isViewingRunningRound || (isWaiting && isViewingLatest)) && (
-            <div className="agent-working-row">
-              <span className={`vl-dot ${isWaiting ? "dot-warn" : "dot-running"}`} />
+            <div className="ar-working-row">
+              <span className={`vlm-dot ${isWaiting ? "is-ochre" : "is-celadon"} is-pulse`} />
               <span>{isWaiting ? "当前暂无可领取卡片，等待新任务卡出现后自动恢复…" : "Agent 正在思考与执行…"}</span>
             </div>
           )}
 
           {run?.stopReason && !isActive && (run.status === "FAILED" ? (
-            <div className="job-failure-banner"><strong>终止原因</strong><div className="mono" style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.stopReason}</div></div>
-          ) : <div className="agent-sys-pill"><span>终止原因：<code>{run.stopReason}</code></span></div>)}
+            <div className="ar-failure-note"><strong>终止原因</strong><div className="ar-failure-text vlm-mono">{run.stopReason}</div></div>
+          ) : <div className="ar-sys-note"><span>终止原因：<code className="vlm-mono">{run.stopReason}</code></span></div>)}
 
           {!isActive && isOwner && run?.resumable && (
-            <div className="vl-dep-box" style={{ padding: "12px 14px", borderRadius: 10, background: "var(--surface-2)" }}>
-              <div className="vl-dep-head">
-                <span className="vl-dep-hint">
-                  当前运行尚未完成目标（已完成 {run.cardsCompleted}/{run.maxCards}），可原地接续、延续步数与 Token 累计
-                  {run.currentSessionId ? <>（将自动接管活跃会话 <code>{run.currentSessionId.slice(0, 8)}</code>）</> : null}
-                </span>
-                <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" disabled={busy} onClick={openResumeModal}><Play size={12} /> 继续运行</button>
-              </div>
+            <div className="ar-resume-banner">
+              <span className="ar-resume-banner-text">
+                当前运行尚未完成目标（已完成 {run.cardsCompleted}/{run.maxCards}），可原地接续、延续步数与 Token 累计
+                {run.currentSessionId ? <>（将自动接管活跃会话 <code className="vlm-mono">{run.currentSessionId.slice(0, 8)}</code>）</> : null}
+              </span>
+              <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" disabled={busy} onClick={openResumeModal}><Play size={11} /> 继续运行</button>
             </div>
           )}
         </div>
 
         {isViewingRunningRound && isOwner && (
-          <div className="agent-composer-wrap">
-            <form className="agent-composer" onSubmit={e => { e.preventDefault(); submitSteer(); }}>
+          <div className="ar-composer-wrap">
+            <form className="ar-composer" onSubmit={e => { e.preventDefault(); submitSteer(); }}>
               <textarea
-                ref={textareaRef} className="agent-composer-input" rows={1} value={steerText}
+                ref={textareaRef} className="ar-composer-input" rows={1} value={steerText}
                 onChange={e => setSteerText(e.target.value)}
                 onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submitSteer(); } }}
                 placeholder="给运行中的 Agent 发送实时引导消息…" aria-label="发送实时引导消息"
               />
-              <div className="agent-composer-bar">
-                <div className="agent-composer-actions">
+              <div className="ar-composer-bar">
+                <div className="ar-composer-actions">
                   {run && (
                     <div className={`agent-popover-anchor${pinnedPopover === "ctx" ? " is-open" : ""}`} onClick={e => e.stopPropagation()}>
-                      <button type="button" className={`agent-ctx-ring-btn${ctxTone ? ` ${ctxTone}` : ""}`} aria-label="查看上下文占用与 Token 明细" onClick={() => setPinnedPopover(p => (p === "ctx" ? null : "ctx"))}>
+                      <button type="button" className={`ar-ctx-ring-btn${ctxTone ? ` ${ctxTone}` : ""}`} aria-label="查看上下文占用与 Token 明细" onClick={() => setPinnedPopover(p => (p === "ctx" ? null : "ctx"))}>
                         {ctxRatio != null ? (
                           <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
                             <circle cx="10" cy="10" r={CTX_RING_R} fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="2.2" />
                             <circle cx="10" cy="10" r={CTX_RING_R} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeDasharray={CTX_RING_CIRC.toFixed(2)} strokeDashoffset={(CTX_RING_CIRC * (1 - ctxRatio)).toFixed(2)} transform="rotate(-90 10 10)" />
                           </svg>
-                        ) : <span className="mono" style={{ fontSize: 11 }}>{formatTokens(run.contextTokens || 0)}</span>}
+                        ) : <span className="vlm-mono" style={{ fontSize: 11 }}>{formatTokens(run.contextTokens || 0)}</span>}
                       </button>
                       <div className="agent-popover agent-popover-up"><TokenBreakdownBody run={run} includeContext /></div>
                     </div>
                   )}
-                  <button type="submit" className="agent-composer-send" disabled={busy || !steerText.trim()} title="发送引导消息 (Enter)" aria-label="发送引导消息"><ArrowUp size={16} /></button>
+                  <button type="submit" className="ar-composer-send" disabled={busy || !steerText.trim()} title="发送引导消息 (Enter)" aria-label="发送引导消息"><ArrowUp size={15} /></button>
                 </div>
               </div>
             </form>
