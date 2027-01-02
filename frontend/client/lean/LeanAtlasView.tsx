@@ -45,27 +45,16 @@ export function LeanAtlasView({
 
   const handleSearchChange = useCallback((v: string) => setSearchQuery(v), []);
 
-  const selectedMod = useMemo(
-    () => modules.find(m => m.id === selectedModId) || null,
-    [modules, selectedModId],
-  );
-  const { modules: detailedModules, loading: loadingDecls } = useModuleDetails(
-    snapshot,
-    selectedMod || undefined,
-  );
-  const detailedSelected = useMemo(
-    () => detailedModules.find(m => m.id === selectedModId) || selectedMod,
-    [detailedModules, selectedModId, selectedMod],
-  );
+  const selectedMod = useMemo(() => modules.find(m => m.id === selectedModId) || null, [modules, selectedModId]);
+  const { modules: detailedModules, loading: loadingDecls } = useModuleDetails(snapshot, selectedMod || undefined);
+  const detailedSelected = useMemo(() => detailedModules.find(m => m.id === selectedModId) || selectedMod, [detailedModules, selectedModId, selectedMod]);
 
   useEffect(() => {
     setSearchQuery("");
     setSelectedModId(null);
   }, [projectId]);
 
-  const { ids: serverMatchedIds, loading: searchLoading } = useDebouncedModuleSearch(
-    projectId, searchQuery, { debounceMs: 220, minLength: 1 },
-  );
+  const { ids: serverMatchedIds, loading: searchLoading } = useDebouncedModuleSearch(projectId, searchQuery, { debounceMs: 220, minLength: 1 });
   const searchMatchedIds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q || !projectId) return null;
@@ -138,13 +127,7 @@ export function LeanAtlasView({
 
         <div className="vlm-row vlm-shrink-0 la-masthead-right">
           <div className="la-search-wrap">
-            <SearchInput
-              value={searchQuery}
-              onChange={handleSearchChange}
-              clearable
-              placeholder="检索模块或 Lean 声明…"
-              style={{ width: "100%" }}
-            />
+            <SearchInput value={searchQuery} onChange={handleSearchChange} placeholder="检索模块或 Lean 声明…" style={{ width: "100%" }} />
           </div>
         </div>
       </div>

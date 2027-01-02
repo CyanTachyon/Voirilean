@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, FolderOpen, Network, RotateCcw, Search } from "lucide-react";
 import { setBoundedCache } from "../format";
+import { usePopoverDismiss } from "../hooks";
 import type { LeanModule } from "../schema";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
 import { buildLeanBloomLayout, resolveLeanNodeRgb, type LeanBloomLayout, type LeanBloomNode, type LeanColorMode } from "./leanLayout";
@@ -48,9 +49,9 @@ function computeModulesFingerprint(modules: readonly LeanModule[]): string {
   return `${n}:${modules[0]!.id}:${modules[n - 1]!.id}:${declSum}:${impSum}:${hash >>> 0}`;
 }
 
-function getCachedLeanLayout(projectId: string, modules: readonly LeanModule[]): LeanBloomLayout {
+function getCachedLeanLayout(projectId: string, modules: readonly LeanModule[], fingerprint: string): LeanBloomLayout {
   if (modules.length === 0) return buildLeanBloomLayout(modules);
-  const key = `${projectId}:${computeModulesFingerprint(modules)}`;
+  const key = `${projectId}:${fingerprint}`;
   const cached = layoutCache.get(key);
   if (cached) {
     layoutCache.delete(key);
@@ -108,8 +109,9 @@ export function LeanConstellation3D({
   const [quickQuery, setQuickQuery] = useState("");
   // Defer heavy layout + WebGL upload by two animation frames on project/module switch
   // so the loading animation paints immediately instead of freezing on the old frame.
-  const targetLayoutKey = `${projectId}:${modules.length}:${computeModulesFingerprint(modules)}`;
-  const [committed, setCommitted] = useState<{ key: string; projectId: string; layout: LeanBloomLayout }>(() => ({ key: targetLayoutKey, projectId, layout: getCachedLeanLayout(projectId, modules) }));
+  const modulesFingerprint = useMemo(() => computeModulesFingerprint(modules), [modules]);
+  const targetLayoutKey = `${projectId}:${modules.length}:${modulesFingerprint}`;
+  const [committed, setCommitted] = useState<{ key: string; projectId: string; layout: LeanBloomLayout }>(() => ({ key: targetLayoutKey, projectId, layout: getCachedLeanLayout(projectId, modules, modulesFingerprint) }));
   const isLayoutStale = committed.key !== targetLayoutKey;
   const isSwitching = loading || isLayoutStale;
   const layout = committed.layout;
@@ -123,7 +125,7 @@ export function LeanConstellation3D({
     const outerRaf = window.requestAnimationFrame(() => {
       innerRaf = window.requestAnimationFrame(() => {
         if (cancelled) return;
-        const nextLayout = getCachedLeanLayout(projectId, modules);
+        const nextLayout = getCachedLeanLayout(projectId, modules, modulesFingerprint);
         controllerRef.current?.setLayout(nextLayout);
         setCommitted({ key: targetLayoutKey, projectId, layout: nextLayout });
       });
@@ -133,7 +135,7 @@ export function LeanConstellation3D({
       window.cancelAnimationFrame(outerRaf);
       if (innerRaf) window.cancelAnimationFrame(innerRaf);
     };
-  }, [committed.key, targetLayoutKey, loading, projectId, modules]);
+  }, [committed.key, targetLayoutKey, loading, projectId, modules, modulesFingerprint]);
   const selectedBloomNode = useMemo(() => {
     if (!selectedModId) return null;
     const idx = layout.nodeIndexById.get(selectedModId);
@@ -260,20 +262,10 @@ export function LeanConstellation3D({
   useEffect(() => { sectorSizesRef.current.clear(); }, [layout.sectors]);
   useLayoutEffect(() => { if (hoveredNode) { positionHoverCard(hoverPosRef.current.x, hoverPosRef.current.y); } }, [hoveredNode, positionHoverCard]);
   // Close quick search popover on outside click / Escape
+  usePopoverDismiss(searchOpen, dockRef, () => setSearchOpen(false), { captureEscape: true, ignorePortaledSelect: false });
   useEffect(() => {
     if (!searchOpen) return;
     window.requestAnimationFrame(() => searchInputRef.current?.focus());
-    const onDown = (e: MouseEvent) => {
-      if (dockRef.current?.contains(e.target as Node)) return;
-      setSearchOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setSearchOpen(false); } };
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey, true);
-    };
   }, [searchOpen]);
   // Reset local search & hover card when project changes
   useEffect(() => {

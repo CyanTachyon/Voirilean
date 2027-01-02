@@ -1,3 +1,4 @@
+import { isDebrisCard } from "../domain";
 import type { ProgressNode } from "../schema";
 
 export function hashStr(s: string): number {
@@ -10,8 +11,6 @@ export function hashStr(s: string): number {
 }
 
 export const SYNTHETIC_TERMINAL_ID = "__NASCENT_TERMINAL__";
-
-export function isDebrisNode(n: ProgressNode): boolean { return n.status === "canceled" || (n.status === "error" && Boolean(n.splitRolledBack)); }
 
 export interface CardHierarchyMoon { node: ProgressNode; baseR: number; }
 
@@ -60,7 +59,7 @@ export function buildCardHierarchy(nodes: ProgressNode[], edges: { source: strin
     while (curId && byId.has(curId) && !visited.has(curId)) {
       visited.add(curId);
       const anc = byId.get(curId)!;
-      if (!isDebrisNode(anc)) return anc.id;
+      if (!isDebrisCard(anc)) return anc.id;
       curId = anc.parentCardCode;
     }
     return null;
@@ -68,7 +67,7 @@ export function buildCardHierarchy(nodes: ProgressNode[], edges: { source: strin
   const rawParent = new Map<string, string>();
   let liveCount = 0, completedCount = 0;
   for (const n of nodes) {
-    if (isDebrisNode(n)) continue;
+    if (isDebrisCard(n)) continue;
     liveCount++;
     if (n.status === "completed") completedCount++;
     if (n.id === centerId || n.id === genesis?.id) continue;
@@ -84,7 +83,7 @@ export function buildCardHierarchy(nodes: ProgressNode[], edges: { source: strin
     } else if (n.cardKind === "TERMINAL") {
       rawParent.set(n.id, centerId);
     } else {
-      const liveDeps = (dependentsOf.get(n.id) || []).map(id => byId.get(id)).filter((x): x is ProgressNode => x !== undefined && x.id !== n.id && !isDebrisNode(x));
+      const liveDeps = (dependentsOf.get(n.id) || []).map(id => byId.get(id)).filter((x): x is ProgressNode => x !== undefined && x.id !== n.id && !isDebrisCard(x));
       rawParent.set(n.id, liveDeps[0] ? liveDeps[0].id : centerId);
     }
   }

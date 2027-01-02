@@ -1,5 +1,6 @@
 import { Fragment, useMemo } from "react";
 import { Code2, X } from "lucide-react";
+import { parseHexRgb } from "../mathCore";
 import type { LeanModule } from "../schema";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
 
@@ -52,6 +53,11 @@ export function layerColor(layer: ModuleLayer, theme: ThemeMode = "dark"): strin
   if (layer === "targets") return "#4FA893";
   if (layer === "docs") return "#8D98A8";
   return "#7EA6C2";
+}
+
+export function layerRgb(layer: ModuleLayer, theme: ThemeMode = "dark"): [number, number, number] {
+  const rgb = parseHexRgb(layerColor(layer, theme))!;
+  return [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255];
 }
 
 export function layerLabel(layer: ModuleLayer): string {
@@ -127,10 +133,7 @@ export function LeanLayerFilterTabs({ value, onChange, layerCounts, hasDocsLayer
   );
 }
 
-interface ModuleImportEdge {
-  from: string;
-  to: string;
-}
+interface ModuleImportEdge { from: string; to: string; }
 
 export function buildModuleImportEdges(modules: readonly LeanModule[]): ModuleImportEdge[] {
   const byCanonical = new Map<string, string>();
@@ -151,6 +154,56 @@ export function buildModuleImportEdges(modules: readonly LeanModule[]): ModuleIm
     }
   }
   return out;
+}
+
+export function analyzeLeanImportGraph(
+  modules: readonly LeanModule[],
+  rawImportEdges?: ReadonlyArray<{ from: string; to: string }>,
+) {
+  const sortedMods = [...modules].sort((a, b) => a.id.localeCompare(b.id));
+  const n = sortedMods.length;
+  const indexById = new Map<string, number>();
+  sortedMods.forEach((m, i) => indexById.set(m.id, i));
+  const rawEdges = rawImportEdges ?? buildModuleImportEdges(sortedMods);
+  const edgeKeys = new Set<string>();
+  const edgePairs: Array<{ from: number; to: number }> = [];
+  const upstreamCount = new Int32Array(n);
+  const downstreamCount = new Int32Array(n);
+  const outAdj: number[][] = Array.from({ length: n }, () => []);
+  for (const e of rawEdges) {
+    const fi = indexById.get(e.from);
+    const ti = indexById.get(e.to);
+    if (fi === undefined || ti === undefined || fi === ti) continue;
+    const key = `${fi}->${ti}`;
+    if (edgeKeys.has(key)) continue;
+    edgeKeys.add(key);
+    edgePairs.push({ from: fi, to: ti });
+    upstreamCount[ti] += 1;
+    downstreamCount[fi] += 1;
+    outAdj[fi]!.push(ti);
+  }
+  const inDeg = Int32Array.from(upstreamCount);
+  const topoDepth = new Int32Array(n);
+  const queue: number[] = [];
+  for (let i = 0; i < n; i++) { if (inDeg[i] === 0) queue.push(i); }
+  let head = 0;
+  let maxDepth = 0;
+  while (head < queue.length) {
+    const u = queue[head++]!;
+    const du = topoDepth[u]!;
+    if (du > maxDepth) maxDepth = du;
+    for (const v of outAdj[u]!) {
+      if (du + 1 > topoDepth[v]!) topoDepth[v] = du + 1;
+      inDeg[v] -= 1;
+      if (inDeg[v] === 0) queue.push(v);
+    }
+  }
+  if (head < n) {
+    const cycleDepth = maxDepth + 1;
+    for (let i = 0; i < n; i++) { if (inDeg[i] > 0) topoDepth[i] = cycleDepth; }
+    maxDepth = cycleDepth;
+  }
+  return { sortedMods, indexById, edgePairs, upstreamCount, downstreamCount, topoDepth, maxDepth };
 }
 
 const DECL_KIND_SHORT: Record<string, string> = {
@@ -245,19 +298,16 @@ export function ModuleInspectorAside({
   const isHud = variant === "hud";
   const layer = classifyModuleLayer(module);
   return (
-    <aside
-      className={isHud ? "lean-3d-hud vl-glass" : "vlm-stack la-inspector-aside"}
-      aria-label={isHud ? "模块声明大纲" : "模块声明详情"}
-    >
+    <aside className={isHud ? "lean-3d-hud vl-glass" : "vlm-stack la-inspector-aside"} aria-label={isHud ? "模块声明大纲" : "模块声明详情"}>
       <div className="lean-panel-head" style={{ minWidth: 0 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <span className="vl-badge">
+            <span className="vlm-stamp">
               <span className="vl-dot" style={{ background: layerColor(layer, theme) }} />
               {layerLabel(layer)}
             </span>
             {topoMeta && (
-              <span className="vl-badge mono">D{topoMeta.topoDepth}</span>
+              <span className="vlm-stamp vlm-mono">D{topoMeta.topoDepth}</span>
             )}
           </div>
           <button type="button" className="icon-button" onClick={onClose} aria-label="关闭">
@@ -275,12 +325,7 @@ export function ModuleInspectorAside({
               : ` · ${module.imports.length} 个 import`}
           </div>
         )}
-        <button
-          type="button"
-          className="vlm-btn vlm-btn-cta"
-          style={{ marginTop: 2 }}
-          onClick={() => onOpenReader(module.id)}
-        >
+        <button type="button" className="vlm-btn vlm-btn-cta" style={{ marginTop: 2 }} onClick={() => onOpenReader(module.id)}>
           <Code2 size={13} /> 打开源码文件
         </button>
         {module.taskIds.length > 0 && (
@@ -297,12 +342,7 @@ export function ModuleInspectorAside({
         <span className="eyebrow">
           {loadingDecls ? "声明大纲" : `声明大纲 (${module.declarationCount})`}
         </span>
-        <DeclarationOutlineList
-          module={module}
-          loading={loadingDecls}
-          limit={isHud ? 18 : undefined}
-          onSelectLine={line => onOpenReader(module.id, line)}
-        />
+        <DeclarationOutlineList module={module} loading={loadingDecls} limit={isHud ? 18 : undefined} onSelectLine={line => onOpenReader(module.id, line)} />
       </div>
     </aside>
   );
@@ -321,24 +361,10 @@ export function LeanLoadingOverlay({
         <svg className="lean-loading-orbit" viewBox="0 0 44 44" fill="none" aria-hidden="true">
           <circle className="lean-orbit-track" cx="22" cy="22" r="17" strokeWidth="1" />
           <g className="lean-orbit-outer">
-            <circle
-              cx="22"
-              cy="22"
-              r="17"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-              strokeDasharray="34 73"
-            />
+            <circle cx="22" cy="22" r="17" strokeWidth="1.4" strokeLinecap="round" strokeDasharray="34 73" />
           </g>
           <g className="lean-orbit-inner">
-            <circle
-              cx="22"
-              cy="22"
-              r="11"
-              strokeWidth="1.25"
-              strokeLinecap="round"
-              strokeDasharray="22 48"
-            />
+            <circle cx="22" cy="22" r="11" strokeWidth="1.25" strokeLinecap="round" strokeDasharray="22 48" />
           </g>
           <circle className="lean-orbit-dot" cx="22" cy="22" r="2.2" />
         </svg>

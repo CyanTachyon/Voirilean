@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META, isDebrisCard, isVoidedCard } from "../domain";
 import { middleTruncate } from "../format";
@@ -38,10 +30,7 @@ const FILTER_STATUSES: readonly { value: NodeStatus | "all"; label: string }[] =
   { value: "canceled", label: CARD_STATUS_META.canceled.label },
 ];
 
-const FILTER_SCOPE_ITEMS: readonly { value: "subgraph" | "full"; label: string }[] = [
-  { value: "subgraph", label: "仅看子图" },
-  { value: "full", label: "全图定位" },
-];
+const FILTER_SCOPE_ITEMS: readonly { value: "subgraph" | "full"; label: string }[] = [{ value: "subgraph", label: "仅看子图" }, { value: "full", label: "全图定位" }];
 
 const EMPTY_LAYOUT: DagLayoutResult = { nodes: [], byId: new Map(), edges: [], width: 760, height: 420 };
 
@@ -250,6 +239,13 @@ export function CardPracticalViews({
   );
 
   const visibleStatuses = FILTER_STATUSES.filter(item => effectiveShowDebris || (item.value !== "error" && item.value !== "canceled"));
+  const clearFilters = () => { setQuery(""); setStatusFilter("all"); };
+  const edgeKeyLegend = (
+    <>
+      <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-celadon" aria-hidden="true">→</span>前置</span>
+      <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-jade" aria-hidden="true">→</span>下游</span>
+    </>
+  );
 
   return (
     <section
@@ -296,7 +292,7 @@ export function CardPracticalViews({
         {!isCompact && (
           <div className="vlm-row vlm-shrink-0 ca-masthead-right">
             <div className="ca-search-wrap" onKeyDown={onSearchKeyDown}>
-              <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
+              <SearchInput value={query} onChange={setQuery} placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
             </div>
           </div>
         )}
@@ -323,7 +319,7 @@ export function CardPracticalViews({
         isCompact ? (
           <div className="vlm-stack ca-mobile-filters">
             <div className="ca-search-wrap" onKeyDown={onSearchKeyDown}>
-              <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
+              <SearchInput value={query} onChange={setQuery} placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, width: "100%" }}>
               <VlSelect<NodeStatus | "all">
@@ -360,12 +356,7 @@ export function CardPracticalViews({
                     }}
                   />
                   {sortKey !== "default" && (
-                    <button
-                      type="button"
-                      className="vlm-btn vlm-btn-sm"
-                      aria-label="切换升降序"
-                      onClick={() => setSortDir(d => (d === "asc" ? "desc" : "asc"))}
-                    >
+                    <button type="button" className="vlm-btn vlm-btn-sm" aria-label="切换升降序" onClick={() => setSortDir(d => (d === "asc" ? "desc" : "asc"))}>
                       {sortDir === "asc" ? "升序 ↑" : "降序 ↓"}
                     </button>
                   )}
@@ -378,7 +369,7 @@ export function CardPracticalViews({
                 <span className="mono muted" style={{ fontSize: 11.5 }}>
                   已筛选 {mode === "table" ? filteredTableNodes.length.toLocaleString() : matchedNodes.length.toLocaleString()} 张
                 </span>
-                <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon ca-clear-btn" onClick={() => { setQuery(""); setStatusFilter("all"); }}>
+                <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon ca-clear-btn" onClick={clearFilters}>
                   清空筛选 ({activeFilterCount})
                 </button>
               </div>
@@ -414,7 +405,7 @@ export function CardPracticalViews({
                 <button
                   type="button"
                   className="vlm-btn vlm-btn-sm vlm-btn-ghost vlm-tone-celadon ca-clear-btn"
-                  onClick={() => { setQuery(""); setStatusFilter("all"); }}
+                  onClick={clearFilters}
                   title="清除当前搜索与状态筛选"
                 >
                   清空筛选 ({activeFilterCount})
@@ -476,14 +467,12 @@ export function CardPracticalViews({
                 </>
               ) : hoveredId ? (
                 <span className="vlm-row ca-dag-whisper">
-                  <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-celadon" aria-hidden="true">→</span>前置</span>
-                  <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-jade" aria-hidden="true">→</span>下游</span>
+                  {edgeKeyLegend}
                   <code className="mono">{hoveredId}</code>
                 </span>
               ) : !isTouchLike ? (
                 <span className="vlm-row ca-dag-whisper">
-                  <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-celadon" aria-hidden="true">→</span>前置</span>
-                  <span className="vlm-row vlm-gap-xs ca-edge-key"><span className="vlm-tone-jade" aria-hidden="true">→</span>下游</span>
+                  {edgeKeyLegend}
                   {effectiveShowDebris && <span style={{ opacity: 0.78 }}>· 虚线=取消/回滚</span>}
                 </span>
               ) : null}
@@ -623,13 +612,7 @@ export function CardPracticalViews({
         </div>
         {filteredTableNodes.length > TABLE_PAGE_SIZE && (
           <div className="ca-ledger-pager">
-            <PaginationBar
-              page={safeTablePage}
-              totalPages={tableTotalPages}
-              total={filteredTableNodes.length}
-              unit="张卡片"
-              onPageChange={setTablePage}
-            />
+            <PaginationBar page={safeTablePage} totalPages={tableTotalPages} total={filteredTableNodes.length} unit="张卡片" onPageChange={setTablePage} />
           </div>
         )}
         </>

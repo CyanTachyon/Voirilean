@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, ChevronDown, ChevronUp, FolderOpen, Network } from "lucide-react";
-import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
+import { CARD_KIND_LABELS, CARD_STATUS_META, selectFrontierNodes } from "../domain";
 import { computeProgressIntPercent } from "../format";
+import { usePopoverDismiss } from "../hooks";
 import type { ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
 import type { SpatialScope, ThemeMode } from "./SpatialSceneAdapter";
@@ -9,10 +10,7 @@ import type { SpatialScope, ThemeMode } from "./SpatialSceneAdapter";
 interface FrontierCardItem { code: string; title: string; kind: string; status: string; }
 
 function extractFrontierCards(nodes: readonly ProgressNode[] | undefined, limit = 12): FrontierCardItem[] {
-  if (!nodes?.length) return [];
-  const actives = nodes.filter(n => n.status === "active").sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
-  const readies = nodes.filter(n => n.status === "ready").sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
-  return [...actives, ...readies].slice(0, limit).map(n => ({ code: n.id, title: n.title, kind: n.cardKind, status: n.status }));
+  return selectFrontierNodes(nodes, limit).combined.map(n => ({ code: n.id, title: n.title, kind: n.cardKind, status: n.status }));
 }
 
 interface SpatialTelemetryBarProps {
@@ -34,20 +32,7 @@ export function SpatialTelemetryBar({ theme, scope, projects, activeProject, sna
   const [popoverOpen, setPopoverOpen] = useState(false);
   const dockRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => { setPopoverOpen(false); }, [scope, activeProject?.id]);
-  useEffect(() => {
-    if (!popoverOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (dockRef.current?.contains(e.target as Node)) return;
-      setPopoverOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setPopoverOpen(false); } };
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [popoverOpen]);
+  usePopoverDismiss(popoverOpen, dockRef, () => setPopoverOpen(false), { captureEscape: true, ignorePortaledSelect: false });
   const frontierItems = useMemo<IndexedFrontierCard[]>(() => {
     const out: IndexedFrontierCard[] = [];
     const seen = new Set<string>();
@@ -103,6 +88,17 @@ export function SpatialTelemetryBar({ theme, scope, projects, activeProject, sna
     }
     return hasLoadedGraph ? count : activeSessions;
   }, [projects, snapshot, universeGraphs, activeSessions]);
+  const frontierTrigger = (
+    <button
+      type="button" className={`vl-frontier-trigger${popoverOpen ? " is-open" : ""}`} aria-expanded={popoverOpen}
+      onClick={() => setPopoverOpen(v => !v)}
+      title={scope === "universe" ? "查看并直达前沿探索中的任务卡" : "查看当前项目前沿探索中的任务卡"}>
+      <span className={`vl-dot dot-pending_approval${activeFrontierCount > 0 ? " is-pulsing" : ""}`} />
+      <span>{scope === "universe" ? "前沿探索中" : "前沿"}</span>
+      <strong className="mono">{frontierItems.length}</strong>
+      {popoverOpen ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+    </button>
+  );
   return (
     <div ref={dockRef} className="vl-telemetry-dock" role="region" aria-label="空间实时遥测">
       {popoverOpen && (
@@ -181,17 +177,7 @@ export function SpatialTelemetryBar({ theme, scope, projects, activeProject, sna
 
             <span className="vl-telemetry-sep" aria-hidden="true" />
 
-            <button
-              type="button"
-              className={`vl-frontier-trigger${popoverOpen ? " is-open" : ""}`}
-              aria-expanded={popoverOpen}
-              onClick={() => setPopoverOpen(v => !v)}
-              title="查看并直达前沿探索中的任务卡">
-              <span className={`vl-dot dot-pending_approval${activeFrontierCount > 0 ? " is-pulsing" : ""}`} />
-              <span>前沿探索中</span>
-              <strong className="mono">{frontierItems.length}</strong>
-              {popoverOpen ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
-            </button>
+            {frontierTrigger}
 
             <span className="vl-telemetry-sep vl-telemetry-hide-md" aria-hidden="true" />
 
@@ -218,17 +204,7 @@ export function SpatialTelemetryBar({ theme, scope, projects, activeProject, sna
 
             <span className="vl-telemetry-sep" aria-hidden="true" />
 
-            <button
-              type="button"
-              className={`vl-frontier-trigger${popoverOpen ? " is-open" : ""}`}
-              aria-expanded={popoverOpen}
-              onClick={() => setPopoverOpen(v => !v)}
-              title="查看当前项目前沿探索中的任务卡">
-              <span className={`vl-dot dot-pending_approval${activeFrontierCount > 0 ? " is-pulsing" : ""}`} />
-              <span>前沿</span>
-              <strong className="mono">{frontierItems.length}</strong>
-              {popoverOpen ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
-            </button>
+            {frontierTrigger}
 
             <span className="vl-telemetry-sep" aria-hidden="true" />
 

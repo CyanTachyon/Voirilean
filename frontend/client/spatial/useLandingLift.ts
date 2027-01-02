@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { RefObject } from "react";
-import { prefersReducedMotion } from "../math";
+import { isEditableTarget } from "../hooks";
+import { prefersReducedMotion } from "../mathCore";
 import { dragProgress, LANDING_TOUCH_COMMIT_DISTANCE, LANDING_WHEEL_COMMIT_DISTANCE, shouldCommit } from "./landingLift";
 
 type LiftPhase = "idle" | "drag" | "commit";
@@ -159,8 +160,7 @@ export function useLandingLift({ stageRef, enabled, onCommitStart }: UseLandingL
     const onKeyDown = (e: KeyboardEvent) => {
       if (!enabledRef.current || phaseRef.current === "commit" || hasModalOpen()) return;
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (isEditableTarget(e.target)) return;
       if (e.key === "ArrowDown" || e.key === "PageDown") {
         e.preventDefault();
         commit();

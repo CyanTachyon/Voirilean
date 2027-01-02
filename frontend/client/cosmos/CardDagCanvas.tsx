@@ -1,27 +1,11 @@
-import {
-  forwardRef,
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Crosshair, Map as MapIcon } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META, isDebrisCard } from "../domain";
 import { DagZoomControls } from "../FormControls";
-import { hexAlpha, parseHexRgb, rrect } from "../math";
-import { computeZoomAround, createPanZoom2DController, type PanZoom2D } from "../pointerGestures";
-import { computeBounds2D } from "../usePanZoom2D";
+import { easeOutCubic, hexAlpha, MONO_FONT, parseHexRgb, rrect, SANS_FONT } from "../mathCore";
+import { computeBounds2D, computeZoomAround, createPanZoom2DController, type PanZoom2D } from "../pointerGestures";
 import type { NodeStatus } from "../schema";
-import {
-  CARD_DAG_NODE_H,
-  CARD_DAG_NODE_W,
-  type DagEdgeLayout,
-  type DagLayoutResult,
-  type DagNodeLayout,
-} from "./cosmosLayout";
+import { CARD_DAG_NODE_H, CARD_DAG_NODE_W, type DagEdgeLayout, type DagLayoutResult, type DagNodeLayout } from "./cosmosLayout";
 
 export interface CardDagCanvasHandle {
   fitToAll: (animate?: boolean, preferLegible?: boolean) => void;
@@ -68,8 +52,6 @@ const HALF_H = CARD_DAG_NODE_H * 0.5;
 const GRID_W = 280;
 const GRID_H = 120;
 const MAX_BULK_BEACONS = 120;
-const MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-const SANS_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
 function blendHex(base: string, accent: string, t: number): string {
   const b = parseHexRgb(base), a = parseHexRgb(accent);
@@ -280,7 +262,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     const anim = animRef.current;
     if (anim) {
       const t = anim.dur <= 0 ? 1 : Math.max(0, Math.min(1, (performance.now() - anim.start) / anim.dur));
-      const e = 1 - Math.pow(1 - t, 3);
+      const e = easeOutCubic(t);
       camRef.current = {
         x: anim.from.x + (anim.to.x - anim.from.x) * e,
         y: anim.from.y + (anim.to.y - anim.from.y) * e,
@@ -524,11 +506,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
           const text = clipMiddle(id, 16), tw = ctx.measureText(text).width + 14, th = 20;
           const halfNodeH = scale >= 0.22 ? CARD_DAG_NODE_H * scale * 0.5 + 8 : (isFoc ? 18 : 14);
           const halfNodeW = scale >= 0.22 ? CARD_DAG_NODE_W * scale * 0.5 + 8 : (isFoc ? 18 : 14);
-          const cands: [number, number][] = [
-            [sx - tw * 0.5, sy - halfNodeH - th],
-            [sx - tw * 0.5, sy + halfNodeH],
-            [sx + halfNodeW, sy - th * 0.5],
-          ];
+          const cands: [number, number][] = [[sx - tw * 0.5, sy - halfNodeH - th], [sx - tw * 0.5, sy + halfNodeH], [sx + halfNodeW, sy - th * 0.5]];
           let chosen: [number, number] | null = null;
           for (const [rawLx, rawLy] of cands) {
             const lx = Math.max(8, Math.min(Math.max(8, w - tw - 56), rawLx));
@@ -654,11 +632,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
         items.find(n => n.node.status === "active" || n.node.status === "ready") ||
         items[0]!;
       const legibleScale = 0.56;
-      animateTo({
-        scale: legibleScale,
-        x: w * 0.5 - (anchor.x + CARD_DAG_NODE_W * 0.5) * legibleScale,
-        y: h * 0.48 - anchor.y * legibleScale,
-      }, animate);
+      animateTo({ scale: legibleScale, x: w * 0.5 - (anchor.x + CARD_DAG_NODE_W * 0.5) * legibleScale, y: h * 0.48 - anchor.y * legibleScale }, animate);
       return;
     }
     const x = gw * scale <= uw ? padX + (uw - gw * scale) * 0.5 - minX * scale : padX - minX * scale;
@@ -844,31 +818,27 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
         onZoomIn={zoomIn}
         onZoomOut={zoomOut}
         onFit={() => fitToAll(true)}
-        extra={(() => {
-          const minimapNeeded = layout.nodes.length > 40;
-          return (
-            <>
-              {minimapApplicable && (minimapNeeded || (filterActive && filterMode === "subgraph")) && (
-                <button
-                  type="button"
-                  className={`icon-button${showMinimap && minimapNeeded ? " is-active" : ""}`}
-                  disabled={!minimapNeeded}
-                  aria-pressed={minimapNeeded ? showMinimap : false}
-                  title={!minimapNeeded ? "子图节点较少，无需缩略导航图" : showMinimap ? "隐藏缩略导航图" : "显示缩略导航图"}
-                  aria-label={!minimapNeeded ? "子图模式下无需缩略导航图" : showMinimap ? "隐藏缩略导航图" : "显示缩略导航图"}
-                  onClick={() => { if (minimapNeeded) setShowMinimap(v => !v); }}
-                >
-                  <MapIcon size={14} style={{ opacity: showMinimap && minimapNeeded ? 1 : 0.82 }} />
-                </button>
-              )}
-              {filterActive && filterMode === "full" && matchedIds.size > 0 ? (
-                <button type="button" className="icon-button" onClick={() => fitToIds(matchedIds, true)} title="聚焦匹配卡片" aria-label="聚焦匹配卡片">
-                  <Crosshair size={14} />
-                </button>
-              ) : null}
-            </>
-          );
-        })()}
+        extra={
+          <>
+            {minimapApplicable && (
+              <button
+                type="button"
+                className={`icon-button${showMinimap ? " is-active" : ""}`}
+                aria-pressed={showMinimap}
+                title={showMinimap ? "隐藏缩略导航图" : "显示缩略导航图"}
+                aria-label={showMinimap ? "隐藏缩略导航图" : "显示缩略导航图"}
+                onClick={() => setShowMinimap(v => !v)}
+              >
+                <MapIcon size={14} style={{ opacity: showMinimap ? 1 : 0.82 }} />
+              </button>
+            )}
+            {filterActive && filterMode === "full" && matchedIds.size > 0 ? (
+              <button type="button" className="icon-button" onClick={() => fitToIds(matchedIds, true)} title="聚焦匹配卡片" aria-label="聚焦匹配卡片">
+                <Crosshair size={14} />
+              </button>
+            ) : null}
+          </>
+        }
       />
     </div>
   );

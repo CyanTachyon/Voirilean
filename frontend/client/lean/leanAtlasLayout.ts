@@ -1,7 +1,8 @@
+import { GOLDEN_ANGLE } from "../mathCore";
 import type { LeanModule } from "../schema";
 import { hashStr } from "../spatial/cardHierarchy";
 import type { Point2D } from "./leanGraphGeometry";
-import { buildModuleImportEdges, classifyModuleLayer, extractModuleShortName, layerColumnLabel, type ModuleLayer } from "./LeanShared";
+import { analyzeLeanImportGraph, classifyModuleLayer, extractModuleShortName, layerColumnLabel, type ModuleLayer } from "./LeanShared";
 
 export type LeanHierarchyKind = "root" | "layer" | "namespace";
 
@@ -124,6 +125,20 @@ function getCircleBounds(circles: LayoutCircle[], padding: number, minRadius = 0
   return { x, y, radius };
 }
 
+function separateCirclePair(a: { x: number; y: number; r: number }, b: { x: number; y: number; r: number }, gap: number, weight = 0.5): void {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const minDist = a.r + b.r + gap;
+  const dSq = dx * dx + dy * dy;
+  if (dSq >= minDist * minDist) return;
+  const dist = Math.sqrt(dSq) || 0.01;
+  const fix = ((minDist - dist) / dist) * weight;
+  a.x -= dx * fix;
+  a.y -= dy * fix;
+  b.x += dx * fix;
+  b.y += dy * fix;
+}
+
 function packSiblingCircles(items: Array<{ id: string; r: number }>, siblingWeights: Map<string, number>, gap: number, seedStr: string): { packed: PackedCircle[]; containerRadius: number } {
   if (items.length === 0) return { packed: [], containerRadius: 48 };
   if (items.length === 1) return { packed: [{ id: items[0]!.id, x: 0, y: 0, r: items[0]!.r }], containerRadius: items[0]!.r + gap };
@@ -154,7 +169,7 @@ function packSiblingCircles(items: Array<{ id: string; r: number }>, siblingWeig
     for (let s = 0; s < steps; s++) {
       const t = s / steps;
       const rad = item.r + gap + t * (maxR + item.r + gap * 2);
-      const theta = s * 2.399963229728653 + rng() * 0.04;
+      const theta = s * GOLDEN_ANGLE + rng() * 0.04;
       const cx = Math.cos(theta) * rad;
       const cy = Math.sin(theta) * rad;
       let overlaps = false;
@@ -182,7 +197,7 @@ function packSiblingCircles(items: Array<{ id: string; r: number }>, siblingWeig
     }
     if (!Number.isFinite(bestScore)) {
       const fallbackRad = maxR + item.r + gap;
-      const a = idx * 2.399963229728653;
+      const a = idx * GOLDEN_ANGLE;
       bestX = Math.cos(a) * fallbackRad;
       bestY = Math.sin(a) * fallbackRad;
     }
@@ -217,19 +232,7 @@ function packSiblingCircles(items: Array<{ id: string; r: number }>, siblingWeig
     }
     for (let i = 0; i < placed.length; i++) {
       for (let j = i + 1; j < placed.length; j++) {
-        const a = placed[i]!;
-        const b = placed[j]!;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy) || 0.01;
-        const minDist = a.r + b.r + gap;
-        if (dist < minDist) {
-          const fix = ((minDist - dist) / dist) * 0.51;
-          a.x -= dx * fix;
-          a.y -= dy * fix;
-          b.x += dx * fix;
-          b.y += dy * fix;
-        }
+        separateCirclePair(placed[i]!, placed[j]!, gap, 0.51);
       }
     }
   }
@@ -245,56 +248,16 @@ export function buildLeanHierarchy(
   modules: readonly LeanModule[],
   rawImportEdges?: ReadonlyArray<{ from: string; to: string }>
 ): { rootId: string; hierarchy: Record<string, LeanHierarchyNode>; nodes: LeanAtlasNode[]; nodeById: Map<string, LeanAtlasNode>; edges: LeanAtlasEdge[] } {
-  const sortedMods = [...modules].sort((a, b) => a.id.localeCompare(b.id));
-  const modSet = new Set(sortedMods.map(m => m.id));
-  const imports = rawImportEdges ?? buildModuleImportEdges(sortedMods);
-  // Deduplicate internal edges
-  const edgeKeys = new Set<string>();
-  const dedupPairs: Array<{ from: string; to: string }> = [];
+  const { sortedMods, indexById, edgePairs, upstreamCount, downstreamCount, topoDepth: depthArr } = analyzeLeanImportGraph(modules, rawImportEdges);
+  const dedupPairs = edgePairs.map(e => ({ from: sortedMods[e.from]!.id, to: sortedMods[e.to]!.id }));
   const upCount = new Map<string, number>();
   const downCount = new Map<string, number>();
-  const outAdj = new Map<string, string[]>();
-  for (const m of sortedMods) {
-    upCount.set(m.id, 0);
-    downCount.set(m.id, 0);
-    outAdj.set(m.id, []);
-  }
-  for (const e of imports) {
-    if (e.from === e.to || !modSet.has(e.from) || !modSet.has(e.to)) continue;
-    const key = `${e.from}=>${e.to}`;
-    if (edgeKeys.has(key)) continue;
-    edgeKeys.add(key);
-    dedupPairs.push({ from: e.from, to: e.to });
-    downCount.set(e.from, (downCount.get(e.from) ?? 0) + 1);
-    upCount.set(e.to, (upCount.get(e.to) ?? 0) + 1);
-    outAdj.get(e.from)!.push(e.to);
-  }
-  // Kahn's longest-path DAG depth with cycle-safe fallback
-  const inDeg = new Map<string, number>();
   const topoDepth = new Map<string, number>();
-  const queue: string[] = [];
   for (const m of sortedMods) {
-    const d = upCount.get(m.id) ?? 0;
-    inDeg.set(m.id, d);
-    topoDepth.set(m.id, 0);
-    if (d === 0) queue.push(m.id);
-  }
-  let head = 0;
-  let maxDepth = 0;
-  while (head < queue.length) {
-    const u = queue[head++]!;
-    const du = topoDepth.get(u)!;
-    if (du > maxDepth) maxDepth = du;
-    for (const v of outAdj.get(u)!) {
-      if (du + 1 > topoDepth.get(v)!) topoDepth.set(v, du + 1);
-      const rem = inDeg.get(v)! - 1;
-      inDeg.set(v, rem);
-      if (rem === 0) queue.push(v);
-    }
-  }
-  if (head < sortedMods.length) {
-    const cycDepth = maxDepth + 1;
-    for (const m of sortedMods) { if ((inDeg.get(m.id) ?? 0) > 0) topoDepth.set(m.id, cycDepth); }
+    const i = indexById.get(m.id)!;
+    upCount.set(m.id, upstreamCount[i]!);
+    downCount.set(m.id, downstreamCount[i]!);
+    topoDepth.set(m.id, depthArr[i]!);
   }
   const hierarchy: Record<string, LeanHierarchyNode> = {};
   const rootNode: LeanHierarchyNode = {
@@ -543,7 +506,6 @@ export function computeLeanAtlasLayout(modules: readonly LeanModule[], rawImport
       const rng = mulberry32(hashStr(hid));
       const leafSet = new Set(leafNodes.map(n => n.id));
       const orderedLeaves = [...leafNodes].sort((a, b) => (useBalancedDepthAxis ? a.topoDepth - b.topoDepth : 0) || b.importance - a.importance || a.id.localeCompare(b.id));
-      const GOLDEN_ANGLE = 2.399963229728653;
       orderedLeaves.forEach((n, idx) => {
         const frac = (idx + 0.5) / count;
         const rad = targetRadius * 0.86 * Math.sqrt(frac);
@@ -587,21 +549,7 @@ export function computeLeanAtlasLayout(modules: readonly LeanModule[], rawImport
         if (itemsArr.length <= 72) {
           for (let i = 0; i < itemsArr.length; i++) {
             const pA = itemsArr[i]!.p;
-            for (let j = i + 1; j < itemsArr.length; j++) {
-              const pB = itemsArr[j]!.p;
-              const dx = pB.x - pA.x;
-              const dy = pB.y - pA.y;
-              const minGap = pA.r + pB.r + 20;
-              const dSq = dx * dx + dy * dy;
-              if (dSq < minGap * minGap) {
-                const dist = Math.sqrt(dSq) || 0.01;
-                const fix = ((minGap - dist) / dist) * 0.5;
-                pA.x -= dx * fix;
-                pA.y -= dy * fix;
-                pB.x += dx * fix;
-                pB.y += dy * fix;
-              }
-            }
+            for (let j = i + 1; j < itemsArr.length; j++) separateCirclePair(pA, itemsArr[j]!.p, 20);
           }
         } else {
           const cellSize = 48;
@@ -625,20 +573,7 @@ export function computeLeanAtlasLayout(modules: readonly LeanModule[], rawImport
                 const bucket = grid.get(`${cx + ox}:${cy + oy}`);
                 if (!bucket) continue;
                 for (const j of bucket) {
-                  if (j <= i) continue;
-                  const pB = itemsArr[j]!.p;
-                  const dx = pB.x - pA.x;
-                  const dy = pB.y - pA.y;
-                  const minGap = pA.r + pB.r + 18;
-                  const dSq = dx * dx + dy * dy;
-                  if (dSq < minGap * minGap) {
-                    const dist = Math.sqrt(dSq) || 0.01;
-                    const fix = ((minGap - dist) / dist) * 0.5;
-                    pA.x -= dx * fix;
-                    pA.y -= dy * fix;
-                    pB.x += dx * fix;
-                    pB.y += dy * fix;
-                  }
+                  if (j > i) separateCirclePair(pA, itemsArr[j]!.p, 18);
                 }
               }
             }

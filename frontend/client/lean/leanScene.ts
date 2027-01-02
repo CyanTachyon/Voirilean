@@ -1,14 +1,13 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { prefersReducedMotion } from "../math";
+import { easeOutCubic, prefersReducedMotion } from "../mathCore";
+import { disposeObjectTree, disposeWebGLRenderer, srgbColor } from "../spatial/threeUtils";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
 import { computeDirectionalCone, resolveLeanNodeRgb, type DirectionalCone, type LeanBloomEdge, type LeanBloomLayout, type LeanBloomNode, type LeanColorMode } from "./leanLayout";
 
 interface LeanProjectedLandmark { node: LeanBloomNode; x: number; y: number; }
 
 interface LeanProjectedSector { key: string; x: number; y: number; }
-
-export interface LeanHoverState { node: LeanBloomNode; x: number; y: number; }
 
 export interface LeanOverlayFrame { width: number; height: number; landmarks: LeanProjectedLandmark[]; sectors: LeanProjectedSector[]; }
 
@@ -273,10 +272,6 @@ const CASCADE_BEAD_FS = /* glsl */ `
   }
 `;
 
-function srgbColor(hex: number): THREE.Color {
-  // All custom ShaderMaterials write sRGB directly without colorspace_fragment chunk.
-  return new THREE.Color().setHex(hex, THREE.LinearSRGBColorSpace);
-}
 function hashJitter(seed: number): number {
   const s = Math.sin(seed * 12.9898) * 43758.5453;
   return (s - Math.floor(s)) * 0.045;
@@ -667,24 +662,10 @@ export class LeanBloomSceneController {
     this.scene.add(this.launchRing);
   }
   private disposeObj(obj: THREE.Object3D | null) {
-    if (!obj) return;
-    this.scene.remove(obj);
-    obj.traverse(child => {
-      if ((child as THREE.Mesh).geometry) (child as THREE.Mesh).geometry.dispose();
-      const mat = (child as THREE.Mesh).material;
-      if (Array.isArray(mat)) mat.forEach(m => m.dispose());
-      else if (mat) mat.dispose();
-    });
+    if (obj) disposeObjectTree(obj, { removeFromParent: true });
   }
   private clearGroup(group: THREE.Group) {
-    while (group.children.length > 0) {
-      const child = group.children[0]!;
-      group.remove(child);
-      if ((child as THREE.Mesh).geometry) (child as THREE.Mesh).geometry.dispose();
-      const mat = (child as THREE.Mesh).material;
-      if (Array.isArray(mat)) mat.forEach(m => m.dispose());
-      else if (mat) mat.dispose();
-    }
+    disposeObjectTree(group, { clearChildren: true });
   }
   private rebuildGuides() {
     this.clearGroup(this.guideGroup);
@@ -1034,14 +1015,19 @@ export class LeanBloomSceneController {
     this.controls.target.copy(pose.target);
     this.controls.update();
   }
-  public resetCamera() {
-    const pose = this.defaultCameraPose();
+  private flyTo(toPos: THREE.Vector3, toTarget: THREE.Vector3, duration: number, isMainAxis?: boolean) {
     if (this.reducedMotion) {
       this.fly = null;
-      this.placeCameraImmediate();
+      this.camera.position.copy(toPos);
+      this.controls.target.copy(toTarget);
+      this.controls.update();
       return;
     }
-    this.fly = { startTs: performance.now(), duration: 620, fromPos: this.camera.position.clone(), toPos: pose.pos, fromTarget: this.controls.target.clone(), toTarget: pose.target, isMainAxis: true };
+    this.fly = { startTs: performance.now(), duration, fromPos: this.camera.position.clone(), toPos, fromTarget: this.controls.target.clone(), toTarget, isMainAxis };
+  }
+  public resetCamera() {
+    const pose = this.defaultCameraPose();
+    this.flyTo(pose.pos, pose.target, 620, true);
   }
   private recenterToMainAxis() {
     if (this.fly?.isMainAxis) return;
@@ -1051,15 +1037,7 @@ export class LeanBloomSceneController {
     const defaultDist = defaultPose.pos.distanceTo(target);
     const curDist = curOffset.length();
     const dir = curDist > 0.01 ? curOffset.divideScalar(curDist) : defaultPose.pos.clone().sub(target).normalize();
-    const toPos = target.clone().addScaledVector(dir, Math.max(curDist, defaultDist));
-    if (this.reducedMotion) {
-      this.fly = null;
-      this.camera.position.copy(toPos);
-      this.controls.target.copy(target);
-      this.controls.update();
-      return;
-    }
-    this.fly = { startTs: performance.now(), duration: 620, fromPos: this.camera.position.clone(), toPos, fromTarget: this.controls.target.clone(), toTarget: target, isMainAxis: true };
+    this.flyTo(target.clone().addScaledVector(dir, Math.max(curDist, defaultDist)), target, 620, true);
   }
   public focusModule(modId: string, inspectorOpen = true) {
     const idx = this.layout.nodeIndexById.get(modId);
@@ -1073,15 +1051,7 @@ export class LeanBloomSceneController {
       const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), dir).normalize();
       target.addScaledVector(right, dist * 0.16);
     }
-    const toPos = target.clone().addScaledVector(dir, dist);
-    if (this.reducedMotion) {
-      this.fly = null;
-      this.camera.position.copy(toPos);
-      this.controls.target.copy(target);
-      this.controls.update();
-      return;
-    }
-    this.fly = { startTs: performance.now(), duration: 680, fromPos: this.camera.position.clone(), toPos, fromTarget: this.controls.target.clone(), toTarget: target };
+    this.flyTo(target.clone().addScaledVector(dir, dist), target, 680);
   }
   public setLayout(next: LeanBloomLayout) {
     if (this.layout === next) return;
@@ -1248,7 +1218,7 @@ export class LeanBloomSceneController {
     }
     if (this.fly) {
       const t = Math.min(1, (now - this.fly.startTs) / this.fly.duration);
-      const ease = 1 - Math.pow(1 - t, 3);
+      const ease = easeOutCubic(t);
       this.camera.position.lerpVectors(this.fly.fromPos, this.fly.toPos, ease);
       this.controls.target.lerpVectors(this.fly.fromTarget, this.fly.toTarget, ease);
       if (t >= 1) this.fly = null;
@@ -1331,32 +1301,21 @@ export class LeanBloomSceneController {
     this.clearGroup(this.guideGroup);
     this.disposeObj(this.nodePoints);
     this.disposeObj(this.idleLines);
-    if (this.upLines) {
-      this.scene.remove(this.upLines);
-      this.upLines.geometry.dispose();
-      this.upLines = null;
-    }
+    this.disposeObj(this.upLines);
+    this.upLines = null;
     this.upLineMat?.dispose();
     this.upLineMat = null;
-    if (this.downLines) {
-      this.scene.remove(this.downLines);
-      this.downLines.geometry.dispose();
-      this.downLines = null;
-    }
+    this.disposeObj(this.downLines);
+    this.downLines = null;
     this.downLineMat?.dispose();
     this.downLineMat = null;
-    if (this.beadPoints) {
-      this.scene.remove(this.beadPoints);
-      this.beadPoints.geometry.dispose();
-      this.beadPoints = null;
-    }
+    this.disposeObj(this.beadPoints);
+    this.beadPoints = null;
     this.beadMat?.dispose();
     this.beadMat = null;
     this.disposeObj(this.rippleRing);
     this.disposeObj(this.launchRing);
-    this.renderer.renderLists.dispose();
-    this.renderer.dispose();
-    this.renderer.forceContextLoss();
+    disposeWebGLRenderer(this.renderer);
     if (dom.parentElement === this.host) this.host.removeChild(dom);
   }
 }

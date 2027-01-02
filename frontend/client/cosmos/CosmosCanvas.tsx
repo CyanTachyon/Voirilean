@@ -1,57 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, X } from "lucide-react";
-import { fetchPanelCardDetail } from "../api";
-import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
-import { durationMs, middleTruncate, setBoundedCache } from "../format";
-import { useMediaQuery } from "../hooks";
-import {
-  COSMOS_SVG_INTERACT_TAIL_MS,
-  CosmosLabelLayer,
-  shouldSyncCosmosLabels,
-  type BodyLabelSpec,
-  type GalaxyLabelSpec,
-} from "./cosmosLabelLayer";
-import { smoothstep } from "../math";
+import { CARD_STATUS_META } from "../domain";
+import { middleTruncate } from "../format";
+import { isEditableTarget, useMediaQuery } from "../hooks";
+import { COSMOS_SVG_INTERACT_TAIL_MS, CosmosLabelLayer, shouldSyncCosmosLabels, type BodyLabelSpec, type GalaxyLabelSpec } from "./cosmosLabelLayer";
+import { easeSpatialFlight, lerpLog, shortestAngleTarget, smoothstep, wheelZoomFactor } from "../mathCore";
 import { bindOrbitPointerGestures, clampPinchRatio, createDoubleTapDetector } from "../pointerGestures";
-import type { PanelCardDetailResponse, ProgressNode } from "../schema";
+import type { ProgressNode } from "../schema";
+import { SpatialCardPreview, useCardPreviewDetailCache } from "../spatial/SpatialCardPreview";
 import type { SpatialSceneProps } from "../spatial/SpatialSceneAdapter";
-import {
-  buildGalaxyBodies,
-  buildGalaxyOrientationBasis,
-  evaluateUniverseGalaxyCenter,
-  transformLocalToGalaxyWorld,
-  GALAXY_PATTERN_SPEED,
-  SPIRAL_WINDING,
-  UNIVERSE_ORIGIN_POS,
-  UNIVERSE_REF_BASIN_SCALE,
-  evaluateSpacetimeWellY,
-  type GalaxyBasis,
-  buildUniverseGalaxies,
-  effectiveOrbitRadius,
-  evaluateWorldPositions,
-  statusPointRgb,
-  type CosmosBody,
-  type CosmosSpread,
-  type UniverseGalaxy,
-  type Vec3,
-} from "./cosmosLayout";
-import {
-  BILLBOARD_VS,
-  BLOOM_FS,
-  BULK_STRATA_FS,
-  BULK_STRATA_VS,
-  COMPOSITE_FS,
-  GALAXY_VOLUME_FS,
-  GALAXY_VOLUME_VS,
-  BLACKHOLE_FS,
-  LINE_FS,
-  LINE_VS,
-  LOD_POINT_FS,
-  LOD_POINT_VS,
-  PLANET_FS,
-  SKYBOX_FS,
-  SKYBOX_VS,
-} from "./cosmosShaders";
+import { rankOverviewByDepth } from "../spatial/overviewLabelLayout";
+import { buildGalaxyBodies, buildGalaxyOrientationBasis, evaluateUniverseGalaxyCenter, transformLocalToGalaxyWorld, GALAXY_PATTERN_SPEED, SPIRAL_WINDING, UNIVERSE_ORIGIN_POS, UNIVERSE_REF_BASIN_SCALE, evaluateSpacetimeWellY, type GalaxyBasis, buildUniverseGalaxies, effectiveOrbitRadius, evaluateWorldPositions, statusPointRgb, type CosmosBody, type CosmosSpread, type UniverseGalaxy, type Vec3 } from "./cosmosLayout";
+import { BILLBOARD_VS, BLOOM_FS, BULK_STRATA_FS, BULK_STRATA_VS, COMPOSITE_FS, GALAXY_VOLUME_FS, GALAXY_VOLUME_VS, BLACKHOLE_FS, LINE_FS, LINE_VS, LOD_POINT_FS, LOD_POINT_VS, PLANET_FS, SKYBOX_FS, SKYBOX_VS } from "./cosmosShaders";
 
 interface GalaxySystem {
   galaxy: UniverseGalaxy;
@@ -158,12 +118,7 @@ function projectRelToScreen(
   if (cw <= 0.0001) return { x: -9999, y: -9999, w: cw, visible: false };
   const nx = cx / cw;
   const ny = cy / cw;
-  return {
-    x: (nx * 0.5 + 0.5) * width,
-    y: (0.5 - ny * 0.5) * height,
-    w: cw,
-    visible: nx >= -1.25 && nx <= 1.25 && ny >= -1.25 && ny <= 1.25,
-  };
+  return { x: (nx * 0.5 + 0.5) * width, y: (0.5 - ny * 0.5) * height, w: cw, visible: nx >= -1.25 && nx <= 1.25 && ny >= -1.25 && ny <= 1.25 };
 }
 
 function compileProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): WebGLProgram {
@@ -242,14 +197,7 @@ function difference(a: Vec3, b: Vec3): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
 
-interface GalaxyAnchor {
-  projectId: string;
-  world: Vec3;
-  x: number;
-  y: number;
-  visible: boolean;
-  hitR: number;
-}
+interface GalaxyAnchor { projectId: string; world: Vec3; x: number; y: number; visible: boolean; hitR: number; }
 
 interface CameraFrame {
   apex: ReturnType<typeof projectRelToScreen>;
@@ -322,11 +270,7 @@ let savedCosmosView: SavedCosmosView | null = null;
 
 const FOV_RAD = (50 * Math.PI) / 180;
 const TAN_HALF_FOV = Math.tan(FOV_RAD / 2);
-const BASIN_APEX: Vec3 = [
-  UNIVERSE_ORIGIN_POS[0],
-  UNIVERSE_ORIGIN_POS[1] + evaluateSpacetimeWellY(0, UNIVERSE_REF_BASIN_SCALE),
-  UNIVERSE_ORIGIN_POS[2],
-];
+const BASIN_APEX: Vec3 = [UNIVERSE_ORIGIN_POS[0], UNIVERSE_ORIGIN_POS[1] + evaluateSpacetimeWellY(0, UNIVERSE_REF_BASIN_SCALE), UNIVERSE_ORIGIN_POS[2]];
 
 export function CosmosCanvas({
   projects,
@@ -429,10 +373,7 @@ export function CosmosCanvas({
     });
   }, [galaxies, universeGraphs, snapshot]);
 
-  const systemByProjectId = useMemo(
-    () => new Map(galaxySystems.map(s => [s.galaxy.project.id, s])),
-    [galaxySystems],
-  );
+  const systemByProjectId = useMemo(() => new Map(galaxySystems.map(s => [s.galaxy.project.id, s])), [galaxySystems]);
   const activeSystem = systemByProjectId.get(activeProjectId) || null;
   const universeOverviewDist = useMemo(() => computeUniverseOverviewDistance(galaxies), [galaxies]);
   const universeFocusTarget = useCallback((portrait: boolean): Vec3 => [0, portrait ? -800 : -250, 0], []);
@@ -477,11 +418,7 @@ export function CosmosCanvas({
     return () => window.removeEventListener("resize", onResize);
   }, [landingFrame, portraitUniverseDist, universeFocusTarget]);
 
-  const callbacksRef = useRef({
-    onConsumeCameraCmd,
-    onScopeChange,
-    onSelectProject,
-  });
+  const callbacksRef = useRef({ onConsumeCameraCmd, onScopeChange, onSelectProject });
   callbacksRef.current = { onConsumeCameraCmd, onScopeChange, onSelectProject };
   const emitScopeChange = useCallback((nextScope: "universe" | "galaxy", bodyId: string | null) => {
     callbacksRef.current.onScopeChange(nextScope === "galaxy" ? "project" : "universe", bodyId);
@@ -568,9 +505,7 @@ export function CosmosCanvas({
   // Align initial camera distance once projects AND the active galaxy's real card graph finish loading
   const prevLandingRef = useRef(landingActive);
   const initialUniverseAlignedRef = useRef(restoredView?.scope === "universe");
-  const initialGalaxyAlignedProjectRef = useRef<string | null>(
-    restoredView?.scope === "galaxy" ? restoredView.projectId : null,
-  );
+  const initialGalaxyAlignedProjectRef = useRef<string | null>(restoredView?.scope === "galaxy" ? restoredView.projectId : null);
   useEffect(() => {
     if (prevLandingRef.current !== landingActive || galaxies.length === 0) return;
     const cam = camRef.current;
@@ -639,9 +574,7 @@ export function CosmosCanvas({
         dur: opts.duration ?? 1020,
         landingTransition: Boolean(opts.landingTransition),
         fromYaw: cam.yaw,
-        toYaw: opts.yaw === undefined
-          ? cam.yaw
-          : cam.yaw + Math.atan2(Math.sin(opts.yaw - cam.yaw), Math.cos(opts.yaw - cam.yaw)),
+        toYaw: opts.yaw === undefined ? cam.yaw : shortestAngleTarget(cam.yaw, opts.yaw),
         fromPitch: cam.pitch,
         toPitch: opts.pitch ?? cam.pitch,
         fromDist: cam.distance,
@@ -678,13 +611,7 @@ export function CosmosCanvas({
           : body.visualKind === "crystal" ? (hasKids ? Math.max(body.baseR * 15, maxKidR * 2.45) : body.tier === 1 ? Math.max(body.baseR * 12, 12) : Math.max(body.baseR * 9.2, 0.45))
           : body.tier === 2 && hasKids ? Math.max(body.baseR * 18, maxKidR * 2.4)
           : Math.max(body.baseR * 11.5, 0.45);
-      flyTo({
-        targetProjectId: projectId,
-        targetBodyId: body.id,
-        distance: dist,
-        pitch: body.visualKind === "blackhole" ? 0.22 : 0.30,
-        duration: 940,
-      });
+      flyTo({ targetProjectId: projectId, targetBodyId: body.id, distance: dist, pitch: body.visualKind === "blackhole" ? 0.22 : 0.30, duration: 940 });
     },
     [flyTo],
   );
@@ -698,13 +625,7 @@ export function CosmosCanvas({
       setHighlightedGalaxyId(null);
       setPreviewBodyId(null);
       emitScopeChange("galaxy", null);
-      flyTo({
-        targetProjectId: targetPid,
-        targetBodyId: null,
-        distance: galaxyOverviewDistance(maxStarR),
-        pitch: 0.28,
-        duration: 680,
-      });
+      flyTo({ targetProjectId: targetPid, targetBodyId: null, distance: galaxyOverviewDistance(maxStarR), pitch: 0.28, duration: 680 });
     },
     [flyTo],
   );
@@ -831,7 +752,7 @@ export function CosmosCanvas({
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || stateRef.current.landingActive) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (isEditableTarget(e.target)) return;
       if (e.code === "Space" && tag !== "BUTTON") {
         e.preventDefault();
         setPaused(p => !p);
@@ -854,11 +775,7 @@ export function CosmosCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const gl = canvas.getContext("webgl2", {
-      antialias: true,
-      alpha: false,
-      powerPreference: "default",
-    });
+    const gl = canvas.getContext("webgl2", { antialias: true, alpha: false, powerPreference: "default" });
     if (!gl) {
       setWebglError("当前浏览器不支持 WebGL2，请切换到 2D 卡片拓扑图或卡片清单查看。");
       return;
@@ -891,11 +808,7 @@ export function CosmosCanvas({
     const quadBuf = gl.createBuffer()!;
     gl.bindVertexArray(quadVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
-      gl.STATIC_DRAW,
-    );
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
@@ -972,6 +885,7 @@ export function CosmosCanvas({
     let lastSvgHighlightId: string | null = null;
     let lastSvgPreviewKey = "";
     let lastSvgViewportKey = "";
+    const prevVisibleGalaxies = new Set<string>();
     let lastFrozenKey = "";
     let tanHalfFov = TAN_HALF_FOV;
     let rafId = 0;
@@ -1058,24 +972,14 @@ export function CosmosCanvas({
       let flyFinished = false;
       if (activeFly) {
         const u = st.reducedMotion ? 1 : Math.max(0, Math.min(1, (now - activeFly.startT) / activeFly.dur));
-        flyEase = activeFly.landingTransition
-          ? 1 - Math.pow(1 - u, 5)
-          : u < 0.5
-            ? 16 * u * u * u * u * u
-            : 1 - Math.pow(-2 * u + 2, 5) / 2;
+        flyEase = easeSpatialFlight(u, activeFly.landingTransition);
         cam.yaw = activeFly.fromYaw + (activeFly.toYaw - activeFly.fromYaw) * flyEase;
         cam.pitch = activeFly.fromPitch + (activeFly.toPitch - activeFly.fromPitch) * flyEase;
-        cam.distance = Math.exp(
-          Math.log(Math.max(0.005, activeFly.fromDist)) * (1 - flyEase) +
-            Math.log(Math.max(0.005, activeFly.toDist)) * flyEase,
-        );
+        cam.distance = Math.exp(lerpLog(Math.max(0.005, activeFly.fromDist), Math.max(0.005, activeFly.toDist), flyEase));
         flyFinished = u >= 1;
       }
 
-      const spread: CosmosSpread = {
-        planetFarT: smoothstep(165, 1150, cam.distance),
-        moonFarT: smoothstep(220, 1050, cam.distance),
-      };
+      const spread: CosmosSpread = { planetFarT: smoothstep(165, 1150, cam.distance), moonFarT: smoothstep(220, 1050, cam.distance) };
 
       // 3. Evaluate exact 64-bit world positions for EVERY galaxy's real card bodies with live far dispersion
       const poses = new Map<string, { center: Vec3; basis: GalaxyBasis }>();
@@ -1213,11 +1117,7 @@ export function CosmosCanvas({
       const origin: Vec3 = [cam.target[0], cam.target[1], cam.target[2]];
       const cosP = Math.cos(cam.pitch), sinP = Math.sin(cam.pitch);
       const cosY = Math.cos(cam.yaw), sinY = Math.sin(cam.yaw);
-      const relCamPos: Vec3 = [
-        cam.distance * cosP * sinY,
-        cam.distance * sinP,
-        cam.distance * cosP * cosY,
-      ];
+      const relCamPos: Vec3 = [cam.distance * cosP * sinY, cam.distance * sinP, cam.distance * cosP * cosY];
       const fwdLen = Math.hypot(relCamPos[0], relCamPos[1], relCamPos[2]) || 1;
       const camFwd: Vec3 = [-relCamPos[0] / fwdLen, -relCamPos[1] / fwdLen, -relCamPos[2] / fwdLen];
       const rx = -camFwd[2], rz = camFwd[0];
@@ -1254,11 +1154,7 @@ export function CosmosCanvas({
           bottom = Math.min(bottom, cy - radius);
           top = Math.max(top, cy + radius);
         }
-        const fit = Math.max(
-          tanHalfFov,
-          (right - left) / (aspect * (portrait ? 1.84 : 1.20)),
-          (top - bottom) / (portrait ? 0.68 : 1.4),
-        );
+        const fit = Math.max(tanHalfFov, (right - left) / (aspect * (portrait ? 1.84 : 1.20)), (top - bottom) / (portrait ? 0.68 : 1.4));
         tanHalfFov += (fit - tanHalfFov) * landingAmount;
         shiftX += ((left + right) / (2 * fit * aspect) - (portrait ? 0 : 0.29) - shiftX) * landingAmount;
         shiftY += ((top + bottom) / (2 * fit) - (portrait ? 0.48 : 0.04) - shiftY) * landingAmount;
@@ -1451,10 +1347,7 @@ export function CosmosCanvas({
           const alpha = (isHighlighted ? 0.22 : 0.068) * orbitFade * tier1Fade;
           const cylY = b.orbitY ?? 0;
           const basis = poses.get(st.activeProjectId)!.basis;
-          const evalOrbitPoint = (a: number): Vec3 => transformLocalToGalaxyWorld(
-            [Math.cos(a) * effOrbitR, cylY, Math.sin(a) * effOrbitR],
-            relP, basis,
-          );
+          const evalOrbitPoint = (a: number): Vec3 => transformLocalToGalaxyWorld([Math.cos(a) * effOrbitR, cylY, Math.sin(a) * effOrbitR], relP, basis);
           let prev = evalOrbitPoint(0);
           for (let s = 1; s <= segs; s++) {
             const cur = evalOrbitPoint((s / segs) * Math.PI * 2);
@@ -1492,14 +1385,7 @@ export function CosmosCanvas({
                 inv * inv * ra[1] + 2 * inv * t * mid[1] + t * t * rb[1],
                 inv * inv * ra[2] + 2 * inv * t * mid[2] + t * t * rb[2],
               ];
-              pushLineSeg(
-                prev,
-                cur,
-                ar,
-                ag,
-                ab,
-                0.42 * orbitFade * longSpanFade * (focusedBlackHole ? 0.34 * (1 - 0.87 * closeUpT) : 1),
-              );
+              pushLineSeg(prev, cur, ar, ag, ab, 0.42 * orbitFade * longSpanFade * (focusedBlackHole ? 0.34 * (1 - 0.87 * closeUpT) : 1));
               prev = cur;
             }
           }
@@ -1577,10 +1463,7 @@ export function CosmosCanvas({
               maxScreenDist = Math.max(maxScreenDist, Math.hypot(p.x - galaxyHit.x, p.y - galaxyHit.y));
             }
           }
-          const dist = Math.max(
-            0.0005,
-            Math.hypot(relPos[0] - relCamPos[0], relPos[1] - relCamPos[1], relPos[2] - relCamPos[2]),
-          );
+          const dist = Math.max(0.0005, Math.hypot(relPos[0] - relCamPos[0], relPos[1] - relCamPos[1], relPos[2] - relCamPos[2]));
           const visualR =
             b.visualKind === "blackhole"
               ? b.baseR * sysBhBoost * 13.5
@@ -1656,17 +1539,7 @@ export function CosmosCanvas({
             }
           } else {
             const quality: 1 | 2 = isBh || isWh || pxR >= 5.2 ? 2 : 1;
-            drawList.push({
-              body: b,
-              galaxyCenter: center,
-              basis,
-              worldMap: wpMap,
-              relPos,
-              dist,
-              pxR,
-              quality,
-              bhScaleBoost: sysBhBoost,
-            });
+            drawList.push({ body: b, galaxyCenter: center, basis, worldMap: wpMap, relPos, dist, pxR, quality, bhScaleBoost: sysBhBoost });
           }
 
           // Preserve the cluster hierarchy independently in each nearby system.
@@ -1701,10 +1574,7 @@ export function CosmosCanvas({
                 (!focusTier1Id && cam.distance <= 240 && dist <= 300);
               childrenFoldedIntoCluster = !planetsUnlocked;
             } else if (b.tier === 2) {
-              canPickBody = Boolean(
-                (inStarView && focusTier1Id === b.parentId) ||
-                  (!focusTier1Id && cam.distance <= 240 && dist <= 300),
-              );
+              canPickBody = Boolean((inStarView && focusTier1Id === b.parentId) || (!focusTier1Id && cam.distance <= 240 && dist <= 300));
               if (canPickBody) {
                 const moonsUnlocked =
                   (inPlanetView && focusPlanetId === b.id) ||
@@ -1712,10 +1582,7 @@ export function CosmosCanvas({
                 childrenFoldedIntoCluster = !moonsUnlocked;
               }
             } else {
-              canPickBody = Boolean(
-                (inPlanetView && focusPlanetId === b.parentId) ||
-                  (!focusPlanetId && cam.distance <= 52 && dist <= 64),
-              );
+              canPickBody = Boolean((inPlanetView && focusPlanetId === b.parentId) || (!focusPlanetId && cam.distance <= 52 && dist <= 64));
             }
 
             if (canPickBody) {
@@ -1928,14 +1795,7 @@ export function CosmosCanvas({
         (svg !== null && svg !== labelLayer.attachedSvg);
       if (
         svg &&
-        shouldSyncCosmosLabels({
-          now,
-          lastSyncTs: lastSvgTs,
-          cameraActive,
-          wasCameraActive,
-          stateChanged,
-          frozenJustRendered,
-        })
+        shouldSyncCosmosLabels({ now, lastSyncTs: lastSvgTs, cameraActive, wasCameraActive, stateChanged, frozenJustRendered })
       ) {
         lastSvgHoverId = curHoverId;
         lastSvgSelectedId = st.selectedId;
@@ -1947,29 +1807,26 @@ export function CosmosCanvas({
         const bodySpecs: BodyLabelSpec[] = [];
         const compactCallout = cssW < 520;
         const bottomHudClear = compactCallout ? 116 : 98;
-        const galaxyHits = hits
-          .filter(h => h.kind === "galaxy" && h.labelAlpha > 0.05)
-          .sort((a, b) => {
-            if (compactCallout) {
-              const aHot = a.id === hoveredGalaxyId || a.id === st.highlightedGalaxyId ? 0 : 1;
-              const bHot = b.id === hoveredGalaxyId || b.id === st.highlightedGalaxyId ? 0 : 1;
-              if (aHot !== bHot) return aHot - bHot;
-              return (b.galaxy?.project.totalCards ?? 0) - (a.galaxy?.project.totalCards ?? 0);
-            }
-            return a.y - b.y || a.x - b.x;
-          });
+        const galaxyCandidates = hits.filter(h => h.kind === "galaxy" && h.labelAlpha > 0.05);
+        const { ranked: rankedGalaxies, hasAnyHot: hasHotGalaxy } = rankOverviewByDepth(
+          galaxyCandidates.map(h => ({
+            id: h.id,
+            depth: h.depth,
+            priority: h.galaxy?.project.totalCards ?? 0,
+            isHot: h.id === hoveredGalaxyId || h.id === st.highlightedGalaxyId,
+            inViewport: h.x >= -24 && h.x <= cssW + 24 && h.y >= 40 && h.y <= cssH - bottomHudClear,
+            hit: h,
+          })),
+          prevVisibleGalaxies,
+        );
+        const nextVisibleGalaxies = new Set<string>();
         const estTextWidth = (s: string, fs: number) => {
           let w = 0;
           for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) > 127 ? fs * 1.04 : fs * 0.64;
           return w;
         };
-        const galaxyCores = galaxyHits.map(gh => ({
-          id: gh.id,
-          x: gh.x,
-          y: gh.y,
-          r: gh.visualR! + 14,
-        }));
-        if (galaxyHits.length && apex.visible) {
+        const galaxyCores = rankedGalaxies.map(({ item: { hit: gh } }) => ({ id: gh.id, x: gh.x, y: gh.y, r: gh.visualR! + 14 }));
+        if (rankedGalaxies.length && apex.visible) {
           galaxyCores.push({ id: "", x: apex.x, y: apex.y, r: Math.min(cssW, cssH) * 0.17 + 14 });
         }
         const placedGalaxyBoxes: { x: number; y: number; w: number; h: number }[] = [];
@@ -2011,10 +1868,12 @@ export function CosmosCanvas({
           }
           return s;
         };
-        for (const h of galaxyHits) {
+        for (const rankedEntry of rankedGalaxies) {
+          const { item: { hit: h, inViewport }, depthFade } = rankedEntry;
           const g = h.galaxy!;
           const p = g.project;
           const isHot = h.id === hoveredGalaxyId || h.id === st.highlightedGalaxyId;
+          const dimMul = hasHotGalaxy && !isHot ? 0.42 : 1;
           const retR = h.visualR!;
           const loadingHalo = h.loadingGraph
             ? (() => {
@@ -2022,9 +1881,9 @@ export function CosmosCanvas({
                 return { outerR: haloR.toFixed(1), innerR: (haloR * 0.45).toFixed(1) };
               })()
             : null;
-          const pct = p.totalCards > 0 ? Math.round((100 * p.completedCards) / p.totalCards) : 0;
-          const progTxt = `${p.completedCards.toLocaleString()} / ${p.totalCards.toLocaleString()} · ${pct}%`;
-          const ringColor = isHot ? "rgba(250,250,250,0.78)" : "rgba(226,232,240,0.14)";
+          const ringColor = isHot
+            ? "rgba(250,250,250,0.78)"
+            : `rgba(226,232,240,${(0.14 * depthFade * dimMul).toFixed(2)})`;
           const baseSpec: GalaxyLabelSpec = {
             id: h.id,
             opacity: h.labelAlpha.toFixed(2),
@@ -2037,19 +1896,28 @@ export function CosmosCanvas({
             loadingHalo,
             callout: null,
           };
+          if (!inViewport) {
+            galaxySpecs.push(baseSpec);
+            continue;
+          }
+          const showProg = isHot;
+          const pct = showProg && p.totalCards > 0 ? Math.round((100 * p.completedCards) / p.totalCards) : 0;
+          const progTxt = showProg ? `${p.completedCards.toLocaleString()} / ${p.totalCards.toLocaleString()} · ${pct}%` : "";
           if (compactCallout) {
-            const strokeColM = isHot ? "rgba(250,250,250,0.92)" : "rgba(250,250,250,0.34)";
+            const strokeColM = isHot
+              ? "rgba(250,250,250,0.92)"
+              : `rgba(226,232,240,${(0.22 * depthFade * dimMul).toFixed(2)})`;
             const hudClearM = bottomHudClear;
             const minYM = 66;
-            const pillFs = 10;
+            const pillFs = isHot ? 10.5 : 10;
             const progFsM = 9;
-            const maxPillW = Math.min(cssW - 36, isHot ? 212 : 202);
+            const maxPillW = Math.min(cssW - 36, isHot ? 212 : 172);
             const titleTxt = trimTextToWidth(p.title, pillFs, maxPillW - 20);
             const pillW = Math.min(
               maxPillW,
-              Math.max(76, Math.ceil(Math.max(estTextWidth(titleTxt, pillFs), estTextWidth(progTxt, progFsM))) + 20),
+              Math.max(76, Math.ceil(Math.max(estTextWidth(titleTxt, pillFs), showProg ? estTextWidth(progTxt, progFsM) : 0)) + 20),
             );
-            const pillH = 34;
+            const pillH = showProg ? 34 : 22;
             const maxYM = Math.max(minYM, cssH - hudClearM - pillH);
             const clampXM = (x: number) => Math.max(18, Math.min(cssW - pillW - 18, x));
             const clampYM = (y: number) => Math.max(minYM, Math.min(maxYM, y));
@@ -2101,11 +1969,15 @@ export function CosmosCanvas({
                 }
               }
             }
+            if (!placedM && isHot) {
+              placedM = mobileLeader(clampXM(h.x - pillW * 0.5), clampYM(h.y - rM - pillH - 16));
+            }
             if (placedM) {
               const { x: fx, y: placedY, sx, sy, lx, ly } = placedM;
               placedGalaxyBoxes.push({ x: fx, y: placedY, w: pillW, h: pillH });
               const underlineY = placedY + 19;
               placedLeaders.push({ x0: sx, y0: sy, x1: lx, y1: ly });
+              nextVisibleGalaxies.add(h.id);
               baseSpec.callout = {
                 mode: "compact",
                 sx: sx.toFixed(1),
@@ -2122,29 +1994,30 @@ export function CosmosCanvas({
                 textX: (fx + 11).toFixed(1),
                 titleY: (underlineY - 4).toFixed(1),
                 progY: (underlineY + 11).toFixed(1),
-                titleFill: isHot ? "#FFFFFF" : "rgba(250,250,250,0.92)",
+                titleFill: isHot ? "#FFFFFF" : `rgba(226,232,240,${(0.76 * depthFade * dimMul).toFixed(2)})`,
                 titleFs: String(pillFs),
                 titleWeight: isHot ? "600" : "500",
-                progFill: isHot ? "rgba(250,250,250,0.82)" : "rgba(212,212,216,0.68)",
+                progFill: isHot ? "rgba(226,232,240,0.84)" : "rgba(212,212,216,0.68)",
                 progFs: String(progFsM),
                 titleText: titleTxt,
-                progText: progTxt,
+                progText: showProg ? progTxt : "",
               };
             }
             galaxySpecs.push(baseSpec);
             continue;
           }
-          const titleFs = 13;
-          const progFs = 11;
+          const titleFs = isHot ? 12.5 : 11.5;
+          const progFs = 10.5;
           const maxBoxW = cssW - 24;
-          const maxTitleLen = 28;
+          const maxTitleLen = isHot ? 30 : 21;
           const titleCapped = p.title.length > maxTitleLen ? `${p.title.slice(0, maxTitleLen - 1)}…` : p.title;
           const titleRaw = trimTextToWidth(titleCapped, titleFs, maxBoxW - 20);
           const calloutW = Math.min(
+            isHot ? 250 : 186,
             maxBoxW,
-            Math.max(108, Math.ceil(Math.max(estTextWidth(titleRaw, titleFs), estTextWidth(progTxt, progFs))) + 16),
+            Math.max(88, Math.ceil(Math.max(estTextWidth(titleRaw, titleFs), showProg ? estTextWidth(progTxt, progFs) : 0)) + 14),
           );
-          const boxH = 38;
+          const boxH = showProg ? 38 : 23;
           const minY = 78;
           const hudClearBottom = bottomHudClear;
           const maxY = Math.max(minY, cssH - hudClearBottom - boxH + 14);
@@ -2159,11 +2032,11 @@ export function CosmosCanvas({
             return { flipLeft, x1, x2, boxLeft };
           };
           const overlapsBoxes = (bx: number, cy: number) => {
-            const by = cy - 20;
-            return placedGalaxyBoxes.some(b => bx < b.x + b.w + 8 && bx + calloutW + 8 > b.x && by < b.y + b.h + 6 && by + boxH + 6 > b.y);
+            const by = cy - 19;
+            return placedGalaxyBoxes.some(b => bx < b.x + b.w + 16 && bx + calloutW + 16 > b.x && by < b.y + b.h + 12 && by + boxH + 12 > b.y);
           };
           const overlapsCores = (bx: number, cy: number) => {
-            const by = cy - 20;
+            const by = cy - 19;
             return galaxyCores.some(c => {
               const rad = c.id === h.id ? c.r * 0.68 : c.r;
               const cx = Math.max(bx, Math.min(c.x, bx + calloutW));
@@ -2187,7 +2060,7 @@ export function CosmosCanvas({
           const defaultFlip = h.x + retR + 18 + calloutW > cssW - 10;
           const sides = [computeSide(defaultFlip), computeSide(!defaultFlip)];
           const baseY = Math.max(minY, Math.min(maxY, h.y - retR - 12));
-          const yOffsets = [0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150];
+          const yOffsets = isHot ? [0, 30, -30, 60, -60, 90, -90, 120, -120] : [0, 26, -26];
           let chosen = sides[0]!;
           let y1 = baseY;
           let bestScore = Infinity;
@@ -2203,7 +2076,11 @@ export function CosmosCanvas({
               }
             }
           }
-          if (!Number.isFinite(bestScore)) {
+          if (!Number.isFinite(bestScore) || (!isHot && bestScore >= 800)) {
+            if (!isHot) {
+              galaxySpecs.push(baseSpec);
+              continue;
+            }
             const step = boxH + 6;
             for (const side of sides) {
               for (let cand = minY; cand <= maxY; cand += step) {
@@ -2223,11 +2100,14 @@ export function CosmosCanvas({
           const y0 = h.y + Math.sin(leadAng) * retR;
           const textAnchor: "start" | "end" = flipLeft ? "end" : "start";
           const textX = flipLeft ? x1 - 6 : x1 + 6;
-          const boxTop = y1 - 20;
+          const boxTop = y1 - 19;
           placedGalaxyBoxes.push({ x: boxLeft, y: boxTop, w: calloutW, h: boxH });
           placedLeaders.push({ x0, y0, x1, y1 });
+          nextVisibleGalaxies.add(h.id);
 
-          const strokeCol = isHot ? "rgba(250,250,250,0.85)" : "rgba(250,250,250,0.34)";
+          const strokeCol = isHot
+            ? "rgba(250,250,250,0.85)"
+            : `rgba(226,232,240,${(0.22 * depthFade * dimMul).toFixed(2)})`;
           baseSpec.callout = {
             mode: "desktop",
             points: `${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y1.toFixed(1)}`,
@@ -2239,16 +2119,18 @@ export function CosmosCanvas({
             textX: textX.toFixed(1),
             titleY: (y1 - 6).toFixed(1),
             progY: (y1 + 13).toFixed(1),
-            titleFill: isHot ? "#FFFFFF" : "rgba(250,250,250,0.92)",
+            titleFill: isHot ? "#FFFFFF" : `rgba(226,232,240,${(0.76 * depthFade * dimMul).toFixed(2)})`,
             titleFs: String(titleFs),
             titleWeight: isHot ? "600" : "500",
-            progFill: isHot ? "rgba(250,250,250,0.82)" : "rgba(212,212,216,0.70)",
+            progFill: isHot ? "rgba(226,232,240,0.84)" : "rgba(212,212,216,0.68)",
             progFs: String(progFs),
             titleText: titleRaw,
-            progText: progTxt,
+            progText: showProg ? progTxt : "",
           };
           galaxySpecs.push(baseSpec);
         }
+        prevVisibleGalaxies.clear();
+        for (const id of nextVisibleGalaxies) prevVisibleGalaxies.add(id);
 
         const bodyLabels = hits
           .filter(h => h.kind === "body" && h.labelAlpha > 0.05)
@@ -2325,10 +2207,7 @@ export function CosmosCanvas({
     syncLoopRef.current = syncLoop;
     document.addEventListener("visibilitychange", syncLoop);
     if (canvasSizeRef.current.cssW <= 0 || canvasSizeRef.current.cssH <= 0) {
-      canvasSizeRef.current = {
-        cssW: canvas.clientWidth || window.innerWidth,
-        cssH: canvas.clientHeight || window.innerHeight,
-      };
+      canvasSizeRef.current = { cssW: canvas.clientWidth || window.innerWidth, cssH: canvas.clientHeight || window.innerHeight };
     }
     lastMs = performance.now();
     renderFrame(lastMs, false);
@@ -2530,13 +2409,7 @@ export function CosmosCanvas({
         } else {
           const now = performance.now();
           const rect = canvas.getBoundingClientRect();
-          const anchor = resolveGravitationalZoomAnchor(
-            cam,
-            frame,
-            clientX ?? rect.left + frame.cssW * 0.5,
-            clientY ?? rect.top + frame.cssH * 0.5,
-            rect,
-          );
+          const anchor = resolveGravitationalZoomAnchor(cam, frame, clientX ?? rect.left + frame.cssW * 0.5, clientY ?? rect.top + frame.cssH * 0.5, rect);
           zoomAnchor = anchor.kind === "singularity" ? { kind: "singularity" } : { kind: "blackhole", projectId: anchor.projectId };
           zoomAnchorAt = now;
           if (anchor.kind === "blackhole" && releasedProjectId === anchor.projectId) releasedProjectId = null;
@@ -2578,8 +2451,7 @@ export function CosmosCanvas({
       onWheel: (e: WheelEvent) => {
         if (stateRef.current.landingActive) return;
         e.preventDefault();
-        const factor = Math.exp(Math.max(-240, Math.min(240, e.deltaY)) * (e.ctrlKey ? 0.0052 : 0.00115));
-        applyZoom(factor, e.clientX, e.clientY, 2.6);
+        applyZoom(wheelZoomFactor(e), e.clientX, e.clientY, 2.6);
       },
       onHover: (e: PointerEvent) => {
         if (stateRef.current.landingActive) return;
@@ -2681,22 +2553,14 @@ export function CosmosCanvas({
     if (!canvas) return;
 
     const updateBounds = () => {
-      canvasSizeRef.current = {
-        cssW: canvas.clientWidth || window.innerWidth,
-        cssH: canvas.clientHeight || window.innerHeight,
-      };
+      canvasSizeRef.current = { cssW: canvas.clientWidth || window.innerWidth, cssH: canvas.clientHeight || window.innerHeight };
       const rect = preview?.getBoundingClientRect();
       if (!rect || rect.width <= 0 || rect.height <= 0) {
         previewBoxRef.current = null;
         return;
       }
       const canvasRect = canvas.getBoundingClientRect();
-      previewBoxRef.current = {
-        x: rect.left - canvasRect.left,
-        y: rect.top - canvasRect.top,
-        w: rect.width,
-        h: rect.height,
-      };
+      previewBoxRef.current = { x: rect.left - canvasRect.left, y: rect.top - canvasRect.top, w: rect.width, h: rect.height };
     };
     updateBounds();
     const observer = new ResizeObserver(updateBounds);
@@ -2723,59 +2587,8 @@ export function CosmosCanvas({
     ? snapshot!.stateVersion
     : universeGraphs[activeProjectId]?.stateVersion ?? 0;
 
-  // On-demand detail loader for the single selected celestial body
-  const previewDetailCacheRef = useRef<Map<string, PanelCardDetailResponse>>(new Map());
-  const [previewDetail, setPreviewDetail] = useState<PanelCardDetailResponse | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-
-  const previewUpstreamCount = useMemo(() => {
-    if (!previewBodyId || !activeSystem) return 0;
-    let count = 0;
-    for (const e of activeSystem.edges) {
-      if (e.target === previewBodyId) count++;
-    }
-    return count;
-  }, [previewBodyId, activeSystem]);
-
-  useEffect(() => {
-    if (landingActive || cosmosScope !== "galaxy" || !activeProjectId || !previewBodyId || !previewNode) {
-      setPreviewDetail(null);
-      setPreviewLoading(false);
-      return;
-    }
-    const cacheKey = `${activeProjectId}:${previewStateVersion}:${previewBodyId}`;
-    const cached = previewDetailCacheRef.current.get(cacheKey);
-    if (cached) {
-      setPreviewDetail(cached);
-      setPreviewLoading(false);
-      return;
-    }
-    const ac = new AbortController();
-    setPreviewDetail(prev => (prev && prev.projectId === activeProjectId && prev.code === previewBodyId ? prev : null));
-    setPreviewLoading(true);
-    void fetchPanelCardDetail(activeProjectId, previewBodyId, ac.signal)
-      .then(detail => {
-        if (ac.signal.aborted) return;
-        setBoundedCache(previewDetailCacheRef.current, cacheKey, detail, 64);
-        setPreviewDetail(detail);
-      })
-      .catch(() => {
-        if (!ac.signal.aborted) setPreviewDetail(null);
-      })
-      .finally(() => {
-        if (!ac.signal.aborted) setPreviewLoading(false);
-      });
-    return () => ac.abort();
-  }, [landingActive, cosmosScope, activeProjectId, previewBodyId, previewStateVersion, Boolean(previewNode)]);
-
-  const previewLeanPaths = useMemo(
-    () => (previewDetail ? previewDetail.ownedPaths.filter(p => p.endsWith(".lean")) : []),
-    [previewDetail],
-  );
-  const previewStyle = {
-    fontVariantNumeric: "tabular-nums",
-    animation: reducedMotion ? "none" : undefined,
-  } as const;
+  const previewDetailCacheRef = useCardPreviewDetailCache();
+  const previewStyle = { fontVariantNumeric: "tabular-nums", animation: reducedMotion ? "none" : undefined } as const;
 
   return (
     <div className="cosmos-stage">
@@ -2790,12 +2603,7 @@ export function CosmosCanvas({
         <>
           <canvas ref={canvasRef} className="cosmos-canvas" aria-label="Voirilean 3D 形式化宇宙" />
           {!landingActive && (
-            <svg
-              ref={labelSvgRef}
-              className="cosmos-labels"
-              aria-hidden="true"
-              style={{ clipPath: "inset(0 0 calc(98px + env(safe-area-inset-bottom)) 0)" }}
-            />
+            <svg ref={labelSvgRef} className="cosmos-labels" aria-hidden="true" style={{ clipPath: "inset(0 0 calc(98px + env(safe-area-inset-bottom)) 0)" }} />
           )}
         </>
       )}
@@ -2843,59 +2651,20 @@ export function CosmosCanvas({
       )}
 
       {/* Lightweight Preview Card (Single-click Celestial Body inside a Galaxy) */}
-      {!landingActive && cosmosScope === "galaxy" && previewNode && previewBody && activeSystem && (
-        <aside ref={previewRef} className="cosmos-preview vl-glass cosmos-hud-dark" style={previewStyle} aria-label="卡片星球预览">
-          <div className="cosmos-preview-head">
-            <div className="cosmos-preview-bar">
-              <div className="cosmos-preview-meta">
-                <span className={`vl-dot dot-${previewNode.status}`} />
-                <code className="cosmos-preview-code">{previewNode.id}</code>
-                <span className="cosmos-preview-kind">{CARD_KIND_LABELS[previewNode.cardKind] || previewNode.cardKind}</span>
-                <span className="cosmos-preview-status">
-                  {CARD_STATUS_META[previewNode.status]?.label || previewNode.status}
-                </span>
-              </div>
-              <button type="button" className="cosmos-preview-close" onClick={() => setPreviewBodyId(null)} aria-label="关闭预览">
-                <X size={14} />
-              </button>
-            </div>
-            <h3 className="cosmos-preview-title">{previewNode.title}</h3>
-            {previewNode.parentCardCode && (
-              <div className="cosmos-preview-lineage">
-                拆自 <code>{previewNode.parentCardCode}</code> · D{previewNode.splitDepth}
-              </div>
-            )}
-          </div>
-          <div className="cosmos-preview-stats">
-            <div className="cosmos-preview-stat">
-              <span>完成耗时</span>
-              <strong className="mono">
-                {previewDetail ? durationMs(previewDetail.completionDurationMs) : previewLoading ? <span className="vl-inline-skel" aria-label="加载中" /> : "—"}
-              </strong>
-            </div>
-            <div className="cosmos-preview-stat">
-              <span>前置依赖</span>
-              <strong className="mono">
-                {previewDetail ? previewDetail.dependsOn.length : previewUpstreamCount}
-              </strong>
-            </div>
-            <div className="cosmos-preview-stat">
-              <span>源码文件</span>
-              <strong className="mono">
-                {previewDetail ? previewLeanPaths.length : previewLoading ? <span className="vl-inline-skel" aria-label="加载中" /> : "—"}
-              </strong>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="cosmos-preview-action"
-            onClick={() => onOpenDossier(previewNode.id, previewDetail)}
-          >
-            <span>档案</span>
-            <ArrowUpRight size={14} className="cosmos-preview-action-icon" aria-hidden="true" />
-          </button>
-        </aside>
-      )}
+      <SpatialCardPreview
+        active={!landingActive && cosmosScope === "galaxy" && Boolean(previewNode && previewBody && activeSystem)}
+        projectId={activeProjectId}
+        stateVersion={previewStateVersion}
+        node={previewNode ?? null}
+        edges={activeSystem?.edges ?? []}
+        dark
+        ariaLabel="卡片星球预览"
+        reducedMotion={reducedMotion}
+        previewRef={previewRef}
+        cacheRef={previewDetailCacheRef}
+        onClose={() => setPreviewBodyId(null)}
+        onOpenDossier={onOpenDossier}
+      />
     </div>
   );
 }

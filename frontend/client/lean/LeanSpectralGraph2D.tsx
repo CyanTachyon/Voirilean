@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DagZoomControls } from "../FormControls";
-import { easeOutCubic, hexAlpha, prefersReducedMotion, smoothstep } from "../math";
-import { bindTouchAndWindowReset, clampPinchRatio, computeZoomAround, createDoubleTapDetector, MultiTouchTracker, type PanZoom2D } from "../pointerGestures";
+import { easeOutCubic, hexAlpha, MONO_FONT, prefersReducedMotion, SANS_FONT } from "../mathCore";
+import { computeZoomAround, createDoubleTapDetector, createPanZoom2DController, type PanZoom2D } from "../pointerGestures";
 import type { LeanModule } from "../schema";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
 import { computeLeanAtlasLayout, getLeanAtomicRadius, projectLeanAtlasCut, type LeanAtlasEdge, type LeanAtlasNode, type LeanHierarchyNode } from "./leanAtlasLayout";
@@ -36,16 +36,15 @@ const MAX_SCALE = 3.2;
 const WHEEL_TAU_MS = 38;
 const LOD_FADE_MS = 200;
 const DEPTH_EXPAND_PX: Record<number, number> = { 1: 54, 2: 80 };
-const MONO_FONT = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-const SANS_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
 function atlasPalette(theme: ThemeMode) {
   const isLight = theme === "light";
+  const targets = layerColor("targets", theme);
   return {
     isLight,
     nodeStroke: isLight ? "#F6F7F9" : "#0C0D10",
-    edgeIn: isLight ? "#4A6B82" : "#7EA6C2",
-    edgeOut: isLight ? "#2F7D6D" : "#4FA893",
+    edgeIn: layerColor("impl", theme),
+    edgeOut: targets,
     edgeBase: isLight ? "rgba(29,35,43,0.28)" : "rgba(238,241,245,0.24)",
     edgeDim: isLight ? "rgba(29,35,43,0.08)" : "rgba(238,241,245,0.07)",
     labelText: isLight ? "#1D232B" : "#EEF1F5",
@@ -53,7 +52,7 @@ function atlasPalette(theme: ThemeMode) {
     labelHalo: isLight ? "rgba(246,247,249,0.92)" : "rgba(12,13,16,0.88)",
     terrFillAlpha: isLight ? 0.045 : 0.052,
     terrStrokeAlpha: isLight ? 0.28 : 0.26,
-    searchRing: isLight ? "#2F7D6D" : "#4FA893",
+    searchRing: targets,
   };
 }
 
@@ -919,66 +918,24 @@ export function LeanSpectralGraph2D({
     }
     return null;
   }, []);
-  // Pointer & Wheel gestures (KEEP `onDown` free of eager `setPointerCapture` per rendering.ts guard!)
+  // Pointer & Wheel gestures via shared createPanZoom2DController (lazy setPointerCapture; keeps onDown free of eager capture)
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    const tracker = new MultiTouchTracker();
-    const drag = { active: false, captured: false, pointerId: -1, sx: 0, sy: 0, px: 0, py: 0, moved: false };
-    const clear = () => {
-      tracker.clear();
-      drag.active = false;
-      drag.captured = false;
-    };
-    const onDown = (e: PointerEvent) => {
-      if ((e.target as HTMLElement | null)?.closest("button")) return;
-      if (e.pointerType === "touch") e.preventDefault();
-      camAnimRef.current = null;
-      wheelTargetRef.current = null;
-      tracker.set(e.pointerId, e.clientX, e.clientY);
-      if (tracker.size >= 2) {
-        tracker.hadMultiTouch = true;
-        drag.active = false;
-        drag.moved = true;
-        tracker.resetPinchAnchor();
-        return;
-      }
-      tracker.hadMultiTouch = false;
-      const cam = camRef.current;
-      Object.assign(drag, { active: true, captured: false, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, px: cam.x, py: cam.y, moved: false });
-    };
-    const onMove = (e: PointerEvent) => {
-      if (tracker.has(e.pointerId)) tracker.set(e.pointerId, e.clientX, e.clientY);
-      if (tracker.size >= 2) {
-        const step = tracker.stepPinch();
-        if (step && step.prevDist >= 10 && step.curDist >= 10) {
-          camAnimRef.current = null;
-          wheelTargetRef.current = null;
-          const r = el.getBoundingClientRect();
-          camRef.current = computeZoomAround(camRef.current, step.curMidX - r.left, step.curMidY - r.top, clampPinchRatio(step.curDist / step.prevDist), getMinScale(), MAX_SCALE, step.mdx, step.mdy);
-          scheduleDraw();
-        }
-        return;
-      }
-      if (drag.active && drag.pointerId === e.pointerId && !tracker.hadMultiTouch) {
-        const dx = e.clientX - drag.sx;
-        const dy = e.clientY - drag.sy;
-        if (!drag.moved && Math.hypot(dx, dy) <= 4) return;
-        if (!drag.captured && e.pointerType !== "touch") {
-          try {
-            el.setPointerCapture(e.pointerId);
-            drag.captured = true;
-          } catch {
-            /* ignore */
-          }
-        }
-        drag.moved = true;
-        el.style.cursor = "grabbing";
-        camRef.current = { ...camRef.current, x: drag.px + dx, y: drag.py + dy };
+    const ctrl = createPanZoom2DController({
+      minScale: getMinScale,
+      maxScale: MAX_SCALE,
+      getPan: () => camRef.current,
+      setPan: next => {
+        camRef.current = next;
         scheduleDraw();
-        return;
-      }
-      if (e.pointerType !== "touch") {
+      },
+      onCancelAnim: () => {
+        camAnimRef.current = null;
+        wheelTargetRef.current = null;
+      },
+      onDragMove: () => { el.style.cursor = "grabbing"; },
+      onHoverMove: e => {
         const hit = hitTest(e.clientX, e.clientY);
         el.style.cursor = hit ? "pointer" : "grab";
         const prev = hoveredRef.current;
@@ -986,27 +943,8 @@ export function LeanSpectralGraph2D({
           hoveredRef.current = hit;
           scheduleDraw();
         }
-      }
-    };
-    const onUp = (e: PointerEvent) => {
-      const wasDrag = drag.active && drag.pointerId === e.pointerId;
-      const moved = drag.moved;
-      tracker.delete(e.pointerId);
-      if (drag.captured && el.hasPointerCapture(e.pointerId)) {
-        try { el.releasePointerCapture(e.pointerId); } catch {
-          /* ignore */
-        }
-      }
-      if (tracker.size >= 2) {
-        tracker.resetPinchAnchor();
-        return;
-      }
-      const hadMulti = tracker.hadMultiTouch;
-      drag.active = false;
-      drag.captured = false;
-      tracker.prevDist = 0;
-      if (tracker.size === 0) tracker.hadMultiTouch = false;
-      if (wasDrag && !moved && !hadMulti && !(e.target as HTMLElement | null)?.closest("button")) {
+      },
+      onClick: e => {
         const hit = hitTest(e.clientX, e.clientY);
         if (!hit) {
           setSelectedHierarchyId(null);
@@ -1024,22 +962,16 @@ export function LeanSpectralGraph2D({
             setSelectedHierarchyId(prev => (prev === hit.id ? null : hit.id));
           }
         }
-      }
-      el.style.cursor = hoveredRef.current ? "pointer" : "grab";
-    };
-    const onLeave = () => { if (hoveredRef.current) { hoveredRef.current = null; scheduleDraw(); } };
-    const cleanupTouch = bindTouchAndWindowReset(el, {
-      blockAuxAndContextMenu: true,
-      onWheel: (e: WheelEvent) => {
+      },
+      onDragEnd: () => { el.style.cursor = hoveredRef.current ? "pointer" : "grab"; },
+      onPointerLeave: () => { if (hoveredRef.current) { hoveredRef.current = null; scheduleDraw(); } },
+      onWheel: (e, target) => {
         e.preventDefault();
         e.stopPropagation();
         camAnimRef.current = null;
-        const r = el.getBoundingClientRect();
-        const mx = e.clientX - r.left;
-        const my = e.clientY - r.top;
+        const r = target.getBoundingClientRect();
         const factor = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0016);
-        const base = wheelTargetRef.current || camRef.current;
-        const next = computeZoomAround(base, mx, my, factor, getMinScale(), MAX_SCALE);
+        const next = computeZoomAround(wheelTargetRef.current || camRef.current, e.clientX - r.left, e.clientY - r.top, factor, getMinScale(), MAX_SCALE);
         wheelTargetRef.current = next;
         if (prefersReducedMotion()) {
           camRef.current = next;
@@ -1047,27 +979,23 @@ export function LeanSpectralGraph2D({
         }
         scheduleDraw();
       },
-      onWindowPointerEnd: (e: PointerEvent) => {
-        if (!tracker.delete(e.pointerId)) return;
-        if (tracker.size >= 2) tracker.resetPinchAnchor();
-        else if (tracker.size === 0) clear();
-      },
-      onReset: clear,
     });
+    const onDown = (e: PointerEvent) => ctrl.pointerDown(e);
+    const onMove = (e: PointerEvent) => ctrl.pointerMove({ currentTarget: el, pointerType: e.pointerType, pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY, nativeEvent: e });
+    const onUp = (e: PointerEvent) => ctrl.pointerUp({ currentTarget: el, target: e.target, pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY, nativeEvent: e });
+    const cleanup = ctrl.bind(el);
     el.addEventListener("pointerdown", onDown);
     el.addEventListener("pointermove", onMove);
     el.addEventListener("pointerup", onUp);
     el.addEventListener("pointercancel", onUp);
     el.addEventListener("lostpointercapture", onUp);
-    el.addEventListener("pointerleave", onLeave);
     return () => {
-      cleanupTouch();
+      cleanup();
       el.removeEventListener("pointerdown", onDown);
       el.removeEventListener("pointermove", onMove);
       el.removeEventListener("pointerup", onUp);
       el.removeEventListener("pointercancel", onUp);
       el.removeEventListener("lostpointercapture", onUp);
-      el.removeEventListener("pointerleave", onLeave);
     };
   }, [getMinScale, hitTest, onOpenReader, onSelectModId, scheduleDraw]);
   const zoomBy = useCallback(

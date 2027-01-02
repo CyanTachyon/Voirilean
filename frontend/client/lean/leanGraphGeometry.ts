@@ -1,4 +1,4 @@
-import { smoothstep } from "../math";
+import { smoothstep } from "../mathCore";
 
 export interface Point2D { x: number; y: number; }
 

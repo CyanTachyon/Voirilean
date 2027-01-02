@@ -1,6 +1,7 @@
 import { statusToShaderCode } from "../cosmos/cosmosLayout";
-import { clamp, GOLDEN_ANGLE, lerp } from "../math";
-import { buildCardHierarchy, hashStr, isDebrisNode, type CardHierarchyMoon, type CardHierarchyStar } from "../spatial/cardHierarchy";
+import { isDebrisCard, selectFrontierNodes } from "../domain";
+import { clamp, GOLDEN_ANGLE, lerp } from "../mathCore";
+import { buildCardHierarchy, hashStr, type CardHierarchyMoon, type CardHierarchyStar } from "../spatial/cardHierarchy";
 import type { ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
 import { computeMountainCorePivot } from "./topographyTransition";
@@ -34,7 +35,7 @@ interface TopoCardSite extends XZ {
 }
 interface TopoFocusBox { cx: number; cz: number; size: number }
 interface TopoLandmark extends XZ { node: ProgressNode; }
-interface TopoPin extends TopoLandmark { type: "active" | "blocked" }
+interface TopoPin extends TopoLandmark { type: "active" }
 interface TopoSpecMark extends TopoLandmark { type: "spec" }
 interface TopoMilestoneSite extends XZ { id: string; node: ProgressNode; completed: boolean; active: boolean; blocked: boolean; completion: number; }
 export interface TopoStreamRoute { points: [XZ, XZ, XZ, XZ]; }
@@ -328,7 +329,7 @@ export function buildTopographyLayout(
     for (const ridge of primary) ridge.macroVisible = true;
     for (const [i, star] of liveStars.entries()) { if (ridges[i + 2].macroVisible) landmarks.push(mark(star.node)); }
     const entry = valleyMouth(centre, basinRadius, ridges, basins, p => occupied.overlaps(p, 0.10));
-    if (genesis && !isDebrisNode(genesis)) {
+    if (genesis && !isDebrisCard(genesis)) {
       record(genesis, entry, 0, 1, 0.10);
       landmarks.unshift(mark(genesis));
     }
@@ -382,15 +383,8 @@ export function buildTopographyLayout(
     const nodes = cards.map(c => c.node);
     const edges = graph?.edges ?? [];
     const pins: TopoPin[] = [], specs: TopoSpecMark[] = [];
-    const active = nodes.filter(n => n.status === "active")
-      .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
-    const readyLimit = project.status === "ARCHIVED" ? 0 : Math.max(0, 12 - active.length);
-    const ready = readyLimit > 0
-      ? nodes.filter(n => n.status === "ready")
-        .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id))
-        .slice(0, readyLimit)
-      : [];
-    const frontierIds = new Set([...active.slice(0, 12), ...ready].map(n => n.id));
+    const { active, ready, combined } = selectFrontierNodes(nodes, 12, project.status !== "ARCHIVED");
+    const frontierIds = new Set(combined.map(n => n.id));
     const hot = new Set([...active, ...ready].map(n => n.id));
     const adjacent = new Set<string>();
     for (const { source, target } of edges) {
@@ -421,7 +415,6 @@ export function buildTopographyLayout(
       }
       return used;
     }
-    addPins(blocked, "blocked", 5);
     addPins(amber, "active", 8);
     for (const n of nodes) {
       if (specs.length === 5) break;
@@ -436,9 +429,7 @@ export function buildTopographyLayout(
     const bend = Math.min(0.94, r * 0.33) * (slot % 2 ? -1 : 1);
     const handle = Math.min(0.66, r / 3);
     const control = offset(entry, -x * handle + z * bend * 0.35, -z * handle - x * bend * 0.35);
-    const routes: TopoStreamRoute[] = [{
-      points: [{ x: 0, z: 0 }, { x: entry.x * 0.32 - z * bend, z: entry.z * 0.32 + x * bend }, control, entry],
-    }];
+    const routes: TopoStreamRoute[] = [{ points: [{ x: 0, z: 0 }, { x: entry.x * 0.32 - z * bend, z: entry.z * 0.32 + x * bend }, control, entry] }];
     result.push({ project, slot, centre, entry, summit, summitCrownRadius, mass, basinRadius, terminalState,
       completion, summitFullHeight, summitMaturity, terminalNode: terminal, terminalHoverHeight, milestones,
       ridges, knolls, cards, focusBox: focusBox(ridges, knolls, cards, entry, summit), landmarks, pins, specs,

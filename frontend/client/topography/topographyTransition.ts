@@ -1,4 +1,4 @@
-import { clamp, lerp, smoothstep } from "../math";
+import { clamp, easeSpatialFlight, lerp, lerpLog, shortestAngleTarget, smoothstep } from "../mathCore";
 
 export type Vec3Tuple = [number, number, number];
 
@@ -48,11 +48,7 @@ export function computeMountainCorePivot(
   baseFullHeight: number,
   summitFullHeight: number,
 ): Vec3Tuple {
-  return [
-    summit.x * 0.72 + centre.x * 0.28,
-    baseFullHeight * 0.55 + summitFullHeight * 0.22,
-    summit.z * 0.72 + centre.z * 0.28,
-  ];
+  return [summit.x * 0.72 + centre.x * 0.28, baseFullHeight * 0.55 + summitFullHeight * 0.22, summit.z * 0.72 + centre.z * 0.28];
 }
 
 /**
@@ -73,8 +69,6 @@ export function smoothClearanceArc(ys: readonly number[], floorYs: readonly numb
   }
   return out;
 }
-
-function shortestAzimuthTarget(fromAzimuth: number, rawToAzimuth: number): number { return fromAzimuth + Math.atan2(Math.sin(rawToAzimuth - fromAzimuth), Math.cos(rawToAzimuth - fromAzimuth)); }
 
 export function computeZoomThresholds(overviewSpan: number, focusSpan: number, projectCount: number): TopoZoomThresholds {
   const baseFocusSpan = Math.max(2.0, focusSpan);
@@ -113,6 +107,8 @@ export function computeUniverseLabelAlpha(scope: "universe" | "project", span: n
   return spanAlpha * mistMask;
 }
 
+export interface ResolveZoomAnchorOptions { focusedProjectId?: string | null; preferredProjectId?: string | null; }
+
 export function resolveZoomAnchor(
   pointerX: number,
   pointerY: number,
@@ -122,30 +118,51 @@ export function resolveZoomAnchor(
   latch: TopoZoomLatch | null,
   latchedAtMs: number,
   nowMs: number,
-  latchWindowMs = ZOOM_LATCH_WINDOW_MS
+  latchWindowMs = ZOOM_LATCH_WINDOW_MS,
+  opts?: ResolveZoomAnchorOptions,
 ): TopoResolvedAnchor {
-  // 1. Direct capture under pointer.
+  // 1. Explicit mountain label hover always locks directly to that mountain.
+  if (opts?.preferredProjectId) {
+    const preferred = projects.find(p => p.projectId === opts.preferredProjectId);
+    if (preferred) return { kind: "project", projectId: preferred.projectId, aim: preferred.aim };
+  }
+  // 2. Project scope: allow hovering another visible mountain to override the current anchor.
+  if (opts?.focusedProjectId) {
+    const focused = projects.find(p => p.projectId === opts.focusedProjectId);
+    const focusedDist = focused ? Math.hypot(pointerX - focused.x, pointerY - focused.y) : Infinity;
+    let overrideProj: TopoProjectedProjectAnchor | null = null;
+    let overrideDist = Infinity;
+    for (const p of projects) {
+      if (p.projectId === opts.focusedProjectId) continue;
+      const d = Math.hypot(pointerX - p.x, pointerY - p.y);
+      if (d <= Math.max(p.hitR, 88) && d < focusedDist && d < overrideDist) {
+        overrideDist = d;
+        overrideProj = p;
+      }
+    }
+    if (overrideProj) return { kind: "project", projectId: overrideProj.projectId, aim: overrideProj.aim };
+    if (focused) return { kind: "project", projectId: focused.projectId, aim: focused.aim };
+  }
+  // 3. Universe scope: direct mountain capture beats the central spring.
   let directProj: TopoProjectedProjectAnchor | null = null;
   let directProjDist = Infinity;
   for (const p of projects) {
     const d = Math.hypot(pointerX - p.x, pointerY - p.y);
-    const radius = Math.max(p.hitR * 1.3, 96);
-    if (d <= radius && d < directProjDist) {
+    if (d <= Math.max(p.hitR * 1.35, 110) && d < directProjDist) {
       directProjDist = d;
       directProj = p;
     }
   }
-  const springDist = spring.visible ? Math.hypot(pointerX - spring.x, pointerY - spring.y) : Infinity;
-  if (directProj && directProjDist <= springDist) return { kind: "project", projectId: directProj.projectId, aim: directProj.aim };
-  if (spring.visible && springDist <= 96) return { kind: "spring", aim: springAim };
   if (directProj) return { kind: "project", projectId: directProj.projectId, aim: directProj.aim };
-  // 2. Active latch within the 450ms hold window.
+  const springDist = spring.visible ? Math.hypot(pointerX - spring.x, pointerY - spring.y) : Infinity;
+  if (spring.visible && springDist <= 88) return { kind: "spring", aim: springAim };
+  // 4. Active latch within the hold window.
   if (latch && nowMs - latchedAtMs <= latchWindowMs) {
     if (latch.kind === "spring") return { kind: "spring", aim: springAim };
     const found = projects.find(p => p.projectId === latch.projectId);
     if (found) return { kind: "project", projectId: found.projectId, aim: found.aim };
   }
-  // 3. Nearest visible mountain anchor (or spring if closer).
+  // 5. Nearest visible mountain anchor (spring only when no mountains exist).
   let nearestProj: TopoProjectedProjectAnchor | null = null;
   let nearestDist = Infinity;
   for (const p of projects) {
@@ -155,30 +172,42 @@ export function resolveZoomAnchor(
       nearestProj = p;
     }
   }
-  if (nearestProj && nearestDist <= springDist) return { kind: "project", projectId: nearestProj.projectId, aim: nearestProj.aim };
+  if (nearestProj) return { kind: "project", projectId: nearestProj.projectId, aim: nearestProj.aim };
   return { kind: "spring", aim: springAim };
 }
 
-export function createFlight(opts: {
-  startMs: number;
-  durationMs: number;
-  landingTransition?: boolean;
-  fromAzimuth: number;
-  toAzimuth: number;
-  fromElevation: number;
-  toElevation: number;
-  fromSpan: number;
-  toSpan: number;
-  midSpanBoost?: number;
-  fromTarget: Vec3Tuple;
-  toTarget: Vec3Tuple;
-}): TopoFlight {
+export function stepPivotTarget(
+  current: Vec3Tuple,
+  goal: Vec3Tuple,
+  dt: number,
+  reducedMotion: boolean,
+  rate = 9.5,
+  epsilon = 0.015,
+): { target: Vec3Tuple; dx: number; dy: number; dz: number; done: boolean } {
+  const rx = goal[0] - current[0];
+  const ry = goal[1] - current[1];
+  const rz = goal[2] - current[2];
+  if (reducedMotion || Math.hypot(rx, ry, rz) <= epsilon) {
+    return { target: [goal[0], goal[1], goal[2]], dx: rx, dy: ry, dz: rz, done: true };
+  }
+  const alpha = 1 - Math.exp(-rate * Math.max(0, dt));
+  const dx = rx * alpha;
+  const dy = ry * alpha;
+  const dz = rz * alpha;
+  const target: Vec3Tuple = [current[0] + dx, current[1] + dy, current[2] + dz];
+  const done = Math.hypot(goal[0] - target[0], goal[1] - target[1], goal[2] - target[2]) <= epsilon;
+  return done
+    ? { target: [goal[0], goal[1], goal[2]], dx: rx, dy: ry, dz: rz, done: true }
+    : { target, dx, dy, dz, done: false };
+}
+
+export function createFlight(opts: Omit<TopoFlight, "landingTransition" | "midSpanBoost"> & { landingTransition?: boolean; midSpanBoost?: number }): TopoFlight {
   return {
     startMs: opts.startMs,
     durationMs: Math.max(1, opts.durationMs),
     landingTransition: Boolean(opts.landingTransition),
     fromAzimuth: opts.fromAzimuth,
-    toAzimuth: shortestAzimuthTarget(opts.fromAzimuth, opts.toAzimuth),
+    toAzimuth: shortestAngleTarget(opts.fromAzimuth, opts.toAzimuth),
     fromElevation: opts.fromElevation,
     toElevation: opts.toElevation,
     fromSpan: Math.max(0.05, opts.fromSpan),
@@ -191,10 +220,10 @@ export function createFlight(opts: {
 
 export function evaluateFlight(flight: TopoFlight, nowMs: number, reducedMotion: boolean): TopoFlightPose {
   const u = reducedMotion ? 1 : clamp((nowMs - flight.startMs) / flight.durationMs, 0, 1);
-  const ease = reducedMotion ? 1 : flight.landingTransition ? 1 - Math.pow(1 - u, 5) : u < 0.5 ? 16 * u * u * u * u * u : 1 - Math.pow(-2 * u + 2, 5) / 2;
+  const ease = reducedMotion ? 1 : easeSpatialFlight(u, flight.landingTransition);
   const done = u >= 1;
   if (done) return { azimuth: flight.toAzimuth, elevation: flight.toElevation, span: flight.toSpan, target: [...flight.toTarget], ease: 1, done: true };
-  const logSpan = lerp(Math.log(flight.fromSpan), Math.log(flight.toSpan), ease) + flight.midSpanBoost * Math.sin(Math.PI * u);
+  const logSpan = lerpLog(flight.fromSpan, flight.toSpan, ease) + flight.midSpanBoost * Math.sin(Math.PI * u);
   return {
     azimuth: lerp(flight.fromAzimuth, flight.toAzimuth, ease),
     elevation: lerp(flight.fromElevation, flight.toElevation, ease),
@@ -203,4 +232,26 @@ export function evaluateFlight(flight: TopoFlight, nowMs: number, reducedMotion:
     ease,
     done: false,
   };
+}
+
+export interface PreviewRect { left: number; top: number; right: number; bottom: number; width: number; height: number; }
+export interface SafeEllipse { cx: number; cy: number; rx: number; ry: number; visible: boolean; }
+
+export function computeCompassSafeEllipse(cx: number, cy: number, rx: number, ry: number, width: number, height: number, _previewRect?: PreviewRect | null): SafeEllipse {
+  const mobile = width <= 640;
+  const left = mobile ? 16 : 82, right = width - (mobile ? 16 : 48);
+  const top = 80, bottom = height - (mobile ? 136 : 94);
+  if (right - left < 80 || bottom - top < 80 || rx <= 0 || ry <= 0) return { cx, cy, rx: 0, ry: 0, visible: false };
+  const scale = Math.min(1, (right - left) / (2 * rx), (bottom - top) / (2 * ry));
+  rx *= scale;
+  ry *= scale;
+  return { cx: clamp(cx, left + rx, right - rx), cy: clamp(cy, top + ry, bottom - ry), rx, ry, visible: true };
+}
+
+export function computeCompassRingAlpha(scope: "universe" | "project", focusMix: number, zoomScale: number): number {
+  return scope === "project" ? smoothstep(0.35, 0.92, focusMix) * (1 - smoothstep(1.80, 2.10, zoomScale)) : 0;
+}
+
+export function computeNeighborMistFade(scope: "universe" | "project", focusMix: number, zoomScale: number): number {
+  return scope === "project" ? 0.68 * smoothstep(0.35, 0.95, focusMix) * (1 - smoothstep(1.9, 2.4, zoomScale)) : 0;
 }

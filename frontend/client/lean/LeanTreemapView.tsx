@@ -332,6 +332,31 @@ export function LeanTreemapView({
     );
   }
 
+  const tileDot = (layer: SqItem["layer"]) => (layer === "more" ? "var(--vl-m-muted)" : layerColor(layer, theme));
+  const activateTile = (item: SqItem, nested?: { key: string; hasSubFolders: boolean }) => {
+    if (item.isOverflow) {
+      if (nested?.hasSubFolders) setDrillPath(p => [...p, nested.key]);
+      else setViewMode("list");
+    } else if (item.isFolder) {
+      setDrillPath(p => [...p, ...(item.drillKeys || (nested ? [nested.key, item.key] : [item.key]))]);
+    } else if (item.mod) {
+      onOpenReader(item.mod.id);
+    }
+  };
+  const describeTile = (item: SqItem, parentLabel?: string) => {
+    const id = item.mod?.id || item.label;
+    const decls = item.declCount.toLocaleString();
+    const mods = item.moduleCount.toLocaleString();
+    if (parentLabel) {
+      if (item.isOverflow) return { tip: `${parentLabel} · ${item.label}（${decls} 声明）· 点击查看全部`, aria: `${parentLabel} ${item.label}，共 ${item.declCount} 个声明` };
+      if (item.isFolder) return { tip: `${parentLabel}/${item.label}/ · ${mods} 模块 · ${decls} 声明 · 点击下钻`, aria: `进入子目录 ${parentLabel}/${item.label}，${item.moduleCount} 个模块，${item.declCount} 个声明` };
+      return { tip: `${id} · ${decls} 声明 · 点击打开源码`, aria: `打开模块 ${id}，${item.declCount} 个声明` };
+    }
+    if (item.isOverflow) return { tip: `${item.label} · 共 ${decls} 声明 · 点击切换密度列表查看全部`, aria: `${item.label}，共 ${item.declCount} 个声明，切换密度列表` };
+    if (item.isFolder) return { tip: `${item.label}/ · ${mods} 模块 · ${decls} 声明 · 点击下钻`, aria: `进入目录 ${item.label}，${item.moduleCount} 个模块，${item.declCount} 个声明` };
+    return { tip: `${id} · ${decls} 声明 · 点击打开源码`, aria: `打开模块 ${id}，${item.declCount} 个声明` };
+  };
+
   return (
     <div className="vlm-stack vlm-gap-md">
       <div className="vlm-row-wrap vlm-row-between la-filter-strip">
@@ -425,18 +450,14 @@ export function LeanTreemapView({
             <div className="vlm-stack la-sq-mobile-list" role="region" aria-label="Lean 模块声明体量占比列表">
               {currentItems.map(item => {
                 const pct = Math.max(0.1, (item.weight / Math.max(1, currentNode.weight)) * 100);
-                const dotBg = item.layer === "more" ? "var(--vl-m-muted)" : layerColor(item.layer, theme);
+                const dotBg = tileDot(item.layer);
                 return (
                   <button
                     key={item.key}
                     type="button"
                     className="vlm-stack vlm-gap-sm la-sq-mobile-row"
                     aria-label={`${item.label}，占 ${pct.toFixed(1)}%，${item.isFolder || item.isOverflow ? `${item.moduleCount} 个模块，` : ""}${item.declCount} 个声明`}
-                    onClick={() => {
-                      if (item.isOverflow) setViewMode("list");
-                      else if (item.isFolder) setDrillPath(p => [...p, item.key]);
-                      else if (item.mod) onOpenReader(item.mod.id);
-                    }}
+                    onClick={() => activateTile(item)}
                   >
                     <div className="vlm-row-between">
                       <span className="vlm-row vlm-gap-sm">
@@ -483,7 +504,7 @@ export function LeanTreemapView({
                           onClick={() => setDrillPath(p => [...p, item.key])}
                         >
                           <span className="vlm-row vlm-gap-xs">
-                            <span className="vl-dot vlm-shrink-0" style={{ background: item.layer === "more" ? "var(--vl-m-muted)" : layerColor(item.layer, theme) }} />
+                            <span className="vl-dot vlm-shrink-0" style={{ background: tileDot(item.layer) }} />
                             <Folder size={11} className="vlm-shrink-0" style={{ color: "var(--vl-m-muted)" }} />
                             <span className="vlm-trunc la-sq-title mono">{item.label}</span>
                           </span>
@@ -499,11 +520,7 @@ export function LeanTreemapView({
                             const showSubTitle = effW >= 4.2 && effH >= 5.2;
                             const showSubMeta = effW >= 8.5 && effH >= 10.5;
                             const isTight = effH < 10.5;
-                            const subTip = sub.isOverflow
-                              ? `${item.label} · ${sub.label}（${sub.declCount.toLocaleString()} 声明）· 点击查看全部`
-                              : sub.isFolder
-                                ? `${item.label}/${sub.label}/ · ${sub.moduleCount.toLocaleString()} 模块 · ${sub.declCount.toLocaleString()} 声明 · 点击下钻`
-                                : `${sub.mod?.id || sub.label} · ${sub.declCount.toLocaleString()} 声明 · 点击打开源码`;
+                            const { tip: subTip, aria: subAria } = describeTile(sub, item.label);
                             return (
                               <div
                                 key={sub.key}
@@ -514,26 +531,11 @@ export function LeanTreemapView({
                                   type="button"
                                   className={`la-sq-subtile is-${sub.layer}`}
                                   style={isTight ? { padding: "2px 6px", justifyContent: "center" } : undefined}
-                                  aria-label={
-                                    sub.isOverflow
-                                      ? `${item.label} ${sub.label}，共 ${sub.declCount} 个声明`
-                                      : sub.isFolder
-                                        ? `进入子目录 ${item.label}/${sub.label}，${sub.moduleCount} 个模块，${sub.declCount} 个声明`
-                                        : `打开模块 ${sub.mod?.id || sub.label}，${sub.declCount} 个声明`
-                                  }
+                                  aria-label={subAria}
                                   title={subTip}
                                   onMouseEnter={() => setHoveredTip(subTip.replace(/ · 点击.*$/, ""))}
                                   onMouseLeave={() => setHoveredTip(null)}
-                                  onClick={() => {
-                                    if (sub.isOverflow) {
-                                      if (hasSubFolders) setDrillPath(p => [...p, item.key]);
-                                      else setViewMode("list");
-                                    } else if (sub.isFolder) {
-                                      setDrillPath(p => [...p, ...(sub.drillKeys || [item.key, sub.key])]);
-                                    } else if (sub.mod) {
-                                      onOpenReader(sub.mod.id);
-                                    }
-                                  }}
+                                  onClick={() => activateTile(sub, { key: item.key, hasSubFolders })}
                                 >
                                   {showSubTitle && (
                                     <span className="vlm-trunc la-sq-title mono" style={{ fontSize: effW < 6.8 ? 10 : isTight ? 10.5 : 11, lineHeight: 1.2 }}>{sub.label}</span>
@@ -557,11 +559,7 @@ export function LeanTreemapView({
 
                 const showMeta = w >= 11.5 && h >= 14.5;
                 const showTitle = w >= 5 && h >= 6.8;
-                const tip = item.isOverflow
-                  ? `${item.label} · 共 ${item.declCount.toLocaleString()} 声明 · 点击切换密度列表查看全部`
-                  : item.isFolder
-                    ? `${item.label}/ · ${item.moduleCount.toLocaleString()} 模块 · ${item.declCount.toLocaleString()} 声明 · 点击下钻`
-                    : `${item.mod?.id || item.label} · ${item.declCount.toLocaleString()} 声明 · 点击打开源码`;
+                const { tip, aria } = describeTile(item);
                 return (
                   <div
                     key={item.key}
@@ -572,33 +570,16 @@ export function LeanTreemapView({
                       type="button"
                       className={`la-sq-tile is-${item.layer}`}
                       style={!showMeta && showTitle ? { justifyContent: "center" } : undefined}
-                      aria-label={
-                        item.isOverflow
-                          ? `${item.label}，共 ${item.declCount} 个声明，切换密度列表`
-                          : item.isFolder
-                            ? `进入目录 ${item.label}，${item.moduleCount} 个模块，${item.declCount} 个声明`
-                            : `打开模块 ${item.mod?.id || item.label}，${item.declCount} 个声明`
-                      }
+                      aria-label={aria}
                       title={tip}
                       onMouseEnter={() => setHoveredTip(tip.replace(/ · 点击.*$/, ""))}
                       onMouseLeave={() => setHoveredTip(null)}
-                      onClick={() => {
-                        if (item.isOverflow) {
-                          setViewMode("list");
-                        } else if (item.isFolder) {
-                          setDrillPath(p => [...p, item.key]);
-                        } else if (item.mod) {
-                          onOpenReader(item.mod.id);
-                        }
-                      }}
+                      onClick={() => activateTile(item)}
                     >
                       {showTitle ? (
                         <>
                           <div className="vlm-row vlm-gap-xs la-sq-head">
-                            <span
-                              className="vl-dot vlm-shrink-0"
-                              style={{ background: item.layer === "more" ? "var(--vl-m-muted)" : layerColor(item.layer, theme) }}
-                            />
+                            <span className="vl-dot vlm-shrink-0" style={{ background: tileDot(item.layer) }} />
                             {item.isFolder && w >= 12 && <Folder size={11} className="vlm-shrink-0" style={{ color: "var(--vl-m-muted)" }} />}
                             <span className="vlm-trunc la-sq-title mono">{item.label}</span>
                           </div>
@@ -615,10 +596,7 @@ export function LeanTreemapView({
                           )}
                         </>
                       ) : (
-                        <span
-                          className="vl-dot"
-                          style={{ background: item.layer === "more" ? "var(--vl-m-muted)" : layerColor(item.layer, theme), margin: "auto" }}
-                        />
+                        <span className="vl-dot" style={{ background: tileDot(item.layer), margin: "auto" }} />
                       )}
                     </button>
                   </div>

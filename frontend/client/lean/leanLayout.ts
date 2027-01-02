@@ -1,8 +1,8 @@
-import { clamp, GOLDEN_ANGLE, TAU } from "../math";
+import { clamp, GOLDEN_ANGLE, TAU } from "../mathCore";
 import type { LeanModule } from "../schema";
 import { hashStr } from "../spatial/cardHierarchy";
 import type { ThemeMode } from "../spatial/SpatialSceneAdapter";
-import { buildModuleImportEdges, classifyModuleLayer, extractModuleShortName, type ModuleLayer } from "./LeanShared";
+import { analyzeLeanImportGraph, classifyModuleLayer, extractModuleShortName, layerRgb, type ModuleLayer } from "./LeanShared";
 
 export type LeanColorMode = "depth" | "hub" | "role";
 
@@ -68,19 +68,7 @@ const HUB_STOPS_LIGHT: ReadonlyArray<[number, number, number]> = [[138 / 255, 15
 
 const HUB_STOPS_DARK: ReadonlyArray<[number, number, number]> = [[104 / 255, 118 / 255, 137 / 255], [126 / 255, 166 / 255, 194 / 255], [238 / 255, 209 / 255, 154 / 255]];
 
-const ROLE_RGB_LIGHT: Record<ModuleLayer, [number, number, number]> = {
-  specs: [184 / 255, 115 / 255, 51 / 255],
-  impl: [74 / 255, 107 / 255, 130 / 255],
-  targets: [47 / 255, 125 / 255, 109 / 255],
-  docs: [88 / 255, 98 / 255, 112 / 255],
-};
-
-const ROLE_RGB_DARK: Record<ModuleLayer, [number, number, number]> = {
-  specs: [223 / 255, 165 / 255, 91 / 255],
-  impl: [126 / 255, 166 / 255, 194 / 255],
-  targets: [79 / 255, 168 / 255, 147 / 255],
-  docs: [141 / 255, 152 / 255, 168 / 255],
-};
+const roleRgb = (layer: ModuleLayer, theme: ThemeMode): [number, number, number] => layerRgb(layer, theme);
 
 function lerpStops(stops: ReadonlyArray<[number, number, number]>, t: number): [number, number, number] {
   const s = clamp(t, 0, 0.9999) * (stops.length - 1);
@@ -112,7 +100,7 @@ function extractBranchKey(mod: LeanModule, layer: ModuleLayer): string {
 export function resolveLeanNodeRgb(node: Pick<LeanBloomNode, "depthNorm" | "hubScore" | "layer">, colorMode: LeanColorMode, theme: ThemeMode): [number, number, number] {
   const isDark = theme === "dark";
   if (colorMode === "hub") return lerpStops(isDark ? HUB_STOPS_DARK : HUB_STOPS_LIGHT, Math.pow(clamp(node.hubScore, 0, 1), 0.85));
-  if (colorMode === "role") return (isDark ? ROLE_RGB_DARK : ROLE_RGB_LIGHT)[node.layer];
+  if (colorMode === "role") return roleRgb(node.layer, isDark ? "dark" : "light");
   return lerpStops(isDark ? DEPTH_STOPS_DARK : DEPTH_STOPS_LIGHT, node.depthNorm);
 }
 
@@ -185,53 +173,8 @@ export function computeDirectionalCone(
 
 export function buildLeanBloomLayout(modules: readonly LeanModule[]): LeanBloomLayout {
   const n = modules.length;
-  const nodeIndexById = new Map<string, number>();
-  if (n === 0) return { nodes: [], nodeIndexById, edges: [], upstreamAdj: new Map(), downstreamAdj: new Map(), sectors: [], maxDepth: 0, outerRadius: 120, minY: -40, maxY: 40, landmarkIndices: [] };
-  const sortedMods = [...modules].sort((a, b) => a.id.localeCompare(b.id));
-  sortedMods.forEach((m, i) => nodeIndexById.set(m.id, i));
-  // Deduplicated internal import edges (from = dependency, to = consumer)
-  const rawEdges = buildModuleImportEdges(sortedMods);
-  const edgeKeys = new Set<string>();
-  const edgePairs: Array<{ from: number; to: number }> = [];
-  const upstreamCount = new Int32Array(n);
-  const downstreamCount = new Int32Array(n);
-  const outAdj: number[][] = Array.from({ length: n }, () => []);
-  for (const e of rawEdges) {
-    const fi = nodeIndexById.get(e.from);
-    const ti = nodeIndexById.get(e.to);
-    if (fi === undefined || ti === undefined || fi === ti) continue;
-    const key = `${fi}->${ti}`;
-    if (edgeKeys.has(key)) continue;
-    edgeKeys.add(key);
-    edgePairs.push({ from: fi, to: ti });
-    upstreamCount[ti] += 1;
-    downstreamCount[fi] += 1;
-    outAdj[fi]!.push(ti);
-  }
-  // Kahn's longest-path DAG depth with safe fallback for cyclic remainders
-  const inDeg = Int32Array.from(upstreamCount);
-  const topoDepth = new Int32Array(n);
-  const queue: number[] = [];
-  for (let i = 0; i < n; i++) { if (inDeg[i] === 0) queue.push(i); }
-  let head = 0;
-  let visited = 0;
-  let maxDepth = 0;
-  while (head < queue.length) {
-    const u = queue[head++]!;
-    visited += 1;
-    const du = topoDepth[u]!;
-    if (du > maxDepth) maxDepth = du;
-    for (const v of outAdj[u]!) {
-      if (du + 1 > topoDepth[v]!) topoDepth[v] = du + 1;
-      inDeg[v] -= 1;
-      if (inDeg[v] === 0) queue.push(v);
-    }
-  }
-  if (visited < n) {
-    const cycleDepth = maxDepth + 1;
-    for (let i = 0; i < n; i++) { if (inDeg[i] > 0) topoDepth[i] = cycleDepth; }
-    maxDepth = cycleDepth;
-  }
+  if (n === 0) return { nodes: [], nodeIndexById: new Map<string, number>(), edges: [], upstreamAdj: new Map(), downstreamAdj: new Map(), sectors: [], maxDepth: 0, outerRadius: 120, minY: -40, maxY: 40, landmarkIndices: [] };
+  const { sortedMods, indexById: nodeIndexById, edgePairs, upstreamCount, downstreamCount, topoDepth, maxDepth } = analyzeLeanImportGraph(modules);
   const layers = sortedMods.map(classifyModuleLayer);
   const rawBranchKeys = sortedMods.map((m, i) => extractBranchKey(m, layers[i]!));
   // Fallback rank depth when graph has zero edges so flat projects still bloom gracefully

@@ -4,18 +4,7 @@
   from { clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%)); }
   to { clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 50%)); }
 }
-
-::view-transition-old(root),
-::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
-
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
 ::view-transition-old(root) { z-index: 1; }
-
-::view-transition-new(root) {
-  z-index: 2;
-  animation: vl-theme-clip-reveal var(--vt-duration, 480ms) cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-html.theme-transitioning,
-html.theme-transitioning *,
-html.theme-transitioning *::before,
-html.theme-transitioning *::after { transition: none !important; }
+::view-transition-new(root) { z-index: 2; animation: vl-theme-clip-reveal var(--vt-duration, 480ms) cubic-bezier(0.22, 1, 0.36, 1) both; }
+html.theme-transitioning, html.theme-transitioning *, html.theme-transitioning *::before, html.theme-transitioning *::after { transition: none !important; }

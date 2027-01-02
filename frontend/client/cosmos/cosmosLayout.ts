@@ -1,5 +1,5 @@
-import { compareProjects } from "../domain";
-import { GOLDEN_ANGLE } from "../math";
+import { compareProjects, isDebrisCard } from "../domain";
+import { GOLDEN_ANGLE } from "../mathCore";
 import type { ProgressNode, ProjectSummary } from "../schema";
 import { buildCardHierarchy, hashStr, type CardHierarchyPlanet, type CardHierarchyStar } from "../spatial/cardHierarchy";
 
@@ -13,15 +13,7 @@ export const UNIVERSE_ORBIT_SPEED = 0.0022;
 export const GALAXY_PATTERN_SPEED = 0.0052;
 export const SPIRAL_WINDING = 3.25;
 
-export interface UniverseGalaxy {
-  orbitR: number;
-  orbitY: number;
-  phase: number;
-  tilt: number;
-  project: ProjectSummary;
-  center: Vec3;
-  radius: number;
-}
+export interface UniverseGalaxy { orbitR: number; orbitY: number; phase: number; tilt: number; project: ProjectSummary; center: Vec3; radius: number; }
 
 type BodyVisualKind = "blackhole" | "whitehole" | "star" | "planet" | "crystal";
 
@@ -72,19 +64,9 @@ export interface CosmosSpread {
 export const CARD_DAG_NODE_W = 196;
 export const CARD_DAG_NODE_H = 62;
 
-export interface DagNodeLayout {
-  node: ProgressNode;
-  x: number;
-  y: number;
-  col: number;
-  row: number;
-}
+export interface DagNodeLayout { node: ProgressNode; x: number; y: number; col: number; row: number; }
 
-export interface DagEdgeLayout {
-  source: string;
-  target: string;
-  waypoints?: { x: number; y: number }[];
-}
+export interface DagEdgeLayout { source: string; target: string; waypoints?: { x: number; y: number }[]; }
 
 export interface DagLayoutResult {
   nodes: DagNodeLayout[];
@@ -172,19 +154,11 @@ export function buildGalaxyOrientationBasis(galaxy: UniverseGalaxy, tiltWeight =
   const angle = orbitAngle(galaxy.phase, simTime);
   const x = -Math.sin(angle), z = Math.cos(angle);
   const c = Math.cos(tilt), s = Math.sin(tilt), k = 1 - c;
-  return [
-    [c + x * x * k, z * s, x * z * k],
-    [-z * s, c, x * s],
-    [x * z * k, -x * s, c + z * z * k],
-  ];
+  return [[c + x * x * k, z * s, x * z * k], [-z * s, c, x * s], [x * z * k, -x * s, c + z * z * k]];
 }
 
 export function transformLocalToGalaxyWorld([x, y, z]: Vec3, center: Vec3, [a, b, c]: GalaxyBasis): Vec3 {
-  return [
-    center[0] + x * a[0] + y * b[0] + z * c[0],
-    center[1] + x * a[1] + y * b[1] + z * c[1],
-    center[2] + x * a[2] + y * b[2] + z * c[2],
-  ];
+  return [center[0] + x * a[0] + y * b[0] + z * c[0], center[1] + x * a[1] + y * b[1] + z * c[1], center[2] + x * a[2] + y * b[2] + z * c[2]];
 }
 
 export function buildUniverseGalaxies(projects: ProjectSummary[]): UniverseGalaxy[] {
@@ -195,11 +169,7 @@ export function buildUniverseGalaxies(projects: ProjectSummary[]): UniverseGalax
     const slots = 4 * (ring + 1);
     const index = Math.floor(slot / 2) + (slot % 2) * slots / 2;
     const orbitR = 3700 + 5400 * ring;
-    const orbit = {
-      orbitR,
-      orbitY: evaluateSpacetimeWellY(orbitR, UNIVERSE_REF_BASIN_SCALE),
-      phase: 2.16 - index * 2 * Math.PI / slots + ring * 0.68,
-    };
+    const orbit = { orbitR, orbitY: evaluateSpacetimeWellY(orbitR, UNIVERSE_REF_BASIN_SCALE), phase: 2.16 - index * 2 * Math.PI / slots + ring * 0.68 };
     if (++slot === slots) {
       ring++;
       slot = 0;
@@ -319,11 +289,7 @@ export function buildGalaxyBodies(
 
     const isSg = Boolean(parent.isSupergiant);
 
-    interface PreparedPlanet {
-      body: CosmosBody;
-      moons: CosmosBody[];
-      footprint: number;
-    }
+    interface PreparedPlanet { body: CosmosBody; moons: CosmosBody[]; footprint: number; }
 
     const prepared: PreparedPlanet[] = directPlanetKids.map(({ node: k, baseR, moons: mainMoons }, idx) => {
       const h = hashStr(k.id);
@@ -459,14 +425,7 @@ export function buildGalaxyBodies(
   };
 
   // Pre-build Tier-1 stars/crystals and their exact bottom-up Tier-2/Tier-3 systems so 3D repulsion uses true footprints
-  interface PrebuiltStar {
-    entry: CardHierarchyStar;
-    body: CosmosBody;
-    planets: CosmosBody[];
-    moons: CosmosBody[];
-    systemR: number;
-    clearR: number;
-  }
+  interface PrebuiltStar { entry: CardHierarchyStar; body: CosmosBody; planets: CosmosBody[]; moons: CosmosBody[]; systemR: number; clearR: number; }
 
   const prebuiltStars = new Map<string, PrebuiltStar>();
   for (const s of liveStars) {
@@ -523,13 +482,7 @@ export function buildGalaxyBodies(
       const r = 128 + idx * 38;
       const theta = idx * GOLDEN_ANGLE;
       const y = (((h >>> 5) % 200) / 100 - 1.0) * 18;
-      placedLive.push({
-        pre,
-        x: Math.cos(theta) * r,
-        y,
-        z: Math.sin(theta) * r,
-        clearR: pre.clearR,
-      });
+      placedLive.push({ pre, x: Math.cos(theta) * r, y, z: Math.sin(theta) * r, clearR: pre.clearR });
     });
   } else {
     const targetBulge = Math.min(Math.max(8, Math.round(N * 0.26)), 72);
@@ -558,22 +511,11 @@ export function buildGalaxyBodies(
       const r = 110 + (bulgeMaxR - 110) * Math.pow(u, 0.68);
       const theta = idx * GOLDEN_ANGLE + (((h % 100) / 100) - 0.5) * 0.24;
       const y = ((((h >>> 5) % 200) / 100) - 1.0) * (56 * (1 - 0.55 * u));
-      placedLive.push({
-        pre,
-        x: Math.cos(theta) * r,
-        y,
-        z: Math.sin(theta) * r,
-        clearR: pre.clearR,
-      });
+      placedLive.push({ pre, x: Math.cos(theta) * r, y, z: Math.sin(theta) * r, clearR: pre.clearR });
     }
 
     // 2-Arm Grand-Design Whirlpool Spiral (180° centrosymmetric -> full-wrap arms, feathered trailing spurs & wide dark inter-arm lanes)
-    rawArmStars.sort(
-      (a, b) =>
-        a.armIdx - b.armIdx ||
-        a.hop - b.hop ||
-        a.node.id.localeCompare(b.node.id),
-    );
+    rawArmStars.sort((a, b) => a.armIdx - b.armIdx || a.hop - b.hop || a.node.id.localeCompare(b.node.id));
     const arms: [CardHierarchyStar[], CardHierarchyStar[]] = [[], []];
     rawArmStars.forEach((entry, idx) => {
       arms[Math.floor(idx / 2) % 2]!.push(entry);
@@ -591,21 +533,13 @@ export function buildGalaxyBodies(
         .sort((x, y) => y.subtreeSize - x.subtreeSize || x.node.id.localeCompare(y.node.id));
       const armReg = bucket
         .filter(e => !e.isSupergiant)
-        .sort(
-          (x, y) =>
-            x.hop - y.hop ||
-            y.subtreeSize - x.subtreeSize ||
-            x.node.id.localeCompare(y.node.id),
-        );
+        .sort((x, y) => x.hop - y.hop || y.subtreeSize - x.subtreeSize || x.node.id.localeCompare(y.node.id));
 
       // Distribute Supergiant beacons evenly along spiral spine stations (s in [0.14, 0.76])
       const orderedBucket: CardHierarchyStar[] = [];
       const sgSlots = new Map<number, CardHierarchyStar[]>();
       for (let k = 0; k < armSg.length; k++) {
-        const targetIdx = Math.min(
-          armReg.length,
-          Math.round(((k + 0.7) / Math.max(1, armSg.length + 0.4)) * armReg.length * 0.82),
-        );
+        const targetIdx = Math.min(armReg.length, Math.round(((k + 0.7) / Math.max(1, armSg.length + 0.4)) * armReg.length * 0.82));
         const list = sgSlots.get(targetIdx) || [];
         list.push(armSg[k]!);
         sgSlots.set(targetIdx, list);
@@ -635,13 +569,7 @@ export function buildGalaxyBodies(
         const r = Math.max(112, rBase + radJitter);
         const theta = a * Math.PI + twist + bell * angSpread + spurOffset;
         const y = ((((h >>> 5) % 200) / 100) - 1.0) * (24 * (1 - 0.62 * s));
-        placedLive.push({
-          pre,
-          x: Math.cos(theta) * r,
-          y,
-          z: Math.sin(theta) * r,
-          clearR: pre.clearR,
-        });
+        placedLive.push({ pre, x: Math.cos(theta) * r, y, z: Math.sin(theta) * r, clearR: pre.clearR });
       }
     }
   }
@@ -678,15 +606,7 @@ export function buildGalaxyBodies(
   // 2. Co-Rotating Spiral-Tip White Hole Fountainhead (GENESIS) with collision-free 3D SPEC Sanctum Constellation
   const genesisChildBodies: CosmosBody[] = [];
   if (genesis) {
-    interface PlacedGen {
-      body: CosmosBody;
-      planets: CosmosBody[];
-      moons: CosmosBody[];
-      systemR: number;
-      x: number;
-      y: number;
-      z: number;
-    }
+    interface PlacedGen { body: CosmosBody; planets: CosmosBody[]; moons: CosmosBody[]; systemR: number; x: number; y: number; z: number; }
 
     const placedGen: PlacedGen[] = genesisHubs.map((entry, idx) => {
       const { node: k, baseR } = entry;
@@ -717,15 +637,7 @@ export function buildGalaxyBodies(
       const initR = Math.max(20, 4.6 * 3.2 + sub.systemR + 4.0) + Math.sqrt(idx) * 14.0;
       const theta = idx * GOLDEN_ANGLE + ((h >>> 11) % 100) * 0.02;
       const initY = ((((h >>> 5) % 200) / 100) - 1.0) * (10.0 + Math.sqrt(idx) * 4.5);
-      return {
-        body,
-        planets: sub.planets,
-        moons: sub.moons,
-        systemR: sub.systemR,
-        x: Math.cos(theta) * initR,
-        y: initY,
-        z: Math.sin(theta) * initR,
-      };
+      return { body, planets: sub.planets, moons: sub.moons, systemR: sub.systemR, x: Math.cos(theta) * initR, y: initY, z: Math.sin(theta) * initR };
     });
 
     // Deterministic 3D repulsion relaxation inside the co-rotating GENESIS SPEC constellation
@@ -858,7 +770,7 @@ export function buildCardDagLayout(
   showDebris: boolean,
 ): DagLayoutResult {
   const padX = 64, padY = 64, COMP_GAP_X = 152, COMP_GAP_Y = 128;
-  const filtered = nodes.filter(n => showDebris || (n.status !== "canceled" && !(n.status === "error" && n.splitRolledBack)));
+  const filtered = nodes.filter(n => showDebris || !isDebrisCard(n));
   if (!filtered.length) return { nodes: [], byId: new Map(), edges: [], width: 760, height: 420 };
 
   const byNode = new Map(filtered.map(n => [n.id, n]));
