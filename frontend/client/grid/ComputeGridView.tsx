@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   ArrowUpRight,
+  Check,
   ChevronDown,
   Cpu,
   DownloadCloud,
@@ -433,6 +434,7 @@ function SlotTicks({
 type CapacityDraft = Record<keyof WorkerCapacityConfig, string>;
 
 type NodeConfigDraft = {
+  label: string;
   configuredSlots: string;
   enabled: boolean;
   trusted: boolean;
@@ -454,21 +456,28 @@ const GIB = 1024 * MIB;
 const CAPACITY_FIELDS: readonly {
   key: keyof WorkerCapacityConfig;
   label: string;
+  unitLabel: string;
+  group: "resource" | "cache";
   unit: number;
   min: number;
   max?: number;
   int: boolean;
   err: string;
 }[] = [
-  { key: "memoryFraction", label: "内存分配比例 (0–1)", unit: 1, min: 0.01, max: 1, int: false, err: "内存分配比例必须在 (0, 1] 之间" },
-  { key: "hostMemoryFloorBytes", label: "宿主机最低保留内存 (MiB)", unit: MIB, min: 0, int: false, err: "宿主机最低保留内存不能小于 0" },
-  { key: "maxCpuCores", label: "单作业最大 CPU 核数 (0=不限)", unit: 1, min: 0, int: true, err: "单作业最大 CPU 核数必须为 >= 0 的整数" },
-  { key: "maxJobSeconds", label: "单作业本地最长秒数", unit: 1, min: 1, int: true, err: "单作业本地最长秒数必须为 >= 1 的整数" },
-  { key: "diagnosticCacheMaxBytes", label: "诊断暖缓存上限 (GiB)", unit: GIB, min: 0, int: false, err: "诊断暖缓存上限不能小于 0" },
-  { key: "verifiedSeedMaxBytes", label: "验收种子上限 (GiB)", unit: GIB, min: 0, int: false, err: "验收种子上限不能小于 0" },
-  { key: "blobCacheMaxBytes", label: "本地 Blob 缓存上限 (GiB)", unit: GIB, min: 0, int: false, err: "本地 Blob 缓存上限不能小于 0" },
-  { key: "dependencyCacheMaxBytes", label: "项目依赖缓存上限 (GiB)", unit: GIB, min: 0, int: false, err: "项目依赖缓存上限不能小于 0" },
-  { key: "remoteCacheSyncMinGapModules", label: "远程产物同步缺口阈值 K (0=关闭)", unit: 1, min: 0, int: true, err: "远程产物同步缺口阈值必须为 >= 0 的整数" },
+  { key: "memoryFraction", label: "内存上限比例", unitLabel: "0–1", group: "resource", unit: 1, min: 0.01, max: 1, int: false, err: "内存分配比例必须在 (0, 1] 之间" },
+  { key: "hostMemoryFloorBytes", label: "宿主机保留内存", unitLabel: "MiB", group: "resource", unit: MIB, min: 0, int: false, err: "宿主机最低保留内存不能小于 0" },
+  { key: "maxCpuCores", label: "单作业核数 (0不限)", unitLabel: "核", group: "resource", unit: 1, min: 0, int: true, err: "单作业最大 CPU 核数必须为 >= 0 的整数" },
+  { key: "maxJobSeconds", label: "单作业最长耗时", unitLabel: "秒", group: "resource", unit: 1, min: 1, int: true, err: "单作业本地最长秒数必须为 >= 1 的整数" },
+  { key: "diagnosticCacheMaxBytes", label: "诊断暖缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "诊断暖缓存上限不能小于 0" },
+  { key: "verifiedSeedMaxBytes", label: "验收种子缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "验收种子上限不能小于 0" },
+  { key: "blobCacheMaxBytes", label: "本地 Blob 缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "本地 Blob 缓存上限不能小于 0" },
+  { key: "dependencyCacheMaxBytes", label: "项目依赖缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "项目依赖缓存上限不能小于 0" },
+  { key: "remoteCacheSyncMinGapModules", label: "同步缺口阈值 K (0关)", unitLabel: "模块", group: "cache", unit: 1, min: 0, int: true, err: "远程产物同步缺口阈值必须为 >= 0 的整数" },
+];
+
+const CAPACITY_GROUPS = [
+  { id: "resource" as const, title: "资源与作业限额" },
+  { id: "cache" as const, title: "本地缓存与同步策略" },
 ];
 
 const formatCapacityDraft = (cfg: WorkerCapacityConfig): CapacityDraft => {
@@ -481,10 +490,10 @@ const formatCapacityDraft = (cfg: WorkerCapacityConfig): CapacityDraft => {
 };
 
 const SANDBOX_NUM_FIELDS = [
-  { key: "agentSandboxSlots", label: "并发沙箱槽位 (1–32)", min: 1, max: 32, int: true, err: "并发沙箱槽位必须为 1–32 的整数" },
-  { key: "agentSandboxMemoryMb", label: "单容器内存上限 (MiB)", min: 256, max: 32768, int: true, err: "单容器内存上限必须为 256–32768 MiB 的整数" },
-  { key: "agentSandboxCpuCores", label: "单容器 CPU 上限 (核)", min: 0.25, max: 32, int: false, err: "单容器 CPU 上限必须在 0.25–32 核之间" },
-  { key: "agentSandboxPidsLimit", label: "单容器进程上限 (pids)", min: 64, max: 4096, int: true, err: "单容器进程上限必须为 64–4096 的整数" },
+  { key: "agentSandboxSlots", label: "并发容器槽位", unitLabel: "个", min: 1, max: 32, int: true, err: "并发沙箱槽位必须为 1–32 的整数" },
+  { key: "agentSandboxMemoryMb", label: "单容器内存", unitLabel: "MiB", min: 256, max: 32768, int: true, err: "单容器内存上限必须为 256–32768 MiB 的整数" },
+  { key: "agentSandboxCpuCores", label: "单容器 CPU", unitLabel: "核", min: 0.25, max: 32, int: false, err: "单容器 CPU 上限必须在 0.25–32 核之间" },
+  { key: "agentSandboxPidsLimit", label: "进程数上限", unitLabel: "pids", min: 64, max: 4096, int: true, err: "单容器进程上限必须为 64–4096 的整数" },
 ] as const;
 
 export function ComputeGridView({
@@ -504,6 +513,7 @@ export function ComputeGridView({
   }, [onlyMine]);
   const [managingNodeId, setManagingNodeId] = useState<string | null>(null);
   const [draft, setDraft] = useState<NodeConfigDraft | null>(null);
+  const [advOpen, setAdvOpen] = useState(false);
   const [modalError, setModalError] = useState("");
   const { busyKey: busyId, run: runKeyedWorker } = useKeyedAction();
 
@@ -554,7 +564,9 @@ export function ComputeGridView({
   const openConfigModal = (node: MonitorNode) => {
     setManagingNodeId(node.id);
     setModalError("");
+    setAdvOpen(false);
     setDraft({
+      label: node.label || node.nodeName,
       configuredSlots: String(node.configuredSlots),
       enabled: node.enabled,
       trusted: node.trusted,
@@ -589,6 +601,19 @@ export function ComputeGridView({
     if (!managingNode || !draft) return;
     setModalError("");
     const patch: Record<string, unknown> = {};
+    const origLabel = managingNode.label || managingNode.nodeName;
+    const trimmedLabel = draft.label.trim();
+    if (managingNode.canEditSlots && trimmedLabel !== origLabel) {
+      if (!trimmedLabel) {
+        setModalError("节点显示名称不能为空");
+        return;
+      }
+      if (trimmedLabel.length > 128) {
+        setModalError("节点显示名称不能超过 128 个字符");
+        return;
+      }
+      patch.label = trimmedLabel;
+    }
     if (managingNode.canEditSlots && (draft.enabled || !managingNode.canEditRoles)) {
       const slots = Number(draft.configuredSlots.trim());
       if (!Number.isInteger(slots) || slots < 1) {
@@ -606,6 +631,7 @@ export function ComputeGridView({
           (f.int && !Number.isInteger(v)) ||
           (f.key === "memoryFraction" ? v <= 0 || v > 1 : v < f.min || (f.max != null && v > f.max));
         if (bad) {
+          setAdvOpen(true);
           setModalError(f.err);
           return;
         }
@@ -636,7 +662,7 @@ export function ComputeGridView({
       managingNode.id,
       () => apiFetch(`/api/workers/${encodeURIComponent(managingNode.id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
       {
-        successMsg: `已保存节点 ${managingNode.nodeName} 的配置。`,
+        successMsg: `已保存节点 ${trimmedLabel || origLabel} 的配置。`,
         onError: msg => setModalError(msg),
       },
     );
@@ -686,7 +712,8 @@ export function ComputeGridView({
   const isDraftDirty = Boolean(
     managingNode &&
       draft &&
-      (draft.configuredSlots !== String(managingNode.configuredSlots) ||
+      (draft.label.trim() !== (managingNode.label || managingNode.nodeName) ||
+        draft.configuredSlots !== String(managingNode.configuredSlots) ||
         draft.enabled !== managingNode.enabled ||
         draft.trusted !== managingNode.trusted ||
         draft.allowDiagnostic !== managingNode.allowDiagnostic ||
@@ -1268,120 +1295,257 @@ export function ComputeGridView({
 
       <Modal
         open={Boolean(managingNode && draft)}
-        wide
-        title={managingNode ? `节点配置 · ${managingNode.nodeName}` : "节点配置"}
+        title="节点配置"
         ariaLabel="节点配置"
+        modalClassName="grid-cfg-modal"
         onClose={closeConfigModal}
         footer={managingNode && draft ? (
           <>
-            <button type="button" className="vlm-btn" onClick={closeConfigModal} disabled={busyId === managingNode.id}>取消</button>
-            <button type="submit" form="node-config-form" className="vlm-btn vlm-btn-cta" disabled={busyId === managingNode.id || !isDraftDirty}>
-              {busyId === managingNode.id ? "保存中…" : "保存配置"}
-            </button>
+            <span className="grid-cfg-foot-hint">保存后即时下发，离线重连生效</span>
+            <div className="vlm-row vlm-gap-sm">
+              <button type="button" className="vlm-btn" onClick={closeConfigModal} disabled={busyId === managingNode.id}>取消</button>
+              <button type="submit" form="node-config-form" className="vlm-btn vlm-btn-cta" disabled={busyId === managingNode.id || !isDraftDirty}>
+                {busyId === managingNode.id ? "保存中…" : "保存配置"}
+              </button>
+            </div>
           </>
         ) : undefined}
       >
-        {managingNode && draft && (
-          <form id="node-config-form" className="vl-form" onSubmit={handleSaveNodeConfig}>
-            <div className="vl-dep-box">
-              <div className="vl-dep-head">
-                <VlCheckbox
-                  checked={draft.enabled}
-                  disabled={!managingNode.canEditRoles || busyId === managingNode.id}
-                  onChange={v => setDraft(d => (d ? { ...d, enabled: v } : d))}
-                  label="启用 Lean 编译调度"
-                />
-                <span className="muted mono" style={{ fontSize: 12 }}>
+        {managingNode && draft && (() => {
+          const busy = busyId === managingNode.id;
+          const memPctStr = draft.capacity.memoryFraction.trim();
+          const memPctRaw = Number(memPctStr);
+          const memPctText = memPctStr !== "" && Number.isFinite(memPctRaw) ? `${Math.round(memPctRaw * 100)}%` : "—";
+          const cacheSumGib = (["diagnosticCacheMaxBytes", "verifiedSeedMaxBytes", "blobCacheMaxBytes", "dependencyCacheMaxBytes"] as const)
+            .reduce((sum, key) => {
+              const v = Number(draft.capacity[key]);
+              return sum + (Number.isFinite(v) && v >= 0 ? v : 0);
+            }, 0);
+          const cacheSumText = Number.isInteger(cacheSumGib) ? String(cacheSumGib) : cacheSumGib.toFixed(1);
+          const advSummary = `内存 ${memPctText} · 保留 ${draft.capacity.hostMemoryFloorBytes || "0"} MiB · 缓存合计 ${cacheSumText} GiB · K=${draft.capacity.remoteCacheSyncMinGapModules || "0"}`;
+          const roleItems = [
+            { key: "trusted" as const, title: "受信任节点", sub: "允许授权预检与验收", needTrust: false },
+            { key: "allowDiagnostic" as const, title: "诊断检查", sub: "LEAN · CHECK", needTrust: false },
+            { key: "allowTypecheck" as const, title: "拆卡与终检", sub: "SPLIT · TERMINAL", needTrust: true },
+            { key: "allowAcceptance" as const, title: "正式验收", sub: "ACCEPTANCE · REBUILD", needTrust: true },
+            ...(managingNode.isBuiltinCentral
+              ? [{ key: "preferRemoteForDiagnostic" as const, title: "诊断优先远程", sub: "优先派发远程节点", needTrust: false }]
+              : []),
+          ];
+          const sandboxReady = managingNode.sandbox?.backend === "DOCKER" && managingNode.sandbox.imageReady;
+          const sandboxBuilding = managingNode.sandbox?.backend === "DOCKER" && !managingNode.sandbox.imageReady;
+          return (
+            <form id="node-config-form" className="grid-cfg-form" onSubmit={handleSaveNodeConfig}>
+              <div className="grid-cfg-banner">
+                <div className="vlm-row vlm-gap-sm">
+                  <span className={`vlm-dot ${managingNode.online ? "is-jade" : "is-muted"}`} aria-hidden="true" />
+                  <code className="vlm-mono grid-cfg-raw-id">{managingNode.nodeName}</code>
+                  {managingNode.isBuiltinCentral && <span className="vlm-stamp is-celadon grid-stamp">内置中央</span>}
+                </div>
+                <span className="vlm-mono grid-cfg-hw">
                   {managingNode.capacity.cpus || "—"} 核 · {managingNode.osPlatform || "未知系统"}
                 </span>
               </div>
-              {(draft.enabled || !managingNode.canEditRoles) && (
-                <>
-                  <label>
-                    <span>Lean 作业并发槽位</span>
-                    <input
-                      type="number"
-                      min={1}
-                      disabled={!managingNode.canEditSlots || busyId === managingNode.id}
-                      value={draft.configuredSlots}
-                      onChange={e => setDraft(d => (d ? { ...d, configuredSlots: e.target.value } : d))}
-                    />
-                    <span className="vl-dep-hint">并发 Lean 诊断与验收作业数上限（单槽内存按总内存均分）。</span>
-                  </label>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
-                    {([
-                      ["trusted", "受信任节点（允许授权拆卡预检与正式验收）", false],
-                      ["allowDiagnostic", "承担 Lean 诊断任务 (LEAN / CHECK)", false],
-                      ["allowTypecheck", "承担拆卡、终检与证伪预检 (SPLIT / TERMINAL / REFUTATION)", true],
-                      ["allowAcceptance", "承担正式验收与全量重编译 (ACCEPTANCE / REBUILD)", true],
-                      ...(managingNode.isBuiltinCentral ? [["preferRemoteForDiagnostic", "普通诊断优先派发至远程算力节点", false] as const] : []),
-                    ] as const).map(([key, label, needTrust]) => (
-                      <VlCheckbox key={key} checked={draft[key]} disabled={!managingNode.canEditRoles || busyId === managingNode.id || (needTrust && !draft.trusted)} onChange={v => setDraft(d => (d ? { ...d, [key]: v, ...(key === "trusted" && !v ? { allowTypecheck: false, allowAcceptance: false } : {}) } : d))} label={label} />
-                    ))}
+
+              <div className="grid-cfg-sec">
+                <div className="grid-cfg-sec-head">
+                  <div>
+                    <div className="grid-cfg-sec-title">显示名称</div>
+                    <div className="grid-cfg-sec-sub">面板展示名，不影响 Worker 节点握手标识</div>
                   </div>
-                </>
-              )}
-            </div>
-
-            {managingNode.canEditRoles && (
-              <div className="vl-dep-box">
-                <div className="vl-dep-head">
-                  <VlCheckbox checked={draft.allowAgentSandbox} disabled={busyId === managingNode.id} onChange={v => setDraft(d => (d ? { ...d, allowAgentSandbox: v } : d))} label="启用托管 Agent 云电脑沙箱 (Docker)" />
-                  {managingNode.sandbox?.backend === "DOCKER" ? (
-                    <span className={`vl-badge ${managingNode.sandbox.imageReady ? "tone-ok" : "tone-warn"}`}>{managingNode.sandbox.imageReady ? "Docker 就绪" : "镜像构建中"}</span>
-                  ) : <span className="vl-badge tone-danger">未检测到 Docker</span>}
+                  {managingNode.canEditSlots && draft.label.trim() !== managingNode.nodeName && (
+                    <button
+                      type="button"
+                      className="grid-cfg-reset-btn"
+                      disabled={busy}
+                      onClick={() => setDraft(d => (d ? { ...d, label: managingNode.nodeName } : d))}
+                    >
+                      恢复默认
+                    </button>
+                  )}
                 </div>
-                {draft.allowAgentSandbox && (
-                  <>
-                    {[SANDBOX_NUM_FIELDS.slice(0, 2), SANDBOX_NUM_FIELDS.slice(2, 4)].map((pair, idx) => (
-                      <div key={idx} className="vl-stat-row">
-                        {pair.map(f => (
-                          <label key={f.key}>
-                            <span>{f.label}</span>
-                            <input type="number" min={f.min} max={f.max} step={f.int ? 1 : "any"} disabled={busyId === managingNode.id} value={draft[f.key]} onChange={e => setDraft(d => (d ? { ...d, [f.key]: e.target.value } : d))} />
-                          </label>
-                        ))}
-                      </div>
-                    ))}
-                    <p className="vl-dep-hint" style={{ margin: 0 }}>保存后配置即时下发至节点，后续新建的云电脑沙箱容器立即按新配额生效。</p>
-                  </>
-                )}
+                <input
+                  type="text"
+                  aria-label="显示名称"
+                  className="grid-cfg-input"
+                  maxLength={128}
+                  placeholder={managingNode.nodeName}
+                  disabled={!managingNode.canEditSlots || busy}
+                  value={draft.label}
+                  onChange={e => setDraft(d => (d ? { ...d, label: e.target.value } : d))}
+                />
               </div>
-            )}
 
-            {managingNode.canEditSlots && (
-              <div className="vl-dep-box">
-                <div className="vl-dep-head">
-                  <strong>算力配额与本地缓存</strong>
-                  <span className="muted mono" style={{ fontSize: 12 }}>数据库集中管理 · 离线可配</span>
+              <div className="grid-cfg-sec">
+                <div className="grid-cfg-sec-head">
+                  <div>
+                    <div className="grid-cfg-sec-title">Lean 编译调度</div>
+                    <div className="grid-cfg-sec-sub">控制此节点是否承接诊断、预检与正式验收作业</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={draft.enabled}
+                    aria-label="启用 Lean 编译调度"
+                    className={`grid-cfg-switch${draft.enabled ? " is-on" : ""}`}
+                    disabled={!managingNode.canEditRoles || busy}
+                    onClick={() => setDraft(d => (d ? { ...d, enabled: !d.enabled } : d))}
+                  />
                 </div>
-                {Array.from({ length: Math.ceil(CAPACITY_FIELDS.length / 2) }, (_, idx) => CAPACITY_FIELDS.slice(idx * 2, idx * 2 + 2)).map((pair, idx) => (
-                  <div key={idx} className="vl-stat-row">
-                    {pair.map(f => (
-                      <label key={f.key}>
-                        <span>{f.label}</span>
+                {(draft.enabled || !managingNode.canEditRoles) && (
+                  <div className="grid-cfg-sub">
+                    <div className="grid-cfg-kv">
+                      <span className="grid-cfg-kv-label">
+                        作业并发槽位
+                        <small>单槽内存均分</small>
+                      </span>
+                      <div className="grid-cfg-unit">
                         <input
                           type="number"
-                          min={f.min}
-                          max={f.max}
-                          step={f.int ? 1 : "any"}
-                          disabled={busyId === managingNode.id}
-                          value={draft.capacity[f.key]}
-                          onChange={e =>
-                            setDraft(d => (d ? { ...d, capacity: { ...d.capacity, [f.key]: e.target.value } } : d))
-                          }
+                          min={1}
+                          aria-label="Lean 作业并发槽位"
+                          disabled={!managingNode.canEditSlots || busy}
+                          value={draft.configuredSlots}
+                          onChange={e => setDraft(d => (d ? { ...d, configuredSlots: e.target.value } : d))}
                         />
-                      </label>
-                    ))}
+                        <span>槽</span>
+                      </div>
+                    </div>
+                    <div className="grid-cfg-roles">
+                      {roleItems.map(item => {
+                        const checked = draft[item.key];
+                        const disabled = !managingNode.canEditRoles || busy || (item.needTrust && !draft.trusted);
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            role="checkbox"
+                            aria-checked={checked}
+                            disabled={disabled}
+                            className={`grid-cfg-role${checked ? " is-on" : ""}`}
+                            onClick={() => setDraft(d => (d ? {
+                              ...d,
+                              [item.key]: !d[item.key],
+                              ...(item.key === "trusted" && d.trusted ? { allowTypecheck: false, allowAcceptance: false } : {}),
+                            } : d))}
+                          >
+                            <span className="grid-cfg-chk" aria-hidden="true">
+                              {checked && <Check size={10} strokeWidth={2.75} />}
+                            </span>
+                            <span className="grid-cfg-role-txt">
+                              <b>{item.title}</b>
+                              <small className="vlm-mono">{item.sub}</small>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                ))}
-                <p className="vl-dep-hint" style={{ margin: 0 }}>保存后即时下发至在线节点（离线节点在下次重连时自动生效），立即作用于后续作业与本地缓存淘汰。</p>
+                )}
               </div>
-            )}
 
-            {modalError && <p className="vl-error" role="alert">{modalError}</p>}
-          </form>
-        )}
+              {managingNode.canEditRoles && (
+                <div className="grid-cfg-sec">
+                  <div className="grid-cfg-sec-head">
+                    <div>
+                      <div className="vlm-row vlm-gap-sm" style={{ flexWrap: "wrap" }}>
+                        <span className="grid-cfg-sec-title">托管 Agent 云电脑沙箱</span>
+                        <span className={`vlm-stamp grid-stamp ${sandboxReady ? "is-jade" : sandboxBuilding ? "is-ochre" : "is-cinnabar"}`}>
+                          {sandboxReady ? "Docker 就绪" : sandboxBuilding ? "镜像构建中" : "未检测到 Docker"}
+                        </span>
+                      </div>
+                      <div className="grid-cfg-sec-sub">
+                        {draft.allowAgentSandbox ? "新建沙箱容器立即按下方配额生效" : "开启后可配置容器槽位与 CPU/内存配额"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={draft.allowAgentSandbox}
+                      aria-label="启用托管 Agent 云电脑沙箱"
+                      className={`grid-cfg-switch is-jade${draft.allowAgentSandbox ? " is-on" : ""}`}
+                      disabled={busy}
+                      onClick={() => setDraft(d => (d ? { ...d, allowAgentSandbox: !d.allowAgentSandbox } : d))}
+                    />
+                  </div>
+                  {draft.allowAgentSandbox && (
+                    <div className="grid-cfg-kv-grid grid-cfg-sub">
+                      {SANDBOX_NUM_FIELDS.map(f => (
+                        <label key={f.key} className="grid-cfg-kv">
+                          <span className="grid-cfg-kv-label">{f.label}</span>
+                          <div className="grid-cfg-unit">
+                            <input
+                              type="number"
+                              min={f.min}
+                              max={f.max}
+                              step={f.int ? 1 : "any"}
+                              disabled={busy}
+                              value={draft[f.key]}
+                              onChange={e => setDraft(d => (d ? { ...d, [f.key]: e.target.value } : d))}
+                            />
+                            <span>{f.unitLabel}</span>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {managingNode.canEditSlots && (
+                <div className="grid-cfg-sec">
+                  <button
+                    type="button"
+                    className="grid-cfg-fold"
+                    aria-expanded={advOpen}
+                    onClick={() => setAdvOpen(o => !o)}
+                  >
+                    <div className="vlm-stack vlm-gap-xs" style={{ textAlign: "left" }}>
+                      <span className="grid-cfg-sec-title">算力配额与本地缓存</span>
+                      <span className="grid-cfg-sec-sub vlm-mono">{advSummary}</span>
+                    </div>
+                    <span className={`grid-cfg-fold-act${advOpen ? " is-open" : ""}`}>
+                      {advOpen ? "收起" : "展开调整"}
+                      <ChevronDown size={14} strokeWidth={1.9} />
+                    </span>
+                  </button>
+                  {advOpen && (
+                    <div className="grid-cfg-adv">
+                      {CAPACITY_GROUPS.map(grp => (
+                        <div key={grp.id} className="grid-cfg-adv-group">
+                          <div className="grid-cfg-adv-title">{grp.title}</div>
+                          <div className="grid-cfg-kv-grid">
+                            {CAPACITY_FIELDS.filter(f => f.group === grp.id).map(f => (
+                              <label key={f.key} className="grid-cfg-kv">
+                                <span className="grid-cfg-kv-label">{f.label}</span>
+                                <div className="grid-cfg-unit">
+                                  <input
+                                    type="number"
+                                    min={f.min}
+                                    max={f.max}
+                                    step={f.int ? 1 : "any"}
+                                    disabled={busy}
+                                    value={draft.capacity[f.key]}
+                                    onChange={e =>
+                                      setDraft(d => (d ? { ...d, capacity: { ...d.capacity, [f.key]: e.target.value } } : d))
+                                    }
+                                  />
+                                  <span>{f.unitLabel}</span>
+                                </div>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {modalError && <p className="vl-error" role="alert" style={{ marginTop: 10 }}>{modalError}</p>}
+            </form>
+          );
+        })()}
       </Modal>
     </section>
   );

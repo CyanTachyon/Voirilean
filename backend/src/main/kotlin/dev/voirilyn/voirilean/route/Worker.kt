@@ -81,7 +81,13 @@ fun Route.workerRoutes() {
                 if (!effectiveTrusted && (rawReq.allowTypecheck == true || rawReq.allowAcceptance == true)) {
                     finishCall(HttpStatus.BadRequest.subStatus("非受信任节点不能开启拆卡预检或正式验收授权"))
                 }
-                val req = if (rawReq.trusted == false) rawReq.copy(allowTypecheck = false, allowAcceptance = false) else rawReq
+                val normalizedLabel = rawReq.label?.trim()?.also {
+                    if (it.isEmpty() || it.length > 128) {
+                        finishCall(HttpStatus.BadRequest.subStatus("节点显示名称长度必须在 1–128 字符之间"))
+                    }
+                }
+                val baseReq = rawReq.copy(label = normalizedLabel)
+                val req = if (baseReq.trusted == false) baseReq.copy(allowTypecheck = false, allowAcceptance = false) else baseReq
                 req.configuredSlots?.let { slots ->
                     if (slots < 1) {
                         finishCall(HttpStatus.BadRequest.subStatus("槽位数必须 >= 1"))

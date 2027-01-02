@@ -3522,6 +3522,7 @@ class UnitChecksTest {
     @Test fun incrementalAxiomAudit() = testIncrementalAxiomAudit()
     @Test fun computeLeaderboardAggregation() = testComputeLeaderboardAggregation()
     @Test fun usageStatsAggregationAndWindowAlignment() = testUsageStatsAggregationAndWindowAlignment()
+    @Test fun workerConfigRequestLabelSerialization() = testWorkerConfigRequestLabelSerialization()
 }
 
 private fun testIncrementalAxiomAudit() {
@@ -5064,4 +5065,14 @@ private fun testUsageStatsAggregationAndWindowAlignment() {
     assertTrue(allM.size == 2 && allM[0].tokens.total == 5500L && allU.single().jobsPassed == 12 && allU.single().cardsCompleted == 8, "all-time model/user totals")
     assertTrue(allP.first { it.projectId == "alpha" }.totalTokens == 6100L && allP.first { it.projectId == "legacy" }.totalTokens == 400L, "all-time project round attribution")
     println("[PASS] UsageStatsService time-bucket alignment, overview, domino/Top5 & all-time breakdown aggregation")
+}
+
+private fun testWorkerConfigRequestLabelSerialization() {
+    val empty = dataJson.decodeFromString<UpdateWorkerConfigRequest>("{}")
+    assertTrue(empty.label == null, "label defaults to null")
+    val patched = dataJson.decodeFromString<UpdateWorkerConfigRequest>("""{"label":"主力编译机","configuredSlots":4}""")
+    assertTrue(patched.label == "主力编译机" && patched.configuredSlots == 4 && patched.enabled == null, "partial label decode")
+    val encoded = dataJson.encodeToString(UpdateWorkerConfigRequest(label = "主力编译机"))
+    assertTrue("\"label\":\"主力编译机\"" in encoded, "label encode round-trip")
+    println("[PASS] UpdateWorkerConfigRequest label serialization")
 }

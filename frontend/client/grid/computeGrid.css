@@ -236,3 +236,130 @@ button.grid-job-row.is-ochre:hover { background: var(--vl-m-ochre-hover); }
 @media (prefers-reduced-motion: reduce) {
   .grid-job-row::after { animation: none; opacity: 0; }
 }
+
+/* === Node Config Modal (.grid-cfg-*) — 640px Mineral Hairline Sheet === */
+.grid-cfg-modal { width: min(640px, 100%); }
+.grid-cfg-modal > .vl-modal-head { padding: 16px 20px 12px; border-bottom: 1px solid var(--vl-m-line); }
+.grid-cfg-modal > .vl-modal-head h3 { font-size: 15.5px; color: var(--vl-m-ink); }
+.grid-cfg-modal > .vl-modal-scroll { padding: 0 20px 18px; gap: 0; }
+.grid-cfg-modal:has(> .vl-modal-foot) > .vl-modal-scroll { padding-bottom: 22px; mask-image: none; -webkit-mask-image: none; }
+.grid-cfg-modal > .vl-modal-foot { justify-content: space-between; gap: 12px; padding: 12px 20px 14px; border-top: 1px solid var(--vl-m-line); background: var(--vl-m-wash); }
+.grid-cfg-foot-hint { font-size: 11.5px; color: var(--vl-m-muted); }
+
+.grid-cfg-form { display: flex; flex-direction: column; }
+.grid-cfg-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 11px 0 4px; }
+.grid-cfg-raw-id { font-size: 12.5px; font-weight: 500; color: var(--vl-m-ink); }
+.grid-cfg-hw { font-size: 11.5px; color: var(--vl-m-muted); white-space: nowrap; }
+
+.grid-cfg-sec { padding: 14px 0; display: flex; flex-direction: column; gap: 10px; }
+.grid-cfg-sec + .grid-cfg-sec { border-top: 1px solid var(--vl-m-line); }
+.grid-cfg-sec-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.grid-cfg-sec-title { font-size: 13px; font-weight: 600; color: var(--vl-m-ink); line-height: 1.35; }
+.grid-cfg-sec-sub { font-size: 12px; color: var(--vl-m-muted); line-height: 1.45; margin-top: 2px; }
+
+.grid-cfg-reset-btn {
+  padding: 2px 6px; border: none; border-radius: var(--vl-radius-badge); background: transparent;
+  color: var(--vl-m-celadon); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.grid-cfg-reset-btn:hover:not(:disabled) { background: var(--vl-m-celadon-bg); }
+.grid-cfg-reset-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.grid-cfg-input {
+  width: 100%; height: 34px; padding: 0 11px; border-radius: var(--vl-radius-control);
+  border: 1px solid var(--vl-m-line-strong); background: var(--vl-m-input-bg);
+  color: var(--vl-m-ink); font-size: 13px; outline: none; transition: border-color 140ms ease;
+}
+.grid-cfg-input:focus { border-color: var(--vl-m-celadon); }
+.grid-cfg-input:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.grid-cfg-switch {
+  position: relative; width: 34px; height: 20px; padding: 0; border-radius: var(--vl-radius-pill);
+  border: 1px solid var(--vl-m-line-strong); background: var(--vl-m-wash-2);
+  flex-shrink: 0; cursor: pointer; margin-top: 1px;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.grid-cfg-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--vl-m-muted);
+  transition: transform 150ms ease, background-color 150ms ease;
+}
+.grid-cfg-switch.is-on { background: var(--vl-m-celadon-bg); border-color: var(--vl-m-celadon); }
+.grid-cfg-switch.is-on::after { transform: translateX(14px); background: var(--vl-m-celadon); }
+.grid-cfg-switch.is-jade.is-on { background: var(--vl-m-jade-bg); border-color: var(--vl-m-jade); }
+.grid-cfg-switch.is-jade.is-on::after { background: var(--vl-m-jade); }
+.grid-cfg-switch:focus-visible { outline: 1.5px solid var(--vl-m-celadon); outline-offset: 2px; }
+.grid-cfg-switch:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.grid-cfg-sub { display: flex; flex-direction: column; gap: 10px; }
+.grid-cfg-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; }
+.grid-cfg-kv { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.grid-cfg-kv-label { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12.5px; color: var(--vl-m-ink-2); white-space: nowrap; min-width: 0; }
+.grid-cfg-kv-label small { font-size: 11px; color: var(--vl-m-muted); }
+
+.grid-cfg-unit {
+  display: inline-flex; align-items: center; height: 30px; border-radius: var(--vl-radius-control);
+  border: 1px solid var(--vl-m-line-strong); background: var(--vl-m-input-bg);
+  flex-shrink: 0; overflow: hidden; transition: border-color 140ms ease;
+}
+.grid-cfg-unit:focus-within { border-color: var(--vl-m-celadon); }
+.grid-cfg-unit input {
+  width: 68px; height: 100%; padding: 0 4px 0 8px; border: none; background: transparent;
+  color: var(--vl-m-ink); text-align: right; outline: none;
+  font: 500 12.5px/1 var(--font-mono); font-variant-numeric: tabular-nums;
+}
+.grid-cfg-unit input:disabled { opacity: 0.6; cursor: not-allowed; }
+.grid-cfg-unit span { padding: 0 8px 0 3px; font-size: 11px; color: var(--vl-m-muted); white-space: nowrap; }
+
+.grid-cfg-roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.grid-cfg-role {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px; text-align: left;
+  border-radius: var(--vl-radius-control); border: 1px solid var(--vl-m-line);
+  background: var(--vl-m-wash); color: var(--vl-m-ink); cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+}
+.grid-cfg-role:hover:not(:disabled) { border-color: var(--vl-m-line-strong); background: var(--vl-m-wash-2); }
+.grid-cfg-role:active:not(:disabled) { transform: scale(0.985); }
+.grid-cfg-role.is-on { border-color: var(--vl-m-celadon); background: var(--vl-m-celadon-bg); }
+.grid-cfg-role.is-on:hover:not(:disabled) { background: var(--vl-m-celadon-hover); }
+.grid-cfg-role:focus-visible { outline: 1.5px solid var(--vl-m-celadon); outline-offset: 1px; }
+.grid-cfg-role:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.grid-cfg-chk {
+  width: 15px; height: 15px; border-radius: var(--vl-radius-badge);
+  border: 1.5px solid var(--vl-m-line-strong); display: inline-flex;
+  align-items: center; justify-content: center; flex-shrink: 0;
+  color: var(--vl-m-card-bg); transition: background-color 130ms ease, border-color 130ms ease;
+}
+.grid-cfg-role.is-on .grid-cfg-chk { border-color: var(--vl-m-celadon); background: var(--vl-m-celadon); }
+.grid-cfg-role-txt { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.grid-cfg-role-txt b { font-size: 12px; font-weight: 500; color: var(--vl-m-ink); line-height: 1.25; }
+.grid-cfg-role-txt small { font-size: 10.5px; color: var(--vl-m-muted); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.grid-cfg-fold {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%; padding: 0; border: none; background: transparent; cursor: pointer;
+}
+.grid-cfg-fold-act {
+  display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 500;
+  color: var(--vl-m-celadon); white-space: nowrap; flex-shrink: 0;
+}
+.grid-cfg-fold-act svg { transition: transform 160ms ease; }
+.grid-cfg-fold-act.is-open svg { transform: rotate(180deg); }
+.grid-cfg-fold:focus-visible { outline: 1.5px solid var(--vl-m-celadon); outline-offset: 4px; border-radius: var(--vl-radius-badge); }
+
+.grid-cfg-adv { display: flex; flex-direction: column; gap: 14px; padding-top: 4px; }
+.grid-cfg-adv-group { display: flex; flex-direction: column; gap: 8px; }
+.grid-cfg-adv-title { font-size: 11.5px; font-weight: 600; color: var(--vl-m-muted); letter-spacing: 0.02em; }
+
+@media (max-width: 640px) {
+  .grid-cfg-modal > .vl-modal-head { padding: 14px 16px 10px; }
+  .grid-cfg-modal > .vl-modal-scroll { padding: 0 16px 16px; }
+  .grid-cfg-modal > .vl-modal-foot { flex-direction: column; align-items: stretch; padding: 10px 16px 14px; }
+  .grid-cfg-modal > .vl-modal-foot > .vlm-row { justify-content: flex-end; }
+  .grid-cfg-roles,
+  .grid-cfg-kv-grid { grid-template-columns: 1fr; }
+  .grid-cfg-input { height: 38px; }
+  .grid-cfg-unit { height: 34px; }
+  .grid-cfg-role { padding: 10px 11px; }
+}
