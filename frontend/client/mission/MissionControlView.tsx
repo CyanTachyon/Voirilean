@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { ArrowLeft, BarChart3, Bot, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, Clock, History, LayoutGrid, List, Monitor, MoreHorizontal, Play, Plus, Search, Server, SlidersHorizontal, User, X, XCircle } from "lucide-react";
 import { fetchAgentRunsPage, fetchOperationsHistory } from "../api";
 import { canCancelJob as canUserCancelJob, CARD_KIND_LABELS, FORMAL_JOB_KINDS, isActiveJobState, isProjectAdmin, isQueuedJobState, jobDisplayStateLabel, jobKindShortLabel, jobStateMineralTone, patchJobProgressRow } from "../domain";
@@ -663,6 +663,7 @@ export function MissionControlView({
   const getUnifiedItemId = useCallback((it: UnifiedItem) => it.key, []);
   const getUnifiedOutcomeKey = useCallback((it: UnifiedItem) => (it.kind === "claim" ? it.claim.sessionId : null), []);
   const getUnifiedFlightLabel = useCallback((it: UnifiedItem) => (it.kind === "claim" ? it.claim.cardCode : it.agentRun.targetCardCode || "Agent"), []);
+  const hasUnifiedProgressBar = useCallback((it: UnifiedItem) => it.kind === "claim" && it.activeJobs.length > 0, []);
   const { mergedItems: visibleUnifiedItems, exitingMap: exitingUnifiedMap } = useExitingCards<UnifiedItem>({
     items: filteredUnifiedItems,
     getId: getUnifiedItemId,
@@ -670,6 +671,7 @@ export function MissionControlView({
     getFlightLabel: getUnifiedFlightLabel,
     outcomes: ops?.recentSessionOutcomes,
     classify: classifySessionOutcome,
+    hasProgressBar: hasUnifiedProgressBar,
     scopeKey: boardScopeKey,
     containerRef: cardsGridRef,
     historyTargetRef: historyBtnRef,
@@ -708,6 +710,9 @@ export function MissionControlView({
       : displayedJob ? resolveExecutionBandTone(displayedJob) : "celadon";
     const flipClass = activeJobs.length > 1 && cursor?.tick ? (cursor.dir === "prev" ? " is-flip-prev" : " is-flip-next") : "";
     const exitSucceeded = exitEntry?.outcome === "succeeded";
+    const exitFilling = exitEntry?.phase === "filling";
+    const showCardOverlay = Boolean(exitEntry && exitEntry.phase !== "filling");
+    const exitFillFromPct = statusMeta.pct != null ? Math.max(0, Math.min(100, statusMeta.pct)) : 35;
     const pctText = exitSucceeded ? "100%" : isQueued ? "排队中" : activeProgress?.fractionText || (statusMeta.pct != null ? formatProgressPercent(statusMeta.pct) : exitEntry ? (exitEntry.outcome === "failed" ? "未通过" : "已中止") : "执行中");
     const chipTone = exitEntry
       ? exitEntry.outcome === "succeeded" ? "jade" : exitEntry.outcome === "failed" ? "cinnabar" : "muted"
@@ -726,7 +731,7 @@ export function MissionControlView({
       : "";
     const completedElapsed = completedBand?.job.durationMs != null ? formatCompactElapsed(completedBand.job.durationMs / 1000) : null;
     const showCompletedSoloBand = Boolean(completedBand && activeJobs.length === 0);
-    const showCompletedFlashOverLive = Boolean(completedBand && completedBand.phase === "flash" && activeJobs.length > 0);
+    const showCompletedFlashOverLive = Boolean(completedBand && (completedBand.phase === "filling" || completedBand.phase === "flash") && activeJobs.length > 0);
     const renderExecBand = (job: OpsJobRow, withFlip: boolean) => (
       <button
         key={withFlip && cursor?.tick ? `${job.id}:${cursor.tick}` : job.id}
@@ -749,17 +754,32 @@ export function MissionControlView({
           <span className="vlm-mono vlm-shrink-0">{formatCompactElapsed(jobActiveSec)}</span>
         </div>
         <div className={`dc-eb-bar${!exitEntry && !isQueued && statusMeta.pct == null ? " is-indeterminate" : ""}`}>
-          <i style={exitSucceeded ? { width: "100%" } : statusMeta.pct != null ? { width: `${statusMeta.pct}%` } : (isQueued || exitEntry) ? { width: "0%" } : undefined} />
+          <i
+            className={exitSucceeded && exitFilling ? "is-fill-to-full" : undefined}
+            style={
+              exitSucceeded
+                ? ({ width: "100%", "--dc-fill-from": `${exitFillFromPct}%` } as CSSProperties)
+                : statusMeta.pct != null
+                  ? { width: `${statusMeta.pct}%` }
+                  : (isQueued || exitEntry)
+                    ? { width: "0%" }
+                    : undefined
+            }
+          />
         </div>
       </button>
     );
-    const renderCompletedBand = (job: OpsJobRow, bandOutcome: "succeeded" | "failed" | "cancelled") => {
+    const renderCompletedBand = (job: OpsJobRow, bandOutcome: "succeeded" | "failed" | "cancelled", bandPhase: "filling" | "flash" | "collapsing") => {
       const bandSucceeded = bandOutcome === "succeeded";
-      const bandPct = bandSucceeded ? 100 : (computeJobStageProgress(job).pct ?? 0);
+      const bandFilling = bandSucceeded && bandPhase === "filling";
+      const prevPct = computeJobStageProgress(job).pct;
+      const fillFromPct = prevPct != null ? Math.max(0, Math.min(100, prevPct)) : 35;
+      const bandPct = bandSucceeded ? 100 : (prevPct ?? 0);
+      const stageText = bandFilling ? (job.activeStepLabel || jobDisplayStateLabel(job.state, job.kind, job.phase)) : completedLabel;
       return (
         <div className={`vlm-stack vlm-gap-xs dc-exec-band ${vlmToneClass(completedTone)} is-completed-flash`} aria-live="polite">
           <div className="vlm-row-between dc-eb-r1">
-            <span className="vlm-trunc dc-eb-stage">{completedLabel}</span>
+            <span className="vlm-trunc dc-eb-stage">{stageText}</span>
             <span className="vlm-mono vlm-shrink-0 dc-eb-pct">{bandSucceeded ? "100%" : formatProgressPercent(bandPct)}</span>
           </div>
           <div className="vlm-row-between dc-eb-r2">
@@ -770,9 +790,12 @@ export function MissionControlView({
             <span className="vlm-mono vlm-shrink-0">{completedElapsed || "刚刚"}</span>
           </div>
           <div className="dc-eb-bar">
-            <i style={{ width: `${bandPct}%` }} />
+            <i
+              className={bandFilling ? "is-fill-to-full" : undefined}
+              style={bandSucceeded ? ({ width: "100%", "--dc-fill-from": `${fillFromPct}%` } as CSSProperties) : { width: `${bandPct}%` }}
+            />
           </div>
-          <BandCompleteOverlay outcome={bandOutcome} label={completedLabel} elapsedText={completedElapsed} />
+          {!bandFilling && <BandCompleteOverlay outcome={bandOutcome} label={completedLabel} elapsedText={completedElapsed} />}
         </div>
       );
     };
@@ -818,10 +841,10 @@ export function MissionControlView({
     ) : null;
     const jobBandNode = showCompletedSoloBand && completedBand ? (
       <div className={`dc-exec-collapse-wrap${completedBand.phase === "collapsing" ? " is-collapsing" : ""}`}>
-        {renderCompletedBand(completedBand.job, completedBand.outcome)}
+        {renderCompletedBand(completedBand.job, completedBand.outcome, completedBand.phase)}
       </div>
     ) : showCompletedFlashOverLive && completedBand ? (
-      renderCompletedBand(completedBand.job, completedBand.outcome)
+      renderCompletedBand(completedBand.job, completedBand.outcome, completedBand.phase)
     ) : displayedJob && activeJobs.length === 1 ? (
       renderExecBand(displayedJob, false)
     ) : displayedJob && activeJobs.length > 1 ? (
@@ -868,7 +891,7 @@ export function MissionControlView({
         <div className="vlm-row-between vlm-gap-sm dc-card-top">
           <div className="vlm-row vlm-gap-sm">
             <span className={`vlm-stamp vlm-mono dc-status-chip ${vlmToneClass(chipTone)}${!exitEntry && statusMeta.ringMode === "queued" ? " is-queued" : ""}`}>
-              <CardStatusRing mode={exitEntry ? (exitSucceeded ? "active" : "progress") : statusMeta.ringMode} pct={exitSucceeded ? 100 : statusMeta.pct} size={13} />
+              <CardStatusRing mode={exitEntry ? (exitSucceeded ? (exitFilling ? "progress" : "active") : "progress") : statusMeta.ringMode} pct={exitSucceeded ? 100 : statusMeta.pct} size={13} />
               <span>{chipLabel}</span>
             </span>
             {c.agentRunId && <span className="vlm-stamp dc-stamp vlm-tone-celadon">托管</span>}
@@ -1002,7 +1025,7 @@ export function MissionControlView({
             )}
           </div>
         </div>
-        {exitEntry && <CardExitOverlay outcome={exitEntry.outcome} compact={denseCards} />}
+        {showCardOverlay && exitEntry && <CardExitOverlay outcome={exitEntry.outcome} compact={denseCards} />}
       </article>
     );
   };

@@ -3,13 +3,15 @@ import { middleTruncate } from "../format";
 import type { OpsJobRow } from "../schema";
 
 export type ExitOutcome = "succeeded" | "failed" | "cancelled";
-export type ExitPhase = "overlay" | "departing";
+export type ExitPhase = "filling" | "overlay" | "departing";
 
+export const EXIT_FILL_MS = 280;
 export const EXIT_OVERLAY_MS = 340;
 export const EXIT_FLIGHT_MS = 380;
 export const EXIT_FAIL_FADE_MS = 280;
 export const EXIT_STAGGER_MS = 70;
 export const MAX_CONCURRENT_FLIGHT_PILLS = 3;
+export const IN_CARD_JOB_FILL_MS = 260;
 export const IN_CARD_JOB_HOLD_MS = 520;
 export const IN_CARD_JOB_COLLAPSE_MS = 260;
 
@@ -23,6 +25,7 @@ export interface RemovedExitCandidate<T> {
 export interface PlannedExitEntry<T> extends RemovedExitCandidate<T> {
   staggerMs: number;
   flyPill: boolean;
+  fillFirst: boolean;
 }
 
 export interface ExitingCardEntry<T> {
@@ -37,7 +40,7 @@ export interface ExitingCardEntry<T> {
 export interface CompletedInCardJob {
   job: OpsJobRow;
   outcome: ExitOutcome;
-  phase: "flash" | "collapsing";
+  phase: "filling" | "flash" | "collapsing";
 }
 
 export function classifySessionOutcome(rawState?: string | null): ExitOutcome | null {
@@ -86,15 +89,18 @@ export function diffRemovedItems<T>(params: {
 export function planExitBatch<T>(
   removed: readonly RemovedExitCandidate<T>[],
   activeFlightCount: number,
+  hasProgressBar?: (item: T) => boolean,
 ): PlannedExitEntry<T>[] {
   let succeededRank = 0;
   return removed.map((entry, idx) => {
     const canFly = entry.outcome === "succeeded" && activeFlightCount + succeededRank < MAX_CONCURRENT_FLIGHT_PILLS;
     if (entry.outcome === "succeeded") succeededRank += 1;
+    const fillFirst = entry.outcome === "succeeded" && (hasProgressBar ? hasProgressBar(entry.item) : false);
     return {
       ...entry,
       staggerMs: idx * EXIT_STAGGER_MS,
       flyPill: canFly,
+      fillFirst,
     };
   });
 }
@@ -266,6 +272,7 @@ export interface UseExitingCardsOptions<T> {
   getFlightLabel: (item: T) => string;
   outcomes?: Record<string, string>;
   classify: (rawState?: string | null) => ExitOutcome | null;
+  hasProgressBar?: (item: T) => boolean;
   scopeKey: string | null;
   containerRef: RefObject<HTMLElement | null>;
   historyTargetRef?: RefObject<HTMLElement | null>;
@@ -279,6 +286,7 @@ export function useExitingCards<T>({
   getFlightLabel,
   outcomes,
   classify,
+  hasProgressBar,
   scopeKey,
   containerRef,
   historyTargetRef,
@@ -357,7 +365,7 @@ export function useExitingCards<T>({
 
     if (removed.length > 0) {
       const activeFlights = activeFlightsRef.current.size + nextExiting.filter(e => e.flyPill).length;
-      const planned = planExitBatch(removed, activeFlights);
+      const planned = planExitBatch(removed, activeFlights, hasProgressBar);
       const reduced = prefersReducedMotion();
 
       if (reduced) {
@@ -367,7 +375,7 @@ export function useExitingCards<T>({
           id: p.id,
           item: p.item,
           outcome: p.outcome,
-          phase: "overlay",
+          phase: p.fillFirst ? "filling" : "overlay",
           flyPill: p.flyPill,
           prevIndex: p.prevIndex,
         }));
@@ -382,6 +390,14 @@ export function useExitingCards<T>({
             clearTimerKey(timersRef.current, p.id);
             if (notifyHit) onHistoryHitRef.current?.();
           };
+
+          const fillDelay = p.fillFirst ? EXIT_FILL_MS : 0;
+          if (p.fillFirst) {
+            const tFill = window.setTimeout(() => {
+              setExiting(curr => curr.map(e => (e.id === p.id && e.phase === "filling" ? { ...e, phase: "overlay" } : e)));
+            }, p.staggerMs + EXIT_FILL_MS);
+            entryTimers.push(tFill);
+          }
 
           const tOverlay = window.setTimeout(() => {
             const container = containerRef.current;
@@ -411,7 +427,7 @@ export function useExitingCards<T>({
               removeWithFlip(p.outcome === "succeeded");
             }, EXIT_FAIL_FADE_MS);
             entryTimers.push(tDepart);
-          }, p.staggerMs + EXIT_OVERLAY_MS);
+          }, p.staggerMs + fillDelay + EXIT_OVERLAY_MS);
 
           entryTimers.push(tOverlay);
           timersRef.current.set(p.id, entryTimers);
@@ -521,7 +537,11 @@ export function useInCardJobCompletion(params: {
           if (next.delete(sid)) dirty = true;
         }
         for (const item of newlyCompleted) {
-          next.set(item.sessionId, { job: item.job, outcome: item.outcome, phase: "flash" });
+          next.set(item.sessionId, {
+            job: item.job,
+            outcome: item.outcome,
+            phase: item.outcome === "succeeded" ? "filling" : "flash",
+          });
           dirty = true;
         }
         return dirty ? next : curr;
@@ -530,6 +550,23 @@ export function useInCardJobCompletion(params: {
 
     for (const item of newlyCompleted) {
       clearTimerKey(timersRef.current, item.sessionId);
+      const fillFirst = item.outcome === "succeeded";
+      const fillDelay = fillFirst ? IN_CARD_JOB_FILL_MS : 0;
+      const entryTimers: number[] = [];
+
+      if (fillFirst) {
+        const tFlash = window.setTimeout(() => {
+          setCompletedMap(m => {
+            const cur = m.get(item.sessionId);
+            if (!cur || cur.job.id !== item.job.id || cur.phase !== "filling") return m;
+            const copy = new Map(m);
+            copy.set(item.sessionId, { ...cur, phase: "flash" });
+            return copy;
+          });
+        }, IN_CARD_JOB_FILL_MS);
+        entryTimers.push(tFlash);
+      }
+
       const tCollapse = window.setTimeout(() => {
         setCompletedMap(m => {
           const cur = m.get(item.sessionId);
@@ -539,7 +576,7 @@ export function useInCardJobCompletion(params: {
           return copy;
         });
         if (item.outcome === "succeeded") onHistoryHitRef.current?.();
-      }, IN_CARD_JOB_HOLD_MS);
+      }, fillDelay + IN_CARD_JOB_HOLD_MS);
 
       const tClear = window.setTimeout(() => {
         setCompletedMap(m => {
@@ -550,9 +587,10 @@ export function useInCardJobCompletion(params: {
           return copy;
         });
         timersRef.current.delete(item.sessionId);
-      }, IN_CARD_JOB_HOLD_MS + IN_CARD_JOB_COLLAPSE_MS);
+      }, fillDelay + IN_CARD_JOB_HOLD_MS + IN_CARD_JOB_COLLAPSE_MS);
 
-      timersRef.current.set(item.sessionId, [tCollapse, tClear]);
+      entryTimers.push(tCollapse, tClear);
+      timersRef.current.set(item.sessionId, entryTimers);
     }
   }, [activeJobsBySession, activeSessionIds, jobOutcomes, scopeKey]);
 

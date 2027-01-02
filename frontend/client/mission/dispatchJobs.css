@@ -75,7 +75,7 @@
   .dj-hover-ops { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dj-bar > i::after, .dj-bar.is-indeterminate > i { animation: none; }
+  .dj-bar > i::after, .dj-bar.is-indeterminate > i, .dj-bar > i.is-fill-to-full { animation: none; }
   .dj-bar > i::after { opacity: 0; }
   .dj-card, .dj-card.is-exiting, .dj-bar > i, .dj-hover-ops { transition: none; }
 }

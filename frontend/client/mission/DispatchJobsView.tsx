@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { Clock, FileText, History, XCircle } from "lucide-react";
 import { ACCEPTANCE_JOB_KINDS, isActiveJobState, isQueuedJobState, jobHistoryLane, jobKindShortLabel, SPLIT_JOB_KINDS } from "../domain";
 import { formatProgressPercent, matchesQuery } from "../format";
@@ -111,12 +111,14 @@ export function DispatchJobsView({
   const jobsScopeKey = loading ? null : `${projectFilter}:${quickFilter}:${normalizedQuery}`;
   const getJobId = useCallback((j: OpsJobRow) => j.id, []);
   const getJobLabel = useCallback((j: OpsJobRow) => j.cardCode || jobKindShortLabel(j.kind), []);
+  const hasJobProgressBar = useCallback(() => true, []);
   const { mergedItems: visibleAccJobs, exitingMap: exitingAccMap } = useExitingCards<OpsJobRow>({
     items: acceptanceJobs,
     getId: getJobId,
     getFlightLabel: getJobLabel,
     outcomes: recentJobOutcomes,
     classify: classifyJobOutcome,
+    hasProgressBar: hasJobProgressBar,
     scopeKey: jobsScopeKey,
     containerRef: accListRef,
     historyTargetRef: historyBtnRef,
@@ -128,6 +130,7 @@ export function DispatchJobsView({
     getFlightLabel: getJobLabel,
     outcomes: recentJobOutcomes,
     classify: classifyJobOutcome,
+    hasProgressBar: hasJobProgressBar,
     scopeKey: jobsScopeKey,
     containerRef: othListRef,
     historyTargetRef: historyBtnRef,
@@ -149,8 +152,12 @@ export function DispatchJobsView({
     const canOpenCard = Boolean(j.cardCode && j.kind.toUpperCase() !== "REBUILD");
     const allowCancel = !exitEntry && canCancelJob(j);
     const selected = activeJobId === j.id;
+    const exitSucceeded = exitEntry?.outcome === "succeeded";
+    const exitFilling = exitEntry?.phase === "filling";
+    const showCardOverlay = Boolean(exitEntry && exitEntry.phase !== "filling");
+    const fillFromPct = stage.pct != null ? Math.max(0, Math.min(100, stage.pct)) : 35;
     const stageLabel = exitEntry
-      ? exitEntry.outcome === "succeeded" ? "已通过" : exitEntry.outcome === "failed" ? "未通过" : "已取消"
+      ? exitFilling ? stage.label : (exitEntry.outcome === "succeeded" ? "已通过" : exitEntry.outcome === "failed" ? "未通过" : "已取消")
       : stage.label;
     const stageTitle = [
       `阶段：${stageLabel}`,
@@ -219,9 +226,20 @@ export function DispatchJobsView({
         </div>
 
         <div className={`dj-bar${isIndeterminate ? " is-indeterminate" : ""}`}>
-          <i style={exitEntry?.outcome === "succeeded" ? { width: "100%" } : (queued || exitEntry) ? { width: "0%" } : stage.pct != null ? { width: `${Math.max(0, Math.min(100, stage.pct))}%` } : undefined} />
+          <i
+            className={exitSucceeded && exitFilling ? "is-fill-to-full" : undefined}
+            style={
+              exitSucceeded
+                ? ({ width: "100%", "--dc-fill-from": `${fillFromPct}%` } as CSSProperties)
+                : (queued || exitEntry)
+                  ? { width: "0%" }
+                  : stage.pct != null
+                    ? { width: `${Math.max(0, Math.min(100, stage.pct))}%` }
+                    : undefined
+            }
+          />
         </div>
-        {exitEntry && <CardExitOverlay outcome={exitEntry.outcome} compact />}
+        {showCardOverlay && exitEntry && <CardExitOverlay outcome={exitEntry.outcome} compact />}
       </article>
     );
   };

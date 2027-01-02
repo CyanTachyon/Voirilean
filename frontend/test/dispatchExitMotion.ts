@@ -4,7 +4,9 @@ import {
   classifyJobOutcome,
   classifySessionOutcome,
   diffRemovedItems,
+  EXIT_FILL_MS,
   EXIT_STAGGER_MS,
+  IN_CARD_JOB_FILL_MS,
   MAX_CONCURRENT_FLIGHT_PILLS,
   mergeVisibleWithExiting,
   planExitBatch,
@@ -158,6 +160,30 @@ assert.equal(
   computeJobStageProgress({ ...baseJob, state: "passed" }).pct,
   100,
   "Passed 1/1 Lake compile still reports 100%",
+);
+
+assert.ok(EXIT_FILL_MS > 0, "EXIT_FILL_MS must be positive so progress bar fills visibly before overlay");
+assert.ok(IN_CARD_JOB_FILL_MS > 0, "IN_CARD_JOB_FILL_MS must be positive so embedded bar fills before checkmark flash");
+
+const plannedFill = planExitBatch(
+  [
+    { id: "withBar", item: { hasBar: true }, outcome: "succeeded" as const, prevIndex: 0 },
+    { id: "noBar", item: { hasBar: false }, outcome: "succeeded" as const, prevIndex: 1 },
+    { id: "failedWithBar", item: { hasBar: true }, outcome: "failed" as const, prevIndex: 2 },
+    { id: "cancelledWithBar", item: { hasBar: true }, outcome: "cancelled" as const, prevIndex: 3 },
+  ],
+  0,
+  x => x.hasBar,
+);
+assert.deepEqual(
+  plannedFill.map(p => [p.id, p.fillFirst]),
+  [
+    ["withBar", true],
+    ["noBar", false],
+    ["failedWithBar", false],
+    ["cancelledWithBar", false],
+  ],
+  "Only succeeded items with a progress bar should run the fill-first phase",
 );
 
 console.log("ALL DISPATCH EXIT MOTION CHECKS PASSED");
