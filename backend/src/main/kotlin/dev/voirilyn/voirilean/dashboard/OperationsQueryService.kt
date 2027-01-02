@@ -7,6 +7,7 @@ import dev.voirilyn.voirilean.jobs.JobAttemptProgressTracker
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.datetime.Clock
+import kotlin.time.Duration.Companion.seconds
 
 data class MonitorWorkloadBundle(
     val nodes: List<WorkerNodeRecord>,
@@ -80,7 +81,9 @@ class OperationsQueryService(
     suspend fun getOperationsSnapshot(
         projectId: ProjectId? = null,
     ): OperationsSnapshot {
-        val nowSec = Clock.System.now().epochSeconds
+        val nowInstant = Clock.System.now()
+        val nowSec = nowInstant.epochSeconds
+        val outcomeSince = nowInstant - 30.seconds
         val activeJobs = jobs.listActiveSummaries()
         val nodes = workerNodes.findByIds(activeJobs.mapNotNull { it.workerNodeId }.distinct())
         val userMap = users.findByIds(activeJobs.mapNotNull { it.userId }.distinct())
@@ -116,6 +119,8 @@ class OperationsQueryService(
             claims = activeClaims,
             readyCards = cards.listReadyCardRows(projectId),
             finishedJobsCount = jobs.countFinished(projectId),
+            recentSessionOutcomes = sessions.listRecentTerminalOutcomes(outcomeSince, projectId),
+            recentJobOutcomes = jobs.listRecentTerminalOutcomes(outcomeSince, projectId),
         )
     }
 

@@ -198,4 +198,22 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
                 )
             }
     }
+
+    suspend fun listRecentTerminalOutcomes(
+        since: Instant,
+        projectId: ProjectId? = null,
+        limit: Int = 64,
+    ): Map<String, String> = query {
+        select(SessionTable.id, SessionTable.state)
+            .where {
+                var cond: Op<Boolean> = (SessionTable.state neq SessionState.ACTIVE) and
+                    SessionTable.endedAt.isNotNull() and
+                    (SessionTable.endedAt greaterEq since)
+                if (projectId != null) cond = cond and (SessionTable.projectId eq projectId)
+                cond
+            }
+            .orderBy(SessionTable.endedAt to SortOrder.DESC, SessionTable.id to SortOrder.DESC)
+            .limit(limit)
+            .associate { row -> row[SessionTable.id].value.value to row[SessionTable.state].name.lowercase() }
+    }
 }

@@ -77,5 +77,5 @@
 @media (prefers-reduced-motion: reduce) {
   .dj-bar > i::after, .dj-bar.is-indeterminate > i { animation: none; }
   .dj-bar > i::after { opacity: 0; }
-  .dj-card, .dj-bar > i, .dj-hover-ops { transition: none; }
+  .dj-card, .dj-card.is-exiting, .dj-bar > i, .dj-hover-ops { transition: none; }
 }

@@ -16,6 +16,9 @@
 .dc-masthead-stats b { color: var(--vl-m-ink); font-weight: 600; }
 .dc-masthead-right { gap: 7px; }
 .dc-action-btn, .dc-cta-btn { height: 30px; padding: 0 11px; }
+.dc-action-btn { transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+.dc-action-btn.is-history-hit { border-color: var(--vl-m-jade); background: var(--vl-m-jade-bg); color: var(--vl-m-jade); transform: scale(1.05); }
+.dc-action-btn.is-history-hit .dc-nav-count { color: var(--vl-m-jade); font-weight: 600; opacity: 1; }
 .dc-cta-btn { padding: 0 12px; }
 .dc-nav-count { font-size: 11px; color: var(--vl-m-muted); }
 .dc-action-btn.is-active .dc-nav-count { color: inherit; opacity: 0.85; }
@@ -55,6 +58,113 @@
 .dc-cards-grid.is-dense .dc-card { padding: 9px 11px 8px; gap: 6px; }
 .dc-card:hover { border-color: var(--vl-m-line-strong); background: var(--dc-card-hover); opacity: 1; }
 .dc-card.is-selected { border-color: var(--vl-m-ink); background: var(--dc-card-hover); }
+
+/* Completion Exit Overlay, Embedded Band Collapse & Flying Pill */
+.dc-card.is-exiting, .dj-card.is-exiting { overflow: hidden; pointer-events: none; transition: border-color 180ms ease, opacity 260ms ease-out, transform 260ms cubic-bezier(0.22, 1, 0.36, 1), filter 260ms ease-out; }
+.dc-card.is-exit-succeeded, .dj-card.is-exit-succeeded { border-color: color-mix(in srgb, var(--vl-m-jade) 72%, transparent); }
+.dc-card.is-exit-failed, .dj-card.is-exit-failed { border-color: color-mix(in srgb, var(--vl-m-cinnabar) 72%, transparent); }
+.dc-card.is-exit-cancelled, .dj-card.is-exit-cancelled { border-color: var(--vl-m-line-strong); }
+.dc-card.is-exiting.is-departing, .dj-card.is-exiting.is-departing { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.96); filter: blur(1.5px); }
+.dc-exit-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  border-radius: inherit;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  backdrop-filter: blur(1.5px);
+  animation: dc-exit-fade 170ms ease-out both;
+}
+.dc-exit-overlay.is-succeeded { background: color-mix(in srgb, var(--vl-m-jade) 24%, var(--vl-m-card-bg) 76%); }
+.dc-exit-overlay.is-failed { background: color-mix(in srgb, var(--vl-m-cinnabar) 21%, var(--vl-m-card-bg) 79%); }
+.dc-exit-overlay.is-cancelled { background: color-mix(in srgb, var(--vl-m-muted) 16%, var(--vl-m-card-bg) 84%); }
+.dc-exit-overlay.is-succeeded::after {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  width: 55%;
+  background: linear-gradient(105deg, transparent 0%, var(--dc-bar-sheen) 50%, transparent 100%);
+  transform: translate3d(-160%, 0, 0);
+  animation: dc-exit-sheen 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.dc-exit-ring { stroke-width: 1.8; transform-origin: 50% 50%; animation: dc-exit-ring-pop 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.dc-exit-overlay.is-succeeded .dc-exit-ring { fill: var(--vl-m-jade-bg); stroke: var(--vl-m-jade); }
+.dc-exit-overlay.is-failed .dc-exit-ring { fill: var(--vl-m-cinnabar-bg); stroke: var(--vl-m-cinnabar); }
+.dc-exit-overlay.is-cancelled .dc-exit-ring { fill: var(--vl-m-wash); stroke: var(--vl-m-muted); }
+.dc-exit-stroke {
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 52;
+  stroke-dashoffset: 52;
+  animation: dc-exit-draw 240ms cubic-bezier(0.22, 1, 0.36, 1) 45ms forwards;
+}
+.dc-exit-overlay.is-succeeded .dc-exit-stroke { stroke: var(--vl-m-jade); }
+.dc-exit-overlay.is-failed .dc-exit-stroke { stroke: var(--vl-m-cinnabar); }
+.dc-exit-overlay.is-cancelled .dc-exit-stroke { stroke: var(--vl-m-muted); }
+.dc-exec-collapse-wrap {
+  max-height: 84px;
+  opacity: 1;
+  overflow: hidden;
+  transition: max-height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, margin-top 240ms ease;
+}
+.dc-exec-collapse-wrap.is-collapsing { max-height: 0; opacity: 0; margin-top: -6px; }
+.dc-exec-band.is-completed-flash { pointer-events: none; }
+.dc-band-complete-ov {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  animation: dc-exit-fade 150ms ease-out both;
+}
+.dc-band-complete-ov.is-succeeded { background: color-mix(in srgb, var(--vl-m-jade) 22%, var(--vl-m-card-bg) 78%); color: var(--vl-m-jade); }
+.dc-band-complete-ov.is-failed { background: color-mix(in srgb, var(--vl-m-cinnabar) 20%, var(--vl-m-card-bg) 80%); color: var(--vl-m-cinnabar); }
+.dc-band-complete-ov.is-cancelled { background: color-mix(in srgb, var(--vl-m-muted) 16%, var(--vl-m-card-bg) 84%); color: var(--vl-m-muted); }
+.dc-band-complete-ov.is-succeeded::after {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  width: 55%;
+  background: linear-gradient(105deg, transparent 0%, var(--dc-bar-sheen) 50%, transparent 100%);
+  transform: translate3d(-160%, 0, 0);
+  animation: dc-exit-sheen 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.dc-band-stroke { stroke-dasharray: 28; stroke-dashoffset: 28; animation: dc-exit-draw 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.dc-flight-pill {
+  position: fixed;
+  z-index: 950;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--vl-m-jade);
+  background: color-mix(in srgb, var(--vl-m-jade) 18%, var(--vl-m-card-bg) 82%);
+  color: var(--vl-m-jade);
+  font-size: 11.5px;
+  font-weight: 600;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  white-space: nowrap;
+  transform: translate3d(-50%, -50%, 0);
+}
+@keyframes dc-exit-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dc-exit-sheen { from { transform: translate3d(-160%, 0, 0); } to { transform: translate3d(260%, 0, 0); } }
+@keyframes dc-exit-ring-pop { from { opacity: 0; transform: scale(0.72); } to { opacity: 1; transform: scale(1); } }
+@keyframes dc-exit-draw { to { stroke-dashoffset: 0; } }
 
 /* Card Header, Status Chip, Stamp & Timer */
 .dc-card-top, .dc-card-mid { position: relative; z-index: 2; }
@@ -154,17 +264,31 @@ button.dc-agent-band:active { transform: scale(0.99); }
 .dc-exec-nav { gap: 2px; font-size: 10.5px; color: var(--vl-m-muted); }
 .dc-exec-nav-btn { width: 18px; height: 18px; padding: 0; border-radius: 4px; color: var(--vl-m-muted); }
 
+/* Unified Managed Agent + Job Step Block */
+.dc-managed-block { display: flex; flex-direction: column; width: 100%; border-radius: 6px; border: 1px solid var(--vl-m-line); overflow: hidden; }
+.dc-managed-block .dc-agent-band,
+.dc-managed-block .dc-exec-band { border-radius: 0; }
+.dc-managed-block .dc-agent-band::before { border-radius: 0; }
+.dc-managed-block > .dc-exec-band,
+.dc-managed-block > .dc-exec-deck,
+.dc-managed-block > .dc-exec-collapse-wrap { border-top: 1px solid var(--vl-m-line); }
+.dc-managed-block > .dc-exec-collapse-wrap { transition: max-height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, border-top-width 220ms ease; }
+.dc-managed-block > .dc-exec-collapse-wrap.is-collapsing { margin-top: 0; border-top-width: 0; }
+.dc-managed-block .dc-exec-pager { padding: 3px 10px 4px 12px; background: var(--vl-m-wash); border-top: 1px solid var(--vl-m-line); }
+
 /* Card Footer & Quiet Empty */
-.dc-card-foot { position: relative; z-index: 2; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--vl-m-line); }
-.dc-foot-left { gap: 10px; }
-.dc-meta-item { font-size: 11.5px; color: var(--vl-m-muted); white-space: nowrap; }
+.dc-card-foot { position: relative; z-index: 2; gap: 8px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--vl-m-line); }
+.dc-foot-left { flex: 0 1 auto; min-width: 0; gap: 10px; }
+.dc-foot-right { flex: 0 1 auto; min-width: 0; justify-content: flex-end; }
+.dc-meta-item { min-width: 0; font-size: 11.5px; color: var(--vl-m-muted); white-space: nowrap; }
 .dc-meta-item > svg { flex-shrink: 0; opacity: 0.85; }
 .dc-meta-item > span { color: var(--vl-m-ink-2); }
-.dc-model-inline { height: 22px; padding: 0 4px; border-radius: 4px; color: var(--vl-m-ink-2); font-size: 11px; font-weight: 500; max-width: 156px; white-space: nowrap; overflow: hidden; transition: background-color 130ms ease, color 130ms ease; }
+.dc-model-inline { flex: 0 1 auto; min-width: 0; height: 22px; padding: 0 4px; border-radius: 4px; color: var(--vl-m-ink-2); font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; transition: background-color 130ms ease, color 130ms ease; }
 button.dc-model-inline:hover { background: var(--vl-m-wash); color: var(--vl-m-ink); }
 .dc-model-inline svg { flex-shrink: 0; opacity: 0.88; }
-.dc-external-text { font-size: 11px; color: var(--vl-m-muted); white-space: nowrap; }
-.dc-icon-op { width: 24px; padding: 0; color: var(--vl-m-muted); }
+.dc-external-text { flex-shrink: 0; font-size: 11px; color: var(--vl-m-muted); white-space: nowrap; }
+.dc-icon-op { flex-shrink: 0; width: 24px; padding: 0; color: var(--vl-m-muted); }
+.dc-card-foot .mission-card-menu-wrap { flex-shrink: 0; }
 .dc-empty { padding: 40px 20px; border-radius: 10px; border: 1px dashed var(--vl-m-line-strong); background: var(--vl-m-card-bg); gap: 10px; font-size: 13px; }
 
 /* Right Sticky READY Rail */
@@ -275,8 +399,11 @@ button.dc-model-inline:hover { background: var(--vl-m-wash); color: var(--vl-m-i
 }
 @media (prefers-reduced-motion: reduce) {
   .dc-ring-breathe, .dc-exec-band.is-flip-next, .dc-exec-band.is-flip-prev,
-  .dc-eb-bar > i::after, .dc-eb-bar.is-indeterminate > i { animation: none; }
-  .dc-eb-bar > i::after { opacity: 0; }
-  .dc-card, .dc-agent-band, .dc-exec-band, .dc-exec-dot-btn,
+  .dc-eb-bar > i::after, .dc-eb-bar.is-indeterminate > i,
+  .dc-exit-overlay, .dc-exit-overlay::after, .dc-exit-ring, .dc-exit-stroke,
+  .dc-band-complete-ov, .dc-band-complete-ov::after, .dc-band-stroke { animation: none; }
+  .dc-eb-bar > i::after, .dc-exit-overlay::after, .dc-band-complete-ov::after { opacity: 0; }
+  .dc-exit-stroke, .dc-band-stroke { stroke-dashoffset: 0; }
+  .dc-card, .dc-action-btn, .dc-exec-collapse-wrap, .dc-agent-band, .dc-exec-band, .dc-exec-dot-btn,
   .dc-exec-dot-btn::after, .dc-rg-chev, .dc-eb-bar > i { transition: none; }
 }

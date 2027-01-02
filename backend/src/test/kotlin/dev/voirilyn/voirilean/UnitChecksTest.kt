@@ -2944,9 +2944,30 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     assertTrue(""""createdAt":1700000123""" in claimJson && """"ownerUserId":1""" in claimJson && """"agentRunId":"run-1"""" in claimJson && """"agentModel":"glm-5.4"""" in claimJson, "ActiveClaimRow serialization: $claimJson")
 
     val readyRow = ReadyCardRow("demo", "P02", "Next Lemma", CardKind.PROOF, "src/Targets/P02.lean", listOf("src/Demo/Impl/P02.lean"), 1, 1700000456L)
-    val opsSnap = OperationsSnapshot(1700000500L, 8, 2, emptyList(), emptyList(), listOf(claimRow), listOf(readyRow), finishedJobsCount = 120L)
+    val opsSnap = OperationsSnapshot(
+        1700000500L,
+        8,
+        2,
+        emptyList(),
+        emptyList(),
+        listOf(claimRow),
+        listOf(readyRow),
+        finishedJobsCount = 120L,
+        recentSessionOutcomes = mapOf("sess-9" to "completed"),
+        recentJobOutcomes = mapOf("job-9" to "passed", "job-8" to "failed"),
+    )
     val opsSnapJson = dataJson.encodeToString(opsSnap)
-    assertTrue(""""activeJobs":[]""" in opsSnapJson && """"finishedJobsCount":120""" in opsSnapJson && """"readyCards":[""" in opsSnapJson && "recentJobs" !in opsSnapJson && "formalRecent" !in opsSnapJson && "ordinaryRecent" !in opsSnapJson, "OperationsSnapshot serialization")
+    assertTrue(
+        """"activeJobs":[]""" in opsSnapJson &&
+            """"finishedJobsCount":120""" in opsSnapJson &&
+            """"readyCards":[""" in opsSnapJson &&
+            """"recentSessionOutcomes":{"sess-9":"completed"}""" in opsSnapJson &&
+            """"recentJobOutcomes":{"job-9":"passed","job-8":"failed"}""" in opsSnapJson &&
+            "recentJobs" !in opsSnapJson &&
+            "formalRecent" !in opsSnapJson &&
+            "ordinaryRecent" !in opsSnapJson,
+        "OperationsSnapshot serialization: $opsSnapJson",
+    )
 
     val runsPage = AgentRunsPageResponse(Slice(42L, 0L, emptyList()), activeCount = 2, totalCount = 42)
     val runsPageJson = dataJson.encodeToString(runsPage)

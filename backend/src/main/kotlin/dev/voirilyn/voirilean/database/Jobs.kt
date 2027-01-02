@@ -380,6 +380,24 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         }.count()
     }
 
+    suspend fun listRecentTerminalOutcomes(
+        since: Instant,
+        projectId: ProjectId? = null,
+        limit: Int = 64,
+    ): Map<String, String> = query {
+        select(JobTable.id, JobTable.state)
+            .where {
+                var cond: Op<Boolean> = (JobTable.state notInList activeStates) and
+                    JobTable.finishedAt.isNotNull() and
+                    (JobTable.finishedAt greaterEq since)
+                if (projectId != null) cond = cond and (JobTable.projectId eq projectId)
+                cond
+            }
+            .orderBy(JobTable.finishedAt to SortOrder.DESC, JobTable.id to SortOrder.DESC)
+            .limit(limit)
+            .associate { row -> row[JobTable.id].value.value to row[JobTable.state].name.lowercase() }
+    }
+
     suspend fun listFinishedSummariesSlice(
         begin: Long = 0L,
         count: Int = 50,

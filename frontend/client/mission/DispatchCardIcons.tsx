@@ -1,6 +1,7 @@
 import { ACCEPTANCE_JOB_KINDS, isQueuedJobState, JOB_PHASE_PROGRESS, jobDisplayStateLabel, jobStateLabel, LAKE_COMPILE_STEP_LABELS, sessionStatusLabel, SPLIT_JOB_KINDS } from "../domain";
 import { computeProgressPercent, durationMs, formatCompactElapsed, formatProgressPercent } from "../format";
 import type { CardKind, OpsJobRow } from "../schema";
+import type { ExitOutcome } from "./dispatchExitMotion";
 
 export { formatCompactElapsed };
 
@@ -310,4 +311,42 @@ export function CardKindGlyph({ kind }: { kind: CardKind }) {
         </svg>
       );
   }
+}
+
+export function CardExitOverlay({ outcome, compact = false }: { outcome: ExitOutcome; compact?: boolean }) {
+  const iconSize = compact ? 52 : 66;
+  return (
+    <div className={`dc-exit-overlay is-${outcome}${compact ? " is-compact" : ""}`} aria-hidden="true">
+      <svg width={iconSize} height={iconSize} viewBox="0 0 56 56" fill="none">
+        <circle className="dc-exit-ring" cx="28" cy="28" r="22" />
+        {outcome === "succeeded" ? (
+          <path className="dc-exit-stroke" d="M17 28.5L24.5 36L39.5 20" />
+        ) : outcome === "failed" ? (
+          <path className="dc-exit-stroke" d="M20 20L36 36M36 20L20 36" />
+        ) : (
+          <path className="dc-exit-stroke" d="M19 28H37" />
+        )}
+      </svg>
+    </div>
+  );
+}
+
+export function BandCompleteOverlay({ outcome, label, elapsedText }: { outcome: ExitOutcome; label: string; elapsedText?: string | null }) {
+  return (
+    <div className={`dc-band-complete-ov is-${outcome}`} aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+        {outcome === "succeeded" ? (
+          <path className="dc-band-stroke" d="M4 10.5l4 4 8-8.5" />
+        ) : outcome === "failed" ? (
+          <path className="dc-band-stroke" d="M5.5 5.5l9 9M14.5 5.5l-9 9" />
+        ) : (
+          <path className="dc-band-stroke" d="M5 10h10" />
+        )}
+      </svg>
+      <span className="vlm-trunc">
+        {label}
+        {elapsedText ? ` · ${elapsedText}` : ""}
+      </span>
+    </div>
+  );
 }

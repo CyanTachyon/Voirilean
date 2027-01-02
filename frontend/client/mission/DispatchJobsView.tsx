@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import { Clock, FileText, History, XCircle } from "lucide-react";
 import { ACCEPTANCE_JOB_KINDS, isActiveJobState, isQueuedJobState, jobHistoryLane, jobKindShortLabel, SPLIT_JOB_KINDS } from "../domain";
 import { formatProgressPercent, matchesQuery } from "../format";
 import { SearchInput, VlSelect } from "../FormControls";
 import type { OpsJobRow, ProjectSummary } from "../schema";
-import { computeJobStageProgress, formatCompactElapsed, resolveExecutionBandTone, vlmToneClass } from "./DispatchCardIcons";
+import { CardExitOverlay, computeJobStageProgress, formatCompactElapsed, resolveExecutionBandTone, vlmToneClass } from "./DispatchCardIcons";
+import { classifyJobOutcome, useExitingCards, type ExitingCardEntry } from "./dispatchExitMotion";
 import "./dispatchJobs.css";
 
 type QuickFilter = "all" | "running" | "queued" | "domino";
@@ -25,6 +26,9 @@ export interface DispatchJobsViewProps {
   onOpenJobDetail: (jobId: string, fallbackJob?: OpsJobRow | null) => void;
   onOpenCardDossier: (cardCode: string, projectId?: string) => void;
   onOpenHistory?: () => void;
+  recentJobOutcomes?: Record<string, string>;
+  historyBtnRef?: RefObject<HTMLButtonElement | null>;
+  onHistoryHit?: () => void;
 }
 
 function jobTypeStampTone(kind: string): "ochre" | "plum" | "sage" | "celadon" {
@@ -81,8 +85,13 @@ export function DispatchJobsView({
   onOpenJobDetail,
   onOpenCardDossier,
   onOpenHistory,
+  recentJobOutcomes,
+  historyBtnRef,
+  onHistoryHit,
 }: DispatchJobsViewProps) {
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
+  const accListRef = useRef<HTMLDivElement | null>(null);
+  const othListRef = useRef<HTMLDivElement | null>(null);
   const projectOptions = useMemo(() => [{ value: "", label: "全部项目" }, ...projects.map(p => ({ value: p.id, label: p.id }))], [projects]);
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const { acceptanceJobs, otherJobs } = useMemo(() => {
@@ -99,11 +108,38 @@ export function DispatchJobsView({
     for (const j of filtered) { if (jobHistoryLane(j.kind) === "acceptance") acc.push(j); else oth.push(j); }
     return { acceptanceJobs: sortColumnJobs(acc), otherJobs: sortColumnJobs(oth) };
   }, [activeJobs, projectFilter, quickFilter, normalizedQuery]);
-  const renderActiveJobCard = (j: OpsJobRow) => {
-    const queued = isQueuedJobState(j.state);
-    const active = isActiveJobState(j.state);
+  const jobsScopeKey = loading ? null : `${projectFilter}:${quickFilter}:${normalizedQuery}`;
+  const getJobId = useCallback((j: OpsJobRow) => j.id, []);
+  const getJobLabel = useCallback((j: OpsJobRow) => j.cardCode || jobKindShortLabel(j.kind), []);
+  const { mergedItems: visibleAccJobs, exitingMap: exitingAccMap } = useExitingCards<OpsJobRow>({
+    items: acceptanceJobs,
+    getId: getJobId,
+    getFlightLabel: getJobLabel,
+    outcomes: recentJobOutcomes,
+    classify: classifyJobOutcome,
+    scopeKey: jobsScopeKey,
+    containerRef: accListRef,
+    historyTargetRef: historyBtnRef,
+    onHistoryHit,
+  });
+  const { mergedItems: visibleOtherJobs, exitingMap: exitingOtherMap } = useExitingCards<OpsJobRow>({
+    items: otherJobs,
+    getId: getJobId,
+    getFlightLabel: getJobLabel,
+    outcomes: recentJobOutcomes,
+    classify: classifyJobOutcome,
+    scopeKey: jobsScopeKey,
+    containerRef: othListRef,
+    historyTargetRef: historyBtnRef,
+    onHistoryHit,
+  });
+  const renderActiveJobCard = (j: OpsJobRow, exitEntry?: ExitingCardEntry<OpsJobRow>) => {
+    const queued = !exitEntry && isQueuedJobState(j.state);
+    const active = !exitEntry && isActiveJobState(j.state);
     const stage = computeJobStageProgress(j, { handleQueued: true });
-    const tone = resolveExecutionBandTone(j);
+    const tone = exitEntry
+      ? exitEntry.outcome === "succeeded" ? "jade" : exitEntry.outcome === "failed" ? "cinnabar" : "muted"
+      : resolveExecutionBandTone(j);
     const typeTone = jobTypeStampTone(j.kind);
     const totalSec = Math.max(0, liveNowSec - j.createdAt);
     const stageStart = queued ? j.createdAt : (j.activeStepStartedAt ?? j.startedAt ?? j.createdAt);
@@ -111,18 +147,22 @@ export function DispatchJobsView({
     const hasExactStageStart = queued || j.activeStepStartedAt != null;
     const isIndeterminate = active && !queued && stage.pct == null;
     const canOpenCard = Boolean(j.cardCode && j.kind.toUpperCase() !== "REBUILD");
-    const allowCancel = canCancelJob(j);
+    const allowCancel = !exitEntry && canCancelJob(j);
     const selected = activeJobId === j.id;
+    const stageLabel = exitEntry
+      ? exitEntry.outcome === "succeeded" ? "已通过" : exitEntry.outcome === "failed" ? "未通过" : "已取消"
+      : stage.label;
     const stageTitle = [
-      `阶段：${stage.label}`,
+      `阶段：${stageLabel}`,
       stage.countText ? `进度：${stage.countText}` : null,
       j.workerNodeName ? `节点：${j.workerNodeName}` : null,
       hasExactStageStart ? `当前阶段已耗时 ${formatCompactElapsed(stageSec)}` : `未收到步骤开始时间戳，暂以${j.startedAt != null ? "作业启动" : "入队"}时间起算`,
     ]
       .filter(Boolean)
       .join(" · ");
+    const cardExitCls = exitEntry ? ` is-exiting is-exit-${exitEntry.outcome}${exitEntry.phase === "departing" ? " is-departing" : ""}` : "";
     return (
-      <article key={j.id} className={`vlm-card vlm-stack vlm-gap-sm dj-card ${vlmToneClass(tone)}${queued ? " is-queued" : ""}${selected ? " is-selected" : ""}`}>
+      <article key={j.id} data-exit-key={j.id} className={`vlm-card vlm-stack vlm-gap-sm dj-card ${vlmToneClass(tone)}${queued ? " is-queued" : ""}${selected ? " is-selected" : ""}${cardExitCls}`}>
         <div className="vlm-row-between">
           <div className="vlm-row vlm-gap-xs">
             <span className="vlm-trunc vlm-mono dj-proj" title={j.projectId}>{j.projectId}</span>
@@ -169,26 +209,35 @@ export function DispatchJobsView({
 
         <div className="vlm-row-between">
           <span className="vlm-stamp dj-stage-pill" title={stageTitle}>
-            <span className="vlm-trunc">{stage.label}</span>
+            <span className="vlm-trunc">{stageLabel}</span>
             <i className="dj-stage-sep" aria-hidden="true" />
             <span className="vlm-mono vlm-shrink-0 dj-stage-time">{formatCompactElapsed(stageSec)}</span>
           </span>
-          {stage.pct != null && (
-            <span className="vlm-mono vlm-shrink-0 dj-pct" title={stage.countText || undefined}>{formatProgressPercent(stage.pct)}</span>
+          {(exitEntry?.outcome === "succeeded" || stage.pct != null) && (
+            <span className="vlm-mono vlm-shrink-0 dj-pct" title={exitEntry ? undefined : stage.countText || undefined}>{exitEntry?.outcome === "succeeded" ? "100%" : formatProgressPercent(stage.pct!)}</span>
           )}
         </div>
 
         <div className={`dj-bar${isIndeterminate ? " is-indeterminate" : ""}`}>
-          <i style={queued ? { width: "0%" } : stage.pct != null ? { width: `${Math.max(0, Math.min(100, stage.pct))}%` } : undefined} />
+          <i style={exitEntry?.outcome === "succeeded" ? { width: "100%" } : queued ? { width: "0%" } : stage.pct != null ? { width: `${Math.max(0, Math.min(100, stage.pct))}%` } : { width: "0%" }} />
         </div>
+        {exitEntry && <CardExitOverlay outcome={exitEntry.outcome} compact />}
       </article>
     );
   };
-  const renderColumn = (title: string, badgeTone: "ochre" | "celadon", activeRows: OpsJobRow[], emptyText: string) => (
+  const renderColumn = (
+    title: string,
+    badgeTone: "ochre" | "celadon",
+    liveCount: number,
+    activeRows: OpsJobRow[],
+    exitingMap: Map<string, ExitingCardEntry<OpsJobRow>>,
+    listRef: RefObject<HTMLDivElement | null>,
+    emptyText: string,
+  ) => (
     <section className="vlm-stack vlm-gap-md dj-col" aria-label={`${title}作业`}>
       <div className="vlm-row dj-col-head">
         <span className="dj-col-title">{title}</span>
-        <span className={`vlm-stamp vlm-mono dj-count ${vlmToneClass(badgeTone)}`}>{activeRows.length.toLocaleString()}</span>
+        <span className={`vlm-stamp vlm-mono dj-count ${vlmToneClass(badgeTone)}`}>{liveCount.toLocaleString()}</span>
       </div>
 
       {loading ? (
@@ -204,7 +253,7 @@ export function DispatchJobsView({
           )}
         </div>
       ) : (
-        <div className="vlm-stack dj-col-list">{activeRows.map(renderActiveJobCard)}</div>
+        <div ref={listRef} className="vlm-stack dj-col-list">{activeRows.map(row => renderActiveJobCard(row, exitingMap.get(row.id)))}</div>
       )}
     </section>
   );
@@ -232,8 +281,8 @@ export function DispatchJobsView({
       </div>
 
       <div className="dj-grid">
-        {renderColumn("验收", "ochre", acceptanceJobs, "暂无进行中的验收作业")}
-        {renderColumn("诊断与检查", "celadon", otherJobs, "暂无进行中的诊断与检查作业")}
+        {renderColumn("验收", "ochre", acceptanceJobs.length, visibleAccJobs, exitingAccMap, accListRef, "暂无进行中的验收作业")}
+        {renderColumn("诊断与检查", "celadon", otherJobs.length, visibleOtherJobs, exitingOtherMap, othListRef, "暂无进行中的诊断与检查作业")}
       </div>
     </div>
   );

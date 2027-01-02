@@ -536,6 +536,8 @@ export interface OperationsSnapshot {
   claims: ActiveClaimRow[];
   readyCards: ReadyCardRow[];
   finishedJobsCount: number;
+  recentSessionOutcomes?: Record<string, string>;
+  recentJobOutcomes?: Record<string, string>;
 }
 
 export interface MonitorPoint {

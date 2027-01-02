@@ -11,7 +11,8 @@ import { InlineMathText } from "../RenderedMathView";
 import type { ActiveClaimRow, AgentRunStepSseEvent, AgentRunSummary, CardKind, JobProgressSseEvent, OperationsSnapshot, OpsJobRow, ProjectSummary, ReadyCardRow, UserProfile } from "../schema";
 import { useSseResource } from "../useSseEvents";
 import { agentRunElapsedSec, agentStatusBadge, applyAgentRunStep, formatAgentStopReason, isAgentRunActive, roundOutcomeMeta, totalRunTokens, type ResumeAgentTarget } from "./AgentRunDrawer";
-import { CardKindGlyph, CardStatusRing, computeJobStageProgress, computeJobTimingSegments, formatCompactElapsed, formatModelShort, inferModelFamily, JobStageBar, MODEL_FAMILY_LABELS, ModelBrandIcon, resolveDispatchCardStatus, resolveExecutionBandTone, vlmToneClass, type DispatchCardStatusMeta, type ModelFamily } from "./DispatchCardIcons";
+import { BandCompleteOverlay, CardExitOverlay, CardKindGlyph, CardStatusRing, computeJobStageProgress, computeJobTimingSegments, formatCompactElapsed, formatModelShort, inferModelFamily, JobStageBar, MODEL_FAMILY_LABELS, ModelBrandIcon, resolveDispatchCardStatus, resolveExecutionBandTone, vlmToneClass, type DispatchCardStatusMeta, type ModelFamily } from "./DispatchCardIcons";
+import { classifySessionOutcome, useExitingCards, useInCardJobCompletion } from "./dispatchExitMotion";
 import "./dispatchCenter.css";
 import { DispatchJobsView } from "./DispatchJobsView";
 import type { JobDrawerView } from "./JobDetailDrawer";
@@ -260,6 +261,28 @@ export function MissionControlView({
   const [includeFinishedManaged, setIncludeFinishedManaged] = useState(initialAgentsLink);
   const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
+  const historyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cardsGridRef = useRef<HTMLDivElement | null>(null);
+  const historyHitTimerRef = useRef<number | null>(null);
+  const historyHitRafRef = useRef<number | null>(null);
+  const [historyHit, setHistoryHit] = useState(false);
+  const triggerHistoryHit = useCallback(() => {
+    setHistoryHit(false);
+    if (historyHitRafRef.current != null) window.cancelAnimationFrame(historyHitRafRef.current);
+    if (historyHitTimerRef.current != null) window.clearTimeout(historyHitTimerRef.current);
+    historyHitRafRef.current = window.requestAnimationFrame(() => {
+      historyHitRafRef.current = null;
+      setHistoryHit(true);
+      historyHitTimerRef.current = window.setTimeout(() => {
+        setHistoryHit(false);
+        historyHitTimerRef.current = null;
+      }, 420);
+    });
+  }, []);
+  useEffect(() => () => {
+    if (historyHitRafRef.current != null) window.cancelAnimationFrame(historyHitRafRef.current);
+    if (historyHitTimerRef.current != null) window.clearTimeout(historyHitTimerRef.current);
+  }, []);
   // History subview filters
   const [historySub, setHistorySub] = useState<HistorySubFilter>("all");
   const [historyStateFilter, setHistoryStateFilter] = useState<HistoryStateFilter>("all");
@@ -634,8 +657,35 @@ export function MissionControlView({
     setProjectFilter("");
   };
   const projectFilterOptions = useMemo(() => [{ value: "", label: "全部项目" }, ...projects.map(p => ({ value: p.id, label: p.id }))], [projects]);
+  const boardScopeKey = view === "board" && ops
+    ? `${view}:${projectFilter}:${sourceFilter}:${statusFilter}:${providerFilter}:${modelFamilyFilter}:${workerFilter}:${onlyMyAgents}:${includeFinishedManaged}:${sortBy}:${normalizedQuery}:${authVersion}`
+    : null;
+  const getUnifiedItemId = useCallback((it: UnifiedItem) => it.key, []);
+  const getUnifiedOutcomeKey = useCallback((it: UnifiedItem) => (it.kind === "claim" ? it.claim.sessionId : null), []);
+  const getUnifiedFlightLabel = useCallback((it: UnifiedItem) => (it.kind === "claim" ? it.claim.cardCode : it.agentRun.targetCardCode || "Agent"), []);
+  const { mergedItems: visibleUnifiedItems, exitingMap: exitingUnifiedMap } = useExitingCards<UnifiedItem>({
+    items: filteredUnifiedItems,
+    getId: getUnifiedItemId,
+    getOutcomeKey: getUnifiedOutcomeKey,
+    getFlightLabel: getUnifiedFlightLabel,
+    outcomes: ops?.recentSessionOutcomes,
+    classify: classifySessionOutcome,
+    scopeKey: boardScopeKey,
+    containerRef: cardsGridRef,
+    historyTargetRef: historyBtnRef,
+    onHistoryHit: triggerHistoryHit,
+  });
+  const completedBandBySession = useInCardJobCompletion({
+    activeJobsBySession,
+    activeSessionIds: claimSessionIds,
+    jobOutcomes: ops?.recentJobOutcomes,
+    scopeKey: view === "board" && ops ? `${view}:${projectFilter}:${authVersion}` : null,
+    onHistoryHit: triggerHistoryHit,
+  });
   const renderClaimCard = (item: UnifiedClaimItem) => {
     const { claim: c, activeJobs, agentRun, rawModel, providerName, elapsedSec } = item;
+    const exitEntry = exitingUnifiedMap.get(item.key);
+    const completedBand = !exitEntry ? completedBandBySession.get(c.sessionId) : undefined;
     const cursor = cardJobCursor[c.sessionId];
     const jobIdx = activeJobs.length > 0 ? Math.min(cursor?.idx ?? 0, activeJobs.length - 1) : 0;
     const displayedJob = activeJobs[jobIdx] || null;
@@ -653,17 +703,35 @@ export function MissionControlView({
     const canCancelDisplayedJob = displayedJob ? canCancelJob(displayedJob) : false;
     const isAdmin = isProjectAdmin(user, c.projectId);
     const selected = activeSessionId === c.sessionId || (activeJobId != null && activeJobs.some(j => j.id === activeJobId));
-    const bandTone = displayedJob ? resolveExecutionBandTone(displayedJob) : "celadon";
+    const bandTone = exitEntry
+      ? exitEntry.outcome === "succeeded" ? "jade" : exitEntry.outcome === "failed" ? "cinnabar" : "muted"
+      : displayedJob ? resolveExecutionBandTone(displayedJob) : "celadon";
     const flipClass = activeJobs.length > 1 && cursor?.tick ? (cursor.dir === "prev" ? " is-flip-prev" : " is-flip-next") : "";
-    const pctText = isQueued ? "排队中" : activeProgress?.fractionText || (statusMeta.pct != null ? formatProgressPercent(statusMeta.pct) : "执行中");
+    const exitSucceeded = exitEntry?.outcome === "succeeded";
+    const pctText = exitSucceeded ? "100%" : isQueued ? "排队中" : activeProgress?.fractionText || (statusMeta.pct != null ? formatProgressPercent(statusMeta.pct) : exitEntry ? (exitEntry.outcome === "failed" ? "未通过" : "已中止") : "执行中");
+    const chipTone = exitEntry
+      ? exitEntry.outcome === "succeeded" ? "jade" : exitEntry.outcome === "failed" ? "cinnabar" : "muted"
+      : statusMeta.tone;
+    const chipLabel = exitEntry
+      ? exitEntry.outcome === "succeeded" ? "已通过" : exitEntry.outcome === "failed" ? "未通过" : "已中止"
+      : statusMeta.label;
     const rounds = agentRun?.rounds || [];
     const recentDots = rounds.slice(-6);
     const agentElapsed = agentRun ? agentRunElapsedSec(agentRun, liveNowSec) : null;
+    const completedTone = completedBand
+      ? completedBand.outcome === "succeeded" ? "jade" : completedBand.outcome === "failed" ? "cinnabar" : "muted"
+      : "jade";
+    const completedLabel = completedBand
+      ? `${jobKindShortLabel(completedBand.job.kind)}${completedBand.outcome === "succeeded" ? "通过" : completedBand.outcome === "failed" ? "未通过" : "已取消"}`
+      : "";
+    const completedElapsed = completedBand?.job.durationMs != null ? formatCompactElapsed(completedBand.job.durationMs / 1000) : null;
+    const showCompletedSoloBand = Boolean(completedBand && activeJobs.length === 0);
+    const showCompletedFlashOverLive = Boolean(completedBand && completedBand.phase === "flash" && activeJobs.length > 0);
     const renderExecBand = (job: OpsJobRow, withFlip: boolean) => (
       <button
         key={withFlip && cursor?.tick ? `${job.id}:${cursor.tick}` : job.id}
         type="button"
-        className={`vlm-stack vlm-gap-xs dc-exec-band ${vlmToneClass(bandTone)}${isQueued ? " is-queued" : ""}${withFlip ? flipClass : ""}`}
+        className={`vlm-stack vlm-gap-xs dc-exec-band ${vlmToneClass(bandTone)}${isQueued && !exitEntry ? " is-queued" : ""}${withFlip ? flipClass : ""}`}
         title="点击查看作业阶段与实时日志"
         onClick={e => {
           e.stopPropagation();
@@ -680,18 +748,128 @@ export function MissionControlView({
           </span>
           <span className="vlm-mono vlm-shrink-0">{formatCompactElapsed(jobActiveSec)}</span>
         </div>
-        <div className={`dc-eb-bar${!isQueued && statusMeta.pct == null ? " is-indeterminate" : ""}`}>
-          <i style={statusMeta.pct != null ? { width: `${statusMeta.pct}%` } : isQueued ? { width: "0%" } : undefined} />
+        <div className={`dc-eb-bar${!exitEntry && !isQueued && statusMeta.pct == null ? " is-indeterminate" : ""}`}>
+          <i style={exitSucceeded ? { width: "100%" } : statusMeta.pct != null ? { width: `${statusMeta.pct}%` } : isQueued ? { width: "0%" } : { width: "0%" }} />
         </div>
       </button>
     );
+    const renderCompletedBand = (job: OpsJobRow, bandOutcome: "succeeded" | "failed" | "cancelled") => {
+      const bandSucceeded = bandOutcome === "succeeded";
+      const bandPct = bandSucceeded ? 100 : (computeJobStageProgress(job).pct ?? 0);
+      return (
+        <div className={`vlm-stack vlm-gap-xs dc-exec-band ${vlmToneClass(completedTone)} is-completed-flash`} aria-live="polite">
+          <div className="vlm-row-between dc-eb-r1">
+            <span className="vlm-trunc dc-eb-stage">{completedLabel}</span>
+            <span className="vlm-mono vlm-shrink-0 dc-eb-pct">{bandSucceeded ? "100%" : formatProgressPercent(bandPct)}</span>
+          </div>
+          <div className="vlm-row-between dc-eb-r2">
+            <span className="vlm-row vlm-gap-xs vlm-mono dc-eb-node">
+              <Server size={11} />
+              <span className="vlm-trunc">{job.workerNodeName || "执行节点"}</span>
+            </span>
+            <span className="vlm-mono vlm-shrink-0">{completedElapsed || "刚刚"}</span>
+          </div>
+          <div className="dc-eb-bar">
+            <i style={{ width: `${bandPct}%` }} />
+          </div>
+          <BandCompleteOverlay outcome={bandOutcome} label={completedLabel} elapsedText={completedElapsed} />
+        </div>
+      );
+    };
+    const hasManagedAgent = Boolean(c.agentRunId && agentRun);
+    const agentBandNode = hasManagedAgent && agentRun ? (
+      <button
+        type="button"
+        className="vlm-stack vlm-gap-xs dc-agent-band"
+        title="点击打开托管 Agent 实时轨迹与引导"
+        onClick={e => {
+          e.stopPropagation();
+          onOpenAgentRun?.(c.agentRunId!);
+        }}>
+        <div className="vlm-row-between dc-ab-r1">
+          <AgentRunMetrics run={agentRun} className="vlm-row vlm-mono dc-ab-stats" />
+          {rounds.length > 0 && (
+            <div className="vlm-row vlm-gap-xs vlm-shrink-0 vlm-mono dc-ab-rounds">
+              {recentDots.map(r => {
+                const meta = roundOutcomeMeta(r.status);
+                const isLive = r.status === "RUNNING" && isAgentRunActive(agentRun.status);
+                return <i key={r.round} className={`vlm-dot ${isLive ? "vlm-tone-celadon is-pulse" : roundDotToneClass(meta.tone)}`} title={`#${r.round} ${r.cardCode} · ${meta.label}`} />;
+              })}
+              <span>#{rounds[rounds.length - 1]!.round}</span>
+            </div>
+          )}
+        </div>
+        {(agentRun.workerNodeName || agentElapsed != null) && (
+          <div className="vlm-row-between dc-ab-r2">
+            <span className="vlm-row vlm-gap-xs vlm-mono dc-ab-node">
+              {agentRun.workerNodeName ? (
+                <>
+                  <Monitor size={11} />
+                  <span className="vlm-trunc">{agentRun.workerNodeName}</span>
+                </>
+              ) : (
+                <span>托管 Agent</span>
+              )}
+            </span>
+            <span className="vlm-mono vlm-shrink-0">{agentElapsed != null ? `总计 ${formatCompactElapsed(agentElapsed)}` : "实时轨迹 ↗"}</span>
+          </div>
+        )}
+      </button>
+    ) : null;
+    const jobBandNode = showCompletedSoloBand && completedBand ? (
+      <div className={`dc-exec-collapse-wrap${completedBand.phase === "collapsing" ? " is-collapsing" : ""}`}>
+        {renderCompletedBand(completedBand.job, completedBand.outcome)}
+      </div>
+    ) : showCompletedFlashOverLive && completedBand ? (
+      renderCompletedBand(completedBand.job, completedBand.outcome)
+    ) : displayedJob && activeJobs.length === 1 ? (
+      renderExecBand(displayedJob, false)
+    ) : displayedJob && activeJobs.length > 1 ? (
+      <div className="dc-exec-deck">
+        <div className="dc-exec-stage">{renderExecBand(displayedJob, true)}</div>
+        <div className="vlm-row-between dc-exec-pager" onClick={e => e.stopPropagation()}>
+          <div className="vlm-row-wrap vlm-gap-xs" role="tablist" aria-label="切换本卡并发作业">
+            {activeJobs.map((j, i) => {
+              const jTone = resolveExecutionBandTone(j);
+              return (
+                <button
+                  key={j.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={i === jobIdx}
+                  aria-label={`作业 ${i + 1}: ${jobKindShortLabel(j.kind)} · ${jobDisplayStateLabel(j.state, j.kind, j.phase)}`}
+                  title={`${jobKindShortLabel(j.kind)} · ${jobDisplayStateLabel(j.state, j.kind, j.phase)}`}
+                  className={`dc-exec-dot-btn ${vlmToneClass(jTone)}${i === jobIdx ? " is-active" : ""}`}
+                  onClick={() => {
+                    if (i === jobIdx) return;
+                    stepCardJob(c.sessionId, activeJobs.length, i, i > jobIdx ? "next" : "prev");
+                  }}
+                />
+              );
+            })}
+          </div>
+          <div className="vlm-row vlm-shrink-0 vlm-mono dc-exec-nav">
+            <button type="button" className="vlm-btn vlm-btn-ghost dc-exec-nav-btn" aria-label="上一个作业" onClick={() => stepCardJob(c.sessionId, activeJobs.length, jobIdx - 1, "prev")}>
+              <ChevronLeft size={12} />
+            </button>
+            <span>
+              {jobIdx + 1}/{activeJobs.length}
+            </span>
+            <button type="button" className="vlm-btn vlm-btn-ghost dc-exec-nav-btn" aria-label="下一个作业" onClick={() => stepCardJob(c.sessionId, activeJobs.length, jobIdx + 1, "next")}>
+              <ChevronRight size={12} />
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+    const cardExitCls = exitEntry ? ` is-exiting is-exit-${exitEntry.outcome}${exitEntry.phase === "departing" ? " is-departing" : ""}` : "";
     return (
-      <article key={item.key} className={`vlm-card vlm-stack dc-card${selected ? " is-selected" : ""}${openMenuKey === item.key ? " is-menu-open" : ""}`}>
+      <article key={item.key} data-exit-key={item.key} className={`vlm-card vlm-stack dc-card${selected ? " is-selected" : ""}${openMenuKey === item.key ? " is-menu-open" : ""}${cardExitCls}`}>
         <div className="vlm-row-between vlm-gap-sm dc-card-top">
           <div className="vlm-row vlm-gap-sm">
-            <span className={`vlm-stamp vlm-mono dc-status-chip ${vlmToneClass(statusMeta.tone)}${statusMeta.ringMode === "queued" ? " is-queued" : ""}`}>
-              <CardStatusRing mode={statusMeta.ringMode} pct={statusMeta.pct} size={13} />
-              <span>{statusMeta.label}</span>
+            <span className={`vlm-stamp vlm-mono dc-status-chip ${vlmToneClass(chipTone)}${!exitEntry && statusMeta.ringMode === "queued" ? " is-queued" : ""}`}>
+              <CardStatusRing mode={exitEntry ? (exitSucceeded ? "active" : "progress") : statusMeta.ringMode} pct={exitSucceeded ? 100 : statusMeta.pct} size={13} />
+              <span>{chipLabel}</span>
             </span>
             {c.agentRunId && <span className="vlm-stamp dc-stamp vlm-tone-celadon">托管</span>}
           </div>
@@ -710,103 +888,34 @@ export function MissionControlView({
           <button type="button" className="vl-card-title-btn vl-stretched-trigger dc-card-code vlm-mono" onClick={() => onOpenCardDossier(c.cardCode, c.projectId)}>
             <span className="vl-truncate-text" title={`${c.projectId}:${c.cardCode}`}>{middleTruncate(c.cardCode, denseCards ? 26 : 34)}</span>
           </button>
-          {!denseCards && !displayedJob && (
+          {!denseCards && !displayedJob && !showCompletedSoloBand && (
             <div className="vlm-trunc dc-card-desc" title={c.cardTitle}>
               <InlineMathText text={c.cardTitle} />
             </div>
           )}
         </div>
 
-        {c.agentRunId && agentRun && (
-          <button
-            type="button"
-            className="vlm-stack vlm-gap-xs dc-agent-band"
-            title="点击打开托管 Agent 实时轨迹与引导"
-            onClick={e => {
-              e.stopPropagation();
-              onOpenAgentRun?.(c.agentRunId!);
-            }}>
-            <div className="vlm-row-between dc-ab-r1">
-              <AgentRunMetrics run={agentRun} className="vlm-row vlm-mono dc-ab-stats" />
-              {rounds.length > 0 && (
-                <div className="vlm-row vlm-gap-xs vlm-shrink-0 vlm-mono dc-ab-rounds">
-                  {recentDots.map(r => {
-                    const meta = roundOutcomeMeta(r.status);
-                    const isLive = r.status === "RUNNING" && isAgentRunActive(agentRun.status);
-                    return <i key={r.round} className={`vlm-dot ${isLive ? "vlm-tone-celadon is-pulse" : roundDotToneClass(meta.tone)}`} title={`#${r.round} ${r.cardCode} · ${meta.label}`} />;
-                  })}
-                  <span>#{rounds[rounds.length - 1]!.round}</span>
-                </div>
-              )}
-            </div>
-            {(agentRun.workerNodeName || agentElapsed != null) && (
-              <div className="vlm-row-between dc-ab-r2">
-                <span className="vlm-row vlm-gap-xs vlm-mono dc-ab-node">
-                  {agentRun.workerNodeName ? (
-                    <>
-                      <Monitor size={11} />
-                      <span className="vlm-trunc">{agentRun.workerNodeName}</span>
-                    </>
-                  ) : (
-                    <span>托管 Agent</span>
-                  )}
-                </span>
-                <span className="vlm-mono vlm-shrink-0">{agentElapsed != null ? `总计 ${formatCompactElapsed(agentElapsed)}` : "实时轨迹 ↗"}</span>
-              </div>
-            )}
-          </button>
-        )}
-
-        {displayedJob && activeJobs.length === 1 && renderExecBand(displayedJob, false)}
-
-        {displayedJob && activeJobs.length > 1 && (
-          <div className="dc-exec-deck">
-            <div className="dc-exec-stage">{renderExecBand(displayedJob, true)}</div>
-            <div className="vlm-row-between dc-exec-pager" onClick={e => e.stopPropagation()}>
-              <div className="vlm-row-wrap vlm-gap-xs" role="tablist" aria-label="切换本卡并发作业">
-                {activeJobs.map((j, i) => {
-                  const jTone = resolveExecutionBandTone(j);
-                  return (
-                    <button
-                      key={j.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={i === jobIdx}
-                      aria-label={`作业 ${i + 1}: ${jobKindShortLabel(j.kind)} · ${jobDisplayStateLabel(j.state, j.kind, j.phase)}`}
-                      title={`${jobKindShortLabel(j.kind)} · ${jobDisplayStateLabel(j.state, j.kind, j.phase)}`}
-                      className={`dc-exec-dot-btn ${vlmToneClass(jTone)}${i === jobIdx ? " is-active" : ""}`}
-                      onClick={() => {
-                        if (i === jobIdx) return;
-                        stepCardJob(c.sessionId, activeJobs.length, i, i > jobIdx ? "next" : "prev");
-                      }}
-                    />
-                  );
-                })}
-              </div>
-              <div className="vlm-row vlm-shrink-0 vlm-mono dc-exec-nav">
-                <button type="button" className="vlm-btn vlm-btn-ghost dc-exec-nav-btn" aria-label="上一个作业" onClick={() => stepCardJob(c.sessionId, activeJobs.length, jobIdx - 1, "prev")}>
-                  <ChevronLeft size={12} />
-                </button>
-                <span>
-                  {jobIdx + 1}/{activeJobs.length}
-                </span>
-                <button type="button" className="vlm-btn vlm-btn-ghost dc-exec-nav-btn" aria-label="下一个作业" onClick={() => stepCardJob(c.sessionId, activeJobs.length, jobIdx + 1, "next")}>
-                  <ChevronRight size={12} />
-                </button>
-              </div>
-            </div>
+        {agentBandNode && jobBandNode ? (
+          <div className="dc-managed-block">
+            {agentBandNode}
+            {jobBandNode}
           </div>
+        ) : (
+          <>
+            {agentBandNode}
+            {jobBandNode}
+          </>
         )}
 
         <div className="vlm-row-between dc-card-foot">
-          <div className="vlm-row vlm-flex-1 dc-foot-left">
+          <div className="vlm-row dc-foot-left">
             <span className="vlm-row vlm-gap-xs dc-meta-item" title={`提供者：${providerName} · 会话 ${c.sessionId.slice(0, 8)}`}>
               <User size={12} />
               <span className="vlm-trunc">{providerName}</span>
             </span>
           </div>
 
-          <div className="vlm-row vlm-gap-xs vlm-shrink-0">
+          <div className="vlm-row vlm-gap-xs dc-foot-right">
             {c.agentRunId ? (
               <button
                 type="button"
@@ -893,6 +1002,7 @@ export function MissionControlView({
             )}
           </div>
         </div>
+        {exitEntry && <CardExitOverlay outcome={exitEntry.outcome} compact={denseCards} />}
       </article>
     );
   };
@@ -906,7 +1016,7 @@ export function MissionControlView({
     const showReason = Boolean(run.stopReason && !(run.status === "COMPLETED" && run.stopReason === "completed"));
     const statusTone = run.status === "FAILED" ? "cinnabar" : run.status === "COMPLETED" ? "jade" : isRunning ? "celadon" : "muted";
     return (
-      <article key={item.key} className={`vlm-card vlm-stack dc-card${isWaiting ? " is-waiting" : ""}${isFinished ? " is-finished" : ""}`}>
+      <article key={item.key} data-exit-key={item.key} className={`vlm-card vlm-stack dc-card${isWaiting ? " is-waiting" : ""}${isFinished ? " is-finished" : ""}`}>
         <div className="vlm-row-between vlm-gap-sm dc-card-top">
           <div className="vlm-row vlm-gap-sm">
             <span className={`vlm-stamp vlm-mono dc-status-chip ${vlmToneClass(statusTone)}`}>
@@ -977,7 +1087,7 @@ export function MissionControlView({
         <AgentRunMetrics run={run} className="dc-agent-metrics vlm-mono" />
 
         <div className="vlm-row-between dc-card-foot">
-          <div className="vlm-row vlm-flex-1 dc-foot-left">
+          <div className="vlm-row dc-foot-left">
             <span className="vlm-row vlm-gap-xs dc-meta-item" title={`提供者：${providerName}`}>
               <User size={12} />
               <span className="vlm-trunc">{providerName}</span>
@@ -990,7 +1100,7 @@ export function MissionControlView({
             )}
           </div>
 
-          <div className="vlm-row vlm-gap-xs vlm-shrink-0">
+          <div className="vlm-row vlm-gap-xs dc-foot-right">
             <span className="vlm-row vlm-gap-xs vlm-mono dc-model-inline" title={`${rawModel || "—"}${run.reasoningEffort ? ` (${run.reasoningEffort})` : ""}`}>
               <ModelBrandIcon model={rawModel} size={12} />
               <span className="vlm-trunc">{formatModelShort(rawModel, run.reasoningEffort)}</span>
@@ -1160,8 +1270,9 @@ export function MissionControlView({
 
           <div className="vlm-row-wrap dc-masthead-right">
             <button
+              ref={historyBtnRef}
               type="button"
-              className={`vlm-btn dc-action-btn${view === "history" ? " is-active" : ""}`}
+              className={`vlm-btn dc-action-btn${view === "history" ? " is-active" : ""}${historyHit ? " is-history-hit" : ""}`}
               onClick={() => setView(v => (v === "history" ? "board" : "history"))}
               title="查看历史作业记录">
               <History size={13} />
@@ -1328,7 +1439,7 @@ export function MissionControlView({
 
             {!ops && !opsError ? (
               <DispatchCardsSkeleton label="正在加载调度中心实时状态…" />
-            ) : filteredUnifiedItems.length === 0 ? (
+            ) : visibleUnifiedItems.length === 0 ? (
               <div className="vlm-empty dc-empty">
                 <span>{normalizedQuery || projectFilter || activeFilterCount > 0 ? "当前筛选条件下暂无匹配的进行中或托管卡片。" : "当前暂无进行中的任务卡片，可从右侧「可领取」队列直接派单。"}</span>
                 {activeFilterCount > 0 ? (
@@ -1340,7 +1451,7 @@ export function MissionControlView({
                 ) : null}
               </div>
             ) : (
-              <div className={`dc-cards-grid${denseCards ? " is-dense" : ""}`}>{filteredUnifiedItems.map(item => (item.kind === "claim" ? renderClaimCard(item) : renderAgentCard(item)))}</div>
+              <div ref={cardsGridRef} className={`dc-cards-grid${denseCards ? " is-dense" : ""}`}>{visibleUnifiedItems.map(item => (item.kind === "claim" ? renderClaimCard(item) : renderAgentCard(item)))}</div>
             )}
 
             {showFinishedManaged && (
@@ -1527,6 +1638,9 @@ export function MissionControlView({
           onOpenJobDetail={(jobId, fallback) => onOpenJobDetail(jobId, "overview", fallback ?? allJobs.find(j => j.id === jobId) ?? null)}
           onOpenCardDossier={onOpenCardDossier}
           onOpenHistory={() => setView("history")}
+          recentJobOutcomes={ops?.recentJobOutcomes}
+          historyBtnRef={historyBtnRef}
+          onHistoryHit={triggerHistoryHit}
         />
       )}
 

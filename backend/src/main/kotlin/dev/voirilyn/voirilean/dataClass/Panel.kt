@@ -184,6 +184,8 @@ data class OperationsSnapshot(
     val claims: List<ActiveClaimRow>,
     val readyCards: List<ReadyCardRow> = emptyList(),
     val finishedJobsCount: Long = 0L,
+    val recentSessionOutcomes: Map<String, String> = emptyMap(),
+    val recentJobOutcomes: Map<String, String> = emptyMap(),
 )
 
 @Serializable
