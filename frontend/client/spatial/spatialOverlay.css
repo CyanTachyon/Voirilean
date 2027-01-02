@@ -1,0 +1,327 @@
+/* === Spatial Main Visual Overlay Styles (Day Topography / Night Cosmos, Landing & Bottom Telemetry) === */
+:root, [data-theme="dark"] { --vl-spatial-bg: oklch(0.125 0.004 260); }
+
+[data-theme="light"] { --vl-spatial-bg: oklch(0.982 0.002 250); }
+
+html:has(.vl-shell.is-spatial) { background: var(--vl-spatial-bg); color-scheme: inherit; }
+
+.vl-shell.is-spatial { background: var(--vl-spatial-bg); }
+
+.vl-spatial-fallback { width: 100%; height: 100dvh; background: var(--vl-spatial-bg); }
+
+.dot-ink { background: var(--text-1); opacity: 0.72; }
+
+/* Theme toggle animated icon swap */
+.vl-theme-toggle-btn { position: relative; overflow: hidden; }
+.vl-theme-icon-slot { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; }
+.vl-theme-icon {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: scale(0.25);
+  filter: blur(4px);
+  transition:
+    opacity 260ms cubic-bezier(0.2, 0, 0, 1),
+    transform 260ms cubic-bezier(0.2, 0, 0, 1),
+    filter 260ms cubic-bezier(0.2, 0, 0, 1);
+  pointer-events: none;
+}
+.vl-theme-icon.is-visible { opacity: 1; transform: scale(1); filter: blur(0px); }
+
+/* Living Minimalist Landing Overlay — Guofeng ink-thread rubber-band lift */
+@property --lift { syntax: "<number>"; inherits: true; initial-value: 0; }
+
+.vl-landing {
+  --lift: 0;
+  position: fixed;
+  inset: 0;
+  z-index: 36;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    --lift 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 420ms;
+}
+.vl-landing[data-phase="drag"] { transition: none; }
+.vl-landing[data-phase="commit"] { transition: --lift 420ms cubic-bezier(0.5, 0, 0.2, 1), opacity 420ms cubic-bezier(0.5, 0, 0.2, 1), visibility 0s linear 420ms; }
+.vl-landing.is-active { pointer-events: auto; opacity: 1; visibility: visible; transition: --lift 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s; }
+.vl-landing.is-active[data-phase="drag"] { transition: none; }
+.vl-landing.is-dismissed { pointer-events: none; opacity: 0; visibility: hidden; transition: opacity 420ms cubic-bezier(0.5, 0, 0.2, 1), visibility 0s linear 420ms; }
+.vl-landing-veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: calc(1 - var(--lift) * 0.85);
+  background:
+    radial-gradient(
+      ellipse 52% 58% at 14% 78%,
+      color-mix(in oklab, var(--vl-spatial-bg) 95%, transparent) 0%,
+      color-mix(in oklab, var(--vl-spatial-bg) 78%, transparent) 44%,
+      color-mix(in oklab, var(--vl-spatial-bg) 24%, transparent) 72%,
+      transparent 100%
+    ),
+    linear-gradient(
+      to right,
+      color-mix(in oklab, var(--vl-spatial-bg) 88%, transparent) 0%,
+      color-mix(in oklab, var(--vl-spatial-bg) 52%, transparent) 26%,
+      transparent 44%
+    );
+}
+.vl-landing.is-dismissed .vl-landing-veil { opacity: 0; transition: opacity 420ms cubic-bezier(0.5, 0, 0.2, 1); }
+.vl-landing-content {
+  position: absolute;
+  left: clamp(24px, 4vw, 56px);
+  bottom: clamp(56px, 9.5vh, 96px);
+  max-width: min(416px, calc(100vw - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  pointer-events: none;
+  transform: translateY(calc(var(--lift) * -54px)) scale(calc(1 - var(--lift) * 0.02));
+  opacity: calc(1 - var(--lift) * 0.55);
+  will-change: transform, opacity;
+}
+.vl-landing.is-dismissed .vl-landing-content { transform: translateY(-64px) scale(0.975); opacity: 0; transition: transform 420ms cubic-bezier(0.5, 0, 0.2, 1), opacity 340ms ease-out; }
+.vl-landing.is-active .vl-landing-content { pointer-events: auto; }
+.vl-landing-eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; font-weight: 500; letter-spacing: 0.08em; color: var(--text-2); }
+.vl-landing-dot-sep { color: var(--text-3); }
+.vl-landing-title { margin: 0; font-size: clamp(28px, 3.25vw, 40px); font-weight: 600; line-height: 1.14; letter-spacing: -0.032em; color: var(--text-1); text-wrap: balance; }
+.vl-landing-sub { margin: 0; max-width: 372px; font-size: 14px; line-height: 1.65; color: var(--text-2); text-wrap: pretty; }
+.vl-landing-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, auto));
+  gap: 12px 22px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  width: fit-content;
+  max-width: 100%;
+}
+.vl-landing-metric { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.vl-landing-metric-label { font-size: 11px; font-weight: 500; color: var(--text-3); white-space: nowrap; }
+.vl-landing-metric-val { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; color: var(--text-1); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vl-landing-metric-sub { font-size: 12px; font-weight: 400; color: var(--text-3); margin-left: 2px; }
+.vl-landing-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 2px; }
+.vl-landing-cta { height: 38px; padding: 0 18px; font-size: 13px; background: var(--vl-m-cta-bg); box-shadow: var(--shadow-glass); }
+.vl-landing-cta:hover:not(:disabled) { background: var(--vl-m-cta-hover); }
+.vl-landing-secondary {
+  height: 38px;
+  padding: 0 18px;
+  font-size: 13px;
+  background: var(--glass);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border-color: var(--border-strong);
+}
+.vl-landing-secondary:hover:not(:disabled) { background: var(--glass-strong); border-color: var(--text-2); }
+.vl-landing-cue {
+  position: absolute;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 14px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    opacity 240ms ease,
+    transform 320ms cubic-bezier(0.5, 0, 0.2, 1);
+}
+.vl-landing-cue:focus-visible { outline: 1.5px solid var(--dot-completed); outline-offset: 4px; border-radius: 8px; }
+@keyframes vl-cue-breathe {
+  0%, 100% { transform: translateY(0); opacity: 0.55; }
+  50% { transform: translateY(-3px); opacity: 0.92; }
+}
+.vl-landing-cue-chev {
+  color: color-mix(in srgb, var(--dot-completed) calc(var(--lift) * 100%), var(--text-3));
+  animation: vl-cue-breathe 2.4s ease-in-out infinite;
+  transition: color 200ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+}
+.vl-landing[data-phase="drag"] .vl-landing-cue-chev,
+.vl-landing[data-phase="commit"] .vl-landing-cue-chev,
+.vl-landing-cue:hover .vl-landing-cue-chev { animation: none; opacity: 1; transform: translateY(calc(-2px - var(--lift) * 5px)); }
+.vl-landing-cue:hover .vl-landing-cue-chev { color: var(--dot-completed); }
+.vl-landing-cue-thread {
+  position: relative;
+  width: 1.5px;
+  height: 20px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--text-3) 34%, transparent),
+    transparent
+  );
+}
+.vl-landing-cue-thread-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--dot-completed);
+  transform-origin: 50% 100%;
+  transform: scaleY(var(--lift));
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.vl-landing[data-phase="drag"] .vl-landing-cue-thread-fill { transition: none; }
+.vl-landing-cue:hover .vl-landing-cue-thread-fill { transform: scaleY(max(0.28, var(--lift))); }
+.vl-landing.is-dismissed .vl-landing-cue,
+.vl-landing[data-phase="commit"] .vl-landing-cue { opacity: 0; transform: translateX(-50%) translateY(-10px); }
+
+/* Single-Row Bottom Frosted Spatial Telemetry Bar & Frontier Popover */
+@keyframes vl-telemetry-enter {
+  from { opacity: 0; transform: translateX(-50%) translateY(14px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+.vl-telemetry-dock {
+  position: fixed;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 58;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+  animation: vl-telemetry-enter 380ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+}
+.vl-telemetry-dock > * { pointer-events: auto; }
+.vl-telemetry-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 4px 12px;
+  border-radius: var(--vl-radius-pill);
+  font-size: 12px;
+  color: var(--text-2);
+  max-width: 100%;
+  white-space: nowrap;
+}
+.vl-telemetry-seg { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.vl-telemetry-label { color: var(--text-3); font-size: 11.5px; }
+.vl-telemetry-val { color: var(--text-1); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.vl-telemetry-sep { width: 1px; height: 14px; background: var(--border-strong); flex-shrink: 0; }
+.vl-telemetry-proj-title { gap: 8px; }
+.vl-telemetry-proj-title strong { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--text-1); }
+.vl-frontier-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--vl-radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-1);
+  background: transparent;
+  transition: background-color 150ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.vl-frontier-trigger:hover,
+.vl-frontier-trigger.is-open { background: var(--soft-hover); }
+.vl-frontier-trigger:active { transform: scale(0.96); }
+.vl-dot.is-pulsing { animation: vl-frontier-pulse 2.4s ease-in-out infinite; }
+@keyframes vl-frontier-pulse {
+  0%, 100% { opacity: 0.72; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.22); }
+}
+.vl-telemetry-legend { display: inline-flex; align-items: center; gap: 11px; font-size: 11.5px; font-weight: 500; color: var(--text-2); }
+.vl-telemetry-legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.vl-telemetry-actions { display: inline-flex; align-items: center; gap: 2px; }
+.vl-telemetry-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--vl-radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.vl-telemetry-action-btn.vl-telemetry-only-mobile { display: none; }
+.vl-telemetry-action-btn:hover { background: var(--soft-hover); color: var(--text-1); }
+.vl-telemetry-action-btn:active { transform: scale(0.96); }
+
+/* Frontier Cards Popover */
+.vl-frontier-popover {
+  width: min(400px, calc(100vw - 24px));
+  padding: 0;
+  border-radius: var(--vl-radius-card);
+  border-color: var(--vl-m-line-strong);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  animation: vl-frontier-pop 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes vl-frontier-pop {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.vl-frontier-popover-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 13px; border-bottom: 1px solid var(--vl-m-line); }
+.vl-frontier-popover-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-1); }
+.vl-frontier-popover-count { font-size: 11.5px; color: var(--text-3); }
+.vl-frontier-popover-hint { font-size: 11px; color: var(--text-3); }
+.vl-frontier-empty { padding: 18px 12px; text-align: center; font-size: 12.5px; color: var(--text-3); }
+.vl-frontier-list { display: flex; flex-direction: column; gap: 2px; max-height: 276px; overflow-y: auto; padding: 5px; }
+.vl-frontier-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--vl-radius-chip);
+  text-align: left;
+  color: var(--text-1);
+  transition: background-color 130ms ease, transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.vl-frontier-row:hover { background: var(--soft-hover); }
+.vl-frontier-row:active { transform: scale(0.985); }
+.vl-frontier-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.vl-frontier-row-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.vl-frontier-code { font-size: 12px; font-weight: 600; color: var(--text-1); flex-shrink: 0; }
+.vl-frontier-proj { font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vl-frontier-title { font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vl-frontier-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex-shrink: 0; font-size: 10.5px; color: var(--text-3); }
+.vl-frontier-status { color: var(--text-2); font-weight: 500; }
+
+@media (max-width: 1080px) {
+  .vl-telemetry-hide-md { display: none; }
+}
+
+@media (max-width: 768px) {
+  .vl-landing-content { left: 16px; right: 16px; bottom: calc(88px + env(safe-area-inset-bottom)); max-width: none; gap: 12px; }
+  .vl-landing-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; gap: 10px 14px; padding: 12px 0; }
+  .vl-landing-metric-val { font-size: 16px; }
+  .vl-landing-cue { bottom: max(12px, env(safe-area-inset-bottom)); }
+  .vl-telemetry-dock { bottom: calc(72px + env(safe-area-inset-bottom)); width: calc(100vw - 20px); max-width: 440px; }
+  .vl-telemetry-bar { width: 100%; justify-content: space-between; gap: 6px; padding: 4px 10px; height: 38px; }
+  .vl-telemetry-hide-sm { display: none; }
+  .vl-telemetry-action-btn.vl-telemetry-only-mobile { display: inline-flex; }
+  .vl-telemetry-proj-title strong { max-width: 104px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vl-landing,
+  .vl-landing-veil,
+  .vl-landing-content,
+  .vl-landing-cue,
+  .vl-landing-cue-chev,
+  .vl-landing-cue-thread-fill,
+  .vl-telemetry-dock,
+  .vl-theme-icon,
+  .vl-frontier-popover,
+  .vl-dot.is-pulsing { animation: none !important; transition: none !important; }
+}

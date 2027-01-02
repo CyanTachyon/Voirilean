@@ -532,7 +532,7 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
           outputParts.push(highlightCodeBlockHtml(codeBody.replace(/^\r?\n/, ""), codeLang));
         } else {
           context.warnings.add(`环境 ${environment} 使用原文展示。`);
-          outputParts.push(`<details class="tex-fallback"><summary>TeX 原始环境：${escapeHtml(environment)}（点击展开源码）</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
+          outputParts.push(`<details class="tex-fallback"><summary>TeX 原始环境：${escapeHtml(environment)}</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
         }
         index = content.end; continue;
       }
@@ -862,4 +862,57 @@ export function resolveDocumentLink(href: string, currentPath: string): { path: 
   if (!/\.(lean|tex|latex|md|markdown|json|toml|yaml|yml|bib|txt|py|sh)$/i.test(path)) return null;
   const line = fragment && /^(?:L|line-)?\d+$/.test(fragment) ? Number(fragment.replace(/^(L|line-)/, "")) : undefined;
   return { path, ...(line && line > 0 ? { line } : {}) };
+}
+
+export const TAU = Math.PI * 2;
+export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+export function clamp(x: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, x));
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+export function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+export function easeOutCubic(t: number): number {
+  const u = clamp(t, 0, 1);
+  return 1 - (1 - u) * (1 - u) * (1 - u);
+}
+
+export function parseHexRgb(c: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{6})$/i.exec(c.trim());
+  if (!m) return null;
+  const n = parseInt(m[1]!, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+export function hexAlpha(c: string, a: number): string {
+  const rgb = parseHexRgb(c);
+  return rgb ? `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})` : c;
+}
+
+export function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const rr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
 }

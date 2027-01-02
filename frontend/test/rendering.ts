@@ -27,6 +27,14 @@ import {
   buildCardDagLayout,
   buildGalaxyBodies,
   buildUniverseGalaxies,
+  buildGalaxyOrientationBasis,
+  evaluateUniverseGalaxyCenter,
+  transformLocalToGalaxyWorld,
+  evaluateSpacetimeWellY,
+  evaluateSpacetimeSlopeAngle,
+  UNIVERSE_REF_BASIN_SCALE,
+  UNIVERSE_ORIGIN_POS,
+  UNIVERSE_ORBIT_SPEED,
   CARD_DAG_NODE_H,
   CARD_DAG_NODE_W,
   effectiveOrbitRadius,
@@ -418,10 +426,43 @@ for (let i = 0; i < galaxies.length; i++) {
     );
   }
 }
-const avgX = galaxies.reduce((s, g) => s + g.center[0], 0) / galaxies.length;
-const avgY = galaxies.reduce((s, g) => s + g.center[1], 0) / galaxies.length;
-const avgZ = galaxies.reduce((s, g) => s + g.center[2], 0) / galaxies.length;
-assert(Math.hypot(avgX, avgY, avgZ) < 1e-5, `galaxy cluster centroid must be centered near origin, got (${avgX},${avgY},${avgZ})`);
+// The primordial well is independent of the galaxy centroid, including for one project.
+const solo = buildUniverseGalaxies([sampleProjects[0]!])[0]!;
+assert(solo.orbitR >= 3200 && Math.hypot(...UNIVERSE_ORIGIN_POS) === 0, "single project must orbit the origin");
+const quarter = evaluateUniverseGalaxyCenter(solo, Math.PI / (2 * UNIVERSE_ORBIT_SPEED));
+assert(Math.hypot(quarter[0] + solo.center[2], quarter[2] - solo.center[0]) < 1e-8, "quarter orbit must rotate XZ");
+const crowded = buildUniverseGalaxies(Array.from({ length: 50 }, (_, i) => ({
+  ...sampleProjects[0]!, id: "large-" + i, totalCards: 4000,
+})));
+for (const g of [solo, ...galaxies, ...crowded]) {
+  const height = (r: number) => evaluateSpacetimeWellY(r, UNIVERSE_REF_BASIN_SCALE);
+  assert(Math.abs(g.orbitY - height(g.orbitR)) < 1e-6, "galaxy center must sit on the same basin at every scale");
+  const slope = Math.atan((height(g.orbitR + 0.01) - height(g.orbitR - 0.01)) / 0.02);
+  assert(Math.abs(slope - evaluateSpacetimeSlopeAngle(g.orbitR, UNIVERSE_REF_BASIN_SCALE)) < 1e-8, "radial derivative");
+  assert(g.tilt >= 0 && g.tilt <= Math.PI * 6.5 / 180 && Math.abs(g.tilt - Math.min(Math.PI / 30, slope * 0.38)) < 1e-8, "damped inclination");
+}
+for (const [i, g] of crowded.entries()) {
+  assert(g.orbitR >= Math.max(3200, g.radius + 1600), "orbital bounds");
+  for (const time of [0, 1324, 1e9]) {
+    const p = evaluateUniverseGalaxyCenter(g, time);
+    assert(Math.abs(Math.hypot(p[0], p[2]) - g.orbitR) < 1e-8 && p[1] === g.orbitY, "orbit must preserve radius and height");
+    const normal = buildGalaxyOrientationBasis(g, 1, time)[1];
+    assert(Math.abs((normal[0] * p[0] + normal[2] * p[2]) / g.orbitR + Math.sin(g.tilt)) < 1e-8, "orbiting normal must face inward");
+    for (let j = 0; j < i; ++j) {
+      const other = crowded[j]!;
+      const q = evaluateUniverseGalaxyCenter(other, time);
+      assert(Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > g.radius + other.radius + 1500, "orbit clearance");
+    }
+  }
+}
+for (const weight of [0, 1e-8, 0.5, 1]) {
+  const basis = buildGalaxyOrientationBasis(solo, weight);
+  const p = transformLocalToGalaxyWorld([3, 4, 12], quarter, basis);
+  const delta = p.map((x, i) => x - quarter[i]!);
+  assert(Math.abs(Math.hypot(...delta) - 13) < 1e-8, "tilt must preserve local distances");
+  assert(Math.abs(basis[1][1] - Math.cos(weight * solo.tilt)) < 1e-8, "tilt must level smoothly");
+  if (weight < 1e-6) assert(delta[0] === 3 && delta[1] === 4 && delta[2] === 12, "level basis must be identity");
+}
 
 // 7d2. Unified project ordering: ACTIVE -> COMPLETED -> ARCHIVED, then createdAt ASC, tie-break by id
 const mixedProjects: ProjectSummary[] = [
@@ -877,9 +918,14 @@ for (const t of [0, 31.4, 173.8]) {
   }
 }
 
-// 8. All 9 WebGL2 shaders syntax sanity (#version 300 es + balanced braces + zero fake skybox star dots)
+// 8. WebGL2 shaders syntax sanity (#version 300 es + balanced braces + zero fake skybox star dots)
 const shaderEntries = Object.entries(SHADER_SOURCES);
-assert(shaderEntries.length === 9, `expected 9 shaders (no fake spiral shaders), got ${shaderEntries.length}`);
+assert(shaderEntries.length === 15, "missing WebGL2 shader stages");
+assert(!("COSMIC_ORIGIN_FS" in SHADER_SOURCES) && !("TIME_SLICE_FS" in SHADER_SOURCES) && !("TIME_SLICE_VS" in SHADER_SOURCES), "no origin billboard or sky slices");
+assert(SHADER_SOURCES.BULK_STRATA_FS.includes("fwidth("), "strata need derivative antialiasing");
+for (const [name, src] of shaderEntries) {
+  assert(src.includes("acesToneMap(") === (name === "COMPOSITE_FS"), "only the composite may tone map " + name);
+}
 assert(
   !SHADER_SOURCES.SKYBOX_FS.includes("cell1") && !SHADER_SOURCES.SKYBOX_FS.includes("220.0"),
   "SKYBOX_FS must not draw procedural white background dots",
@@ -946,8 +992,12 @@ for (const file of walkFiles(clientDir)) {
 // 9b. Automated CSS Class Completeness Gate (0 undefined static classes in frontend/client/**/*.tsx)
 const stylesCss = readFileSync(join(clientDir, "styles.css"), "utf8");
 const definedClasses = new Set<string>();
-for (const m of stylesCss.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
-  definedClasses.add(m[1]!);
+for (const file of walkFiles(clientDir)) {
+  if (!file.endsWith(".css")) continue;
+  const cssSrc = readFileSync(file, "utf8");
+  for (const m of cssSrc.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+    definedClasses.add(m[1]!);
+  }
 }
 const missingCssByFile: string[] = [];
 for (const file of walkFiles(clientDir)) {
@@ -1239,7 +1289,6 @@ assert(
     cardDossierSrc.includes("回滚整次拆卡") &&
     adminPanelSrc.includes("SystemSettingsTab") &&
     !appSrc.includes("WorkspaceModal") &&
-    !appSrc.includes("参与协作") &&
     agentProfilesSrc.includes("/api/agent/providers") &&
     agentProfilesSrc.includes("/api/agent/oauth/start") &&
     agentDrawerSrc.includes("export function StartAgentModal") &&

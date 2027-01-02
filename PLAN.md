@@ -114,10 +114,13 @@ backend/.kotlin/
 backend/build/
 frontend/node_modules/
 frontend/dist/
+agent-sidecar/node_modules/
 *.jar
 !backend/gradle/wrapper/gradle-wrapper.jar
 .DS_Store
 .idea/
+.plan/
+.visual_revs/
 *.log
 *.tmp
 ```

@@ -3862,3 +3862,80 @@ button.slot-capsule.busy:hover { background: var(--surface-3); transform: transl
   .vl-stats-card.compact .vl-stats-val { font-size: 18px; }
   .vl-stats-chart-svg { height: 204px; }
 }
+
+/* === PR1 Spatial Stage Minimal Mineral Tokens & Primitives === */
+:root, [data-theme="dark"] {
+  --vl-m-celadon: #7ea6c2;
+  --vl-m-celadon-bg: rgba(126, 166, 194, 0.14);
+  --vl-m-celadon-hover: rgba(126, 166, 194, 0.22);
+  --vl-m-ink: #eef1f5;
+  --vl-m-ink-2: #c4ccd8;
+  --vl-m-muted: #98a2b2;
+  --vl-m-line: rgba(238, 241, 245, 0.09);
+  --vl-m-line-strong: rgba(238, 241, 245, 0.18);
+  --vl-m-wash: rgba(238, 241, 245, 0.045);
+  --vl-m-cta-bg: #eef1f5;
+  --vl-m-cta-hover: #dde2e9;
+  --vl-m-cta-bd: #eef1f5;
+  --vl-m-cta-fg: #0c0d10;
+  --vl-radius-chip: 6px;
+  --vl-radius-badge: 4px;
+}
+[data-theme="light"] {
+  --vl-m-celadon: #4a6b82;
+  --vl-m-celadon-bg: rgba(74, 107, 130, 0.085);
+  --vl-m-celadon-hover: rgba(74, 107, 130, 0.145);
+  --vl-m-ink: #1d232b;
+  --vl-m-ink-2: #434d5a;
+  --vl-m-muted: #586270;
+  --vl-m-line: rgba(29, 35, 43, 0.095);
+  --vl-m-line-strong: rgba(29, 35, 43, 0.18);
+  --vl-m-wash: rgba(29, 35, 43, 0.036);
+  --vl-m-cta-bg: #1d232b;
+  --vl-m-cta-hover: #2c3540;
+  --vl-m-cta-bd: #1d232b;
+  --vl-m-cta-fg: #f6f7f9;
+}
+.cosmos-hud-dark {
+  --vl-m-ink: #eef1f5;
+  --vl-m-ink-2: #c4ccd8;
+  --vl-m-muted: #98a2b2;
+  --vl-m-line: rgba(238, 241, 245, 0.10);
+  --vl-m-line-strong: rgba(238, 241, 245, 0.20);
+  --vl-m-wash: rgba(238, 241, 245, 0.06);
+  --vl-m-cta-bg: #eef1f5;
+  --vl-m-cta-hover: #dde2e9;
+  --vl-m-cta-bd: #eef1f5;
+  --vl-m-cta-fg: #0c0d10;
+}
+.vlm-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 30px; padding: 0 11px; border-radius: var(--vl-radius-chip);
+  border: 1px solid var(--vl-m-line-strong); background: transparent; color: var(--vl-m-ink-2);
+  font-size: 12.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+.vlm-btn:hover:not(:disabled) { background: var(--vl-m-wash); color: var(--vl-m-ink); }
+.vlm-btn:active:not(:disabled) { transform: scale(0.96); }
+.vlm-btn:focus-visible { outline: 1.5px solid var(--vl-m-celadon); outline-offset: 1px; }
+.vlm-btn:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
+.vlm-btn-sm { height: 24px; padding: 0 8px; border-radius: var(--vl-radius-chip); font-size: 11.5px; }
+.vlm-btn-ghost { border-color: transparent; }
+.vlm-btn-cta { background: var(--vl-m-cta-bg); border-color: var(--vl-m-cta-bd); color: var(--vl-m-cta-fg); }
+.vlm-btn-cta:hover:not(:disabled) { background: var(--vl-m-cta-hover); border-color: var(--vl-m-cta-hover); color: var(--vl-m-cta-fg); }
+.cosmos-preview-head { display: flex; flex-direction: column; gap: 0; }
+.cosmos-preview-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
+.cosmos-preview-meta { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap; }
+.cosmos-preview-eyebrow { font-size: 11px; font-weight: 500; letter-spacing: 0.06em; color: var(--vl-m-muted); }
+.cosmos-preview-code { font-size: 12px; font-weight: 600; color: var(--vl-m-ink); letter-spacing: 0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cosmos-preview-kind { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--vl-radius-badge); background: var(--vl-m-wash); color: var(--vl-m-ink-2); font-size: 10.5px; font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.cosmos-preview-status { font-size: 11px; color: var(--vl-m-muted); white-space: nowrap; flex-shrink: 0; }
+.cosmos-preview-close { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin: -4px -5px -4px 0; border-radius: var(--vl-radius-chip); border: none; background: transparent; color: var(--vl-m-muted); flex-shrink: 0; cursor: pointer; }
+.cosmos-preview-close:hover { background: var(--vl-m-wash); color: var(--vl-m-ink); }
+.cosmos-preview-title { margin: 8px 0 0; font-size: 14.5px; font-weight: 600; line-height: 1.42; letter-spacing: -0.015em; color: var(--vl-m-ink); text-wrap: balance; overflow-wrap: anywhere; }
+.cosmos-preview-lineage { margin-top: 5px; font-size: 11.5px; color: var(--vl-m-muted); line-height: 1.4; }
+.cosmos-preview-lineage code { color: var(--vl-m-ink-2); font-size: 11.5px; }
+.cosmos-preview-action { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 36px; padding: 0 15px; border: none; border-top: 1px solid var(--vl-m-line); border-radius: 0; background: rgba(238, 241, 245, 0.03); color: var(--vl-m-ink); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.cosmos-preview-action:hover { background: var(--vl-m-celadon-bg); color: var(--vl-m-ink); }
+.cosmos-preview-action-icon { color: var(--vl-m-muted); }
+.vl-user-avatar { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; background: var(--surface-3); border: 1px solid var(--border-strong); color: var(--text-1); font-size: 11px; font-weight: 600; line-height: 1; flex-shrink: 0; }

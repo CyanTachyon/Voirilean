@@ -1,14 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { createPortal, flushSync } from "react-dom";
 import {
   ArrowLeft,
+  ArrowUpRight,
   Check,
   ChevronDown,
   Code2,
   FolderOpen,
   Grid2x2,
   Layers,
-  LogIn,
   Moon,
   Network,
   Orbit,
@@ -16,7 +16,6 @@ import {
   Sparkles,
   Sun,
   Table2,
-  User as UserIcon,
 } from "lucide-react";
 import { CreateCardModal } from "./admin/CreateCardModal";
 import { ApiError, apiFetch, getToken, readStorage, setToken, writeStorage } from "./api";
@@ -24,7 +23,6 @@ import { AuthModal } from "./AuthModal";
 import { CommandPalette } from "./CommandPalette";
 import { confirmDialog, DialogHost } from "./DialogHost";
 import { toast, ToastHost } from "./ToastHost";
-import type { CosmosCameraCommand } from "./cosmos/CosmosCanvas";
 import { CardDossierDrawer } from "./dossier/CardDossierDrawer";
 import { compareProjects, isProjectAdmin } from "./domain";
 import { SlidingTabs } from "./FormControls";
@@ -54,11 +52,17 @@ import type {
   ProjectSummary,
   UserProfile,
 } from "./schema";
+import { DayNightTransition } from "./spatial/DayNightTransition";
+import { LandingOverlay } from "./spatial/LandingOverlay";
+import type { SpatialCameraCommand, SpatialSceneProps, SpatialScope, ThemeMode } from "./spatial/SpatialSceneAdapter";
+import { SpatialTelemetryBar } from "./spatial/SpatialTelemetryBar";
+import "./spatial/spatialOverlay.css";
 import { useSnapshot, useUniverseCardGraphs } from "./useSnapshot";
 import { useSseConnectionState } from "./useSseEvents";
 
-const AccountView = lazy(() => import("./AccountView").then(m => ({ default: m.AccountView })));
 
+const AccountView = lazy(() => import("./AccountView").then(m => ({ default: m.AccountView })));
+const TopographyCanvas = lazy(() => import("./topography/TopographyCanvas").then(m => ({ default: m.TopographyCanvas })));
 const CosmosCanvas = lazy(() => import("./cosmos/CosmosCanvas").then(m => ({ default: m.CosmosCanvas })));
 const CardPracticalViews = lazy(() => import("./cosmos/CardPracticalViews").then(m => ({ default: m.CardPracticalViews })));
 const ProjectOverviewEditor = lazy(() => import("./ProjectOverviewEditor").then(m => ({ default: m.ProjectOverviewEditor })));
@@ -71,10 +75,49 @@ const StatsView = lazy(() => import("./stats/StatsView").then(m => ({ default: m
 const AdminPanel = lazy(() => import("./AdminPanel").then(m => ({ default: m.AdminPanel })));
 
 const THEME_KEY = "voirilean_theme";
+const THEME_TRANSITION_DURATION_MS = 900;
+const THEME_TRANSITION_EASING = "cubic-bezier(0.5, 0, 0.2, 1)";
 
-function readInitialTheme(): "dark" | "light" {
+const preloadSpatialRealm = (target: ThemeMode) =>
+  target === "light"
+    ? import("./topography/TopographyCanvas")
+    : import("./cosmos/CosmosCanvas");
+
+function waitForNextFrames(count = 2, maxWaitMs = 140): Promise<void> {
+  return new Promise(resolve => {
+    let done = false;
+    let remaining = count;
+    let rafId = 0;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, maxWaitMs);
+    const step = () => {
+      if (done) return;
+      remaining -= 1;
+      if (remaining <= 0) finish();
+      else rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+  });
+}
+
+function readStoredTheme(): ThemeMode | null {
   const v = readStorage(THEME_KEY);
-  return v === "light" || v === "dark" ? v : "dark";
+  return v === "light" || v === "dark" ? v : null;
+}
+
+function readInitialTheme(): ThemeMode {
+  const stored = readStoredTheme();
+  if (stored) return stored;
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: light)").matches) {
+    return "light";
+  }
+  return "dark";
 }
 
 type ProjectViewMode = "3d" | "2d" | "list";
@@ -99,6 +142,16 @@ interface ReturnToCardState {
   expandedSessionIds: string[];
 }
 
+interface ThemeTransitionState {
+  fromTheme: ThemeMode;
+  toTheme: ThemeMode;
+  originX: number;
+  originY: number;
+  durationMs: number;
+  active: boolean;
+  animation: Animation | null;
+}
+
 export default function App() {
   const initial = useMemo(() => parseInitialLocation(), []);
   const initialInGalaxy = Boolean(
@@ -108,8 +161,15 @@ export default function App() {
       initial.sub !== "cards" ||
       initial.cardMode !== "cosmos",
   );
+  const initialHasDeepLink = Boolean(
+    initial.view !== "cosmos" ||
+      initialInGalaxy ||
+      initial.job,
+  );
 
-  const [theme, setTheme] = useState<"dark" | "light">(readInitialTheme);
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [themeTransition, setThemeTransition] = useState<ThemeTransitionState | null>(null);
+  const themeTransitionActiveRef = useRef(false);
   const [domain, setDomain] = useState<ViewId>(initial.view);
   const [accountTab, setAccountTab] = useState<AccountTab>(initial.accountTab);
   const [subview, setSubview] = useState<ProjectSubview>(initial.sub);
@@ -118,16 +178,17 @@ export default function App() {
   );
   const cardMode = CARD_MODE_MAP[viewMode];
   const leanMode = LEAN_MODE_MAP[viewMode];
+  const [landingActive, setLandingActive] = useState<boolean>(() => !initialHasDeepLink && !getToken());
 
-  // Cosmos camera state shared cleanly between Topbar, CosmosCanvas, and left mode rail
+  // Unified spatial scope & camera commands shared between Topbar, TopographyCanvas, and CosmosCanvas
   const [cosmosScope, setCosmosScope] = useState<"universe" | "galaxy">(
     initialInGalaxy ? "galaxy" : "universe",
   );
   const cmdSeqRef = useRef(0);
-  const [cameraCmd, setCameraCmd] = useState<CosmosCameraCommand | null>(null);
+  const [cameraCmd, setCameraCmd] = useState<SpatialCameraCommand | null>(null);
 
   const dispatchCamera = useCallback(
-    (kind: CosmosCameraCommand["kind"], cardCode?: string) => {
+    (kind: SpatialCameraCommand["kind"], cardCode?: string) => {
       cmdSeqRef.current += 1;
       setCameraCmd({ seq: cmdSeqRef.current, kind, cardCode });
     },
@@ -186,12 +247,24 @@ export default function App() {
   const [startAgentModal, setStartAgentModal] = useState<{ projectId: string; cardCode?: string | null; resumeTarget?: ResumeAgentTarget | null } | null>(null);
   const [leaderboardRefresh, setLeaderboardRefresh] = useState(0);
 
-  const isImmersive3D =
-    domain === "cosmos" &&
-    ((subview === "cards" && cardMode === "cosmos") ||
-      (subview === "lean" && leanMode === "constellation"));
+  const isSpatialStage = domain === "cosmos" && subview === "cards" && cardMode === "cosmos";
+  const isLean3D = domain === "cosmos" && subview === "lean" && leanMode === "constellation";
+  const isImmersive3D = isSpatialStage || isLean3D;
+  const isDarkHud = isImmersive3D && theme === "dark";
 
-  // Apply theme attribute to document root atomically before paint (preventing color vs bg-transition flash)
+  // Follow OS color scheme dynamically when user has not explicitly locked a theme override
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = (ev: MediaQueryListEvent) => {
+      if (readStoredTheme()) return;
+      setTheme(ev.matches ? "light" : "dark");
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  // Apply theme attribute to document root atomically before paint
   useLayoutEffect(() => {
     const root = document.documentElement;
     const prev = root.getAttribute("data-theme");
@@ -200,7 +273,7 @@ export default function App() {
     }
     root.setAttribute("data-theme", theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "dark" ? "#09090B" : "#FAFAFA");
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#060709" : "#f8f9fa");
     if (prev && prev !== theme) {
       void root.offsetHeight;
       const raf = window.requestAnimationFrame(() => root.classList.remove("theme-switching"));
@@ -211,22 +284,96 @@ export default function App() {
     }
   }, [theme]);
 
-  useEffect(() => {
-    writeStorage(THEME_KEY, theme);
-  }, [theme]);
+  const toggleTheme = useCallback(
+    async (origin?: { x: number; y: number }) => {
+      if (themeTransitionActiveRef.current) return;
+      const root = document.documentElement;
+      const current: ThemeMode = root.getAttribute("data-theme") === "light" ? "light" : theme === "light" ? "light" : "dark";
+      const next: ThemeMode = current === "dark" ? "light" : "dark";
+      writeStorage(THEME_KEY, next);
 
-  const toggleTheme = useCallback(() => {
-    const next = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    if (isImmersive3D) {
-      toast.info(
-        next === "light"
-          ? "已切换全局浅色主题 · 3D 星海固定深空渲染，抽屉与 2D 视图已生效"
-          : "已切换全局主题为深色模式",
-        4500,
-      );
-    }
-  }, [theme, isImmersive3D]);
+      const applyDomAndState = (overlay: ThemeTransitionState | null) => {
+        flushSync(() => {
+          setTheme(next);
+          setThemeTransition(overlay);
+        });
+        root.setAttribute("data-theme", next);
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", next === "dark" ? "#060709" : "#f8f9fa");
+      };
+
+      const reduceMotion =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!origin || reduceMotion || typeof document.startViewTransition !== "function") {
+        applyDomAndState(null);
+        return;
+      }
+
+      themeTransitionActiveRef.current = true;
+      try {
+        if (isSpatialStage) {
+          await preloadSpatialRealm(next).catch(() => {});
+        }
+        const { x, y } = origin;
+        const radius = Math.hypot(
+          Math.max(x, window.innerWidth - x),
+          Math.max(y, window.innerHeight - y),
+        );
+        root.classList.add("theme-transitioning");
+        const transition = document.startViewTransition(async () => {
+          applyDomAndState({
+            fromTheme: current,
+            toTheme: next,
+            originX: x,
+            originY: y,
+            durationMs: THEME_TRANSITION_DURATION_MS,
+            active: false,
+            animation: null,
+          });
+          if (isImmersive3D) await waitForNextFrames(2, 140);
+        });
+        transition.ready
+          .then(() => {
+            const clipAnim = root.animate(
+              {
+                clipPath: [
+                  `circle(0px at ${x}px ${y}px)`,
+                  `circle(${radius}px at ${x}px ${y}px)`,
+                ],
+              },
+              {
+                duration: THEME_TRANSITION_DURATION_MS,
+                easing: THEME_TRANSITION_EASING,
+                pseudoElement: "::view-transition-new(root)",
+              },
+            );
+            setThemeTransition(prev => (prev ? { ...prev, active: true, animation: clipAnim } : null));
+          })
+          .catch(() => {});
+        transition.finished
+          .catch(() => {})
+          .finally(() => {
+            setThemeTransition(null);
+            root.classList.remove("theme-transitioning");
+            themeTransitionActiveRef.current = false;
+          });
+      } catch {
+        root.classList.remove("theme-transitioning");
+        applyDomAndState(null);
+        themeTransitionActiveRef.current = false;
+      }
+    },
+    [theme, isSpatialStage, isImmersive3D],
+  );
+
+  const handleThemeToggleClick = useCallback(
+    (e: ReactMouseEvent<HTMLButtonElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      void toggleTheme({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+    },
+    [toggleTheme],
+  );
 
   // Global ⌘K / Ctrl+K shortcut
   useEffect(() => {
@@ -269,6 +416,7 @@ export default function App() {
     try {
       const me = await apiFetch<UserProfile>("/api/user/me");
       setUser(me);
+      setLandingActive(false);
     } catch {
       setUser(null);
     } finally {
@@ -285,6 +433,13 @@ export default function App() {
     const onAuthExpired = () => {
       setUser(null);
       setAuthVersion(v => v + 1);
+      setDomain(cur => {
+        if (cur === "governance") {
+          history.replaceState(null, "", viewURL("cosmos"));
+          return "cosmos";
+        }
+        return cur;
+      });
       void loadProjects();
     };
     window.addEventListener("voirilean:auth-expired", onAuthExpired);
@@ -329,11 +484,13 @@ export default function App() {
     authVersion,
     subview !== "lean" && !cmdkOpen,
   );
+  const isProjectSwitching = Boolean(selectedProjectId && snapshot && snapshot.project.id !== selectedProjectId);
+  const effectiveSnapshotLoading = snapshotLoading || isProjectSwitching;
   const hubConnection = useSseConnectionState();
   const showLiveBadge = domain === "cosmos" || domain === "mission" || domain === "grid" || hubConnection === "live";
   const effectiveLiveConn = inProjectView ? connection : hubConnection;
   const universeGraphs = useUniverseCardGraphs(
-    domain === "cosmos" && subview === "cards" && cardMode === "cosmos" && cosmosScope === "universe" && projectsLoaded,
+    isSpatialStage && projectsLoaded,
     projects,
     snapshot,
     authVersion,
@@ -352,10 +509,8 @@ export default function App() {
       view: domain === "cosmos" ? null : domain,
       tab: domain === "account" && accountTab !== "profile" ? accountTab : null,
       projectId: inProjectView ? selectedProjectId || null : null,
-      project: null,
       sub: inProjectView && subview !== "cards" ? subview : null,
       cardMode: inProjectView && subview === "cards" && cardMode !== "cosmos" ? cardMode : null,
-      mode: null,
       leanMode: inProjectView && subview === "lean" && leanMode !== "constellation" ? leanMode : null,
       doc: inDocsView ? leanDocTarget?.path || null : null,
       line: inDocsView && leanDocTarget?.line ? String(leanDocTarget.line) : null,
@@ -364,7 +519,7 @@ export default function App() {
       ...(domain !== "governance" ? { sec: null, gProject: null, ptab: null, sg: null } : {}),
       ...(domain !== "mission" ? { mtab: null, mfilter: null, mwin: null, q: null } : {}),
       ...(domain !== "grid" ? { mine: null } : {}),
-      ...(domain !== "stats" ? { gran: null, range: null, endAt: null, userId: null, model: null, sproj: null, tscope: null } : {}),
+      ...(domain !== "stats" ? { gran: null, range: null, userId: null, model: null, sproj: null, tscope: null } : {}),
       ...(!(inProjectView && subview === "overview") ? { omode: null } : {}),
     });
   }, [domain, accountTab, inProjectView, selectedProjectId, subview, cardMode, leanMode, leanDocTarget?.path, leanDocTarget?.line, dossierCard?.cardCode, jobDrawer?.jobId]);
@@ -413,8 +568,12 @@ export default function App() {
       if (next.projectId) {
         setSelectedProjectId(next.projectId);
         setCosmosScope("galaxy");
+        setLandingActive(false);
       } else if (next.sub === "cards" && next.cardMode === "cosmos") {
         setCosmosScope("universe");
+        if (next.view !== "cosmos") setLandingActive(false);
+      } else if (next.view !== "cosmos") {
+        setLandingActive(false);
       }
       setSubview(next.sub);
       setViewMode(next.sub === "lean" ? fromLeanMode(next.leanMode) : fromCardMode(next.cardMode));
@@ -424,6 +583,7 @@ export default function App() {
   }, []);
 
   const goToUniverseCluster = useCallback(() => {
+    setLandingActive(false);
     setDomain("cosmos");
     setSubview("cards");
     setViewMode("3d");
@@ -433,6 +593,7 @@ export default function App() {
   }, [dispatchCamera]);
 
   const navigateDomain = useCallback((next: DomainId, params?: Record<string, string | undefined>) => {
+    setLandingActive(false);
     if (next === "cosmos" && !params) {
       history.pushState(null, "", viewURL("cosmos"));
       goToUniverseCluster();
@@ -454,6 +615,7 @@ export default function App() {
       setAuthOpen(true);
       return;
     }
+    setLandingActive(false);
     history.pushState(null, "", viewURL("account", tab === "profile" ? undefined : { tab }));
     setDomain("account");
     setAccountTab(tab);
@@ -464,11 +626,12 @@ export default function App() {
     (pid?: string) => {
       const targetId = pid || selectedProjectId || projects[0]?.id || "";
       if (targetId && targetId !== selectedProjectId) setSelectedProjectId(targetId);
+      setLandingActive(false);
       setDomain("cosmos");
       setSubview("cards");
       setViewMode("3d");
       setCosmosScope("galaxy");
-      dispatchCamera("galaxy");
+      dispatchCamera("project");
     },
     [dispatchCamera, projects, selectedProjectId],
   );
@@ -497,6 +660,7 @@ export default function App() {
     ) => {
       const pid = projectId || selectedProjectId || projects[0]?.id || "";
       if (!pid) return;
+      setLandingActive(false);
       if (projectId && projectId !== selectedProjectId) setSelectedProjectId(projectId);
       closeAllDrawers();
       setDossierCard({
@@ -514,6 +678,7 @@ export default function App() {
   const locateIn3D = useCallback(
     (cardCode: string, projectId?: string) => {
       if (projectId && projectId !== selectedProjectId) setSelectedProjectId(projectId);
+      setLandingActive(false);
       setDomain("cosmos");
       setSubview("cards");
       setViewMode("3d");
@@ -578,6 +743,7 @@ export default function App() {
   }, []);
 
   const openLeanPath = useCallback((path: string, line?: number) => {
+    setLandingActive(false);
     setDomain("cosmos");
     setCosmosScope("galaxy");
     setSubview("docs");
@@ -602,7 +768,7 @@ export default function App() {
     setToken(null);
     setUser(null);
     setAuthVersion(v => v + 1);
-    if (domain === "account") {
+    if (domain === "account" || domain === "governance") {
       history.pushState(null, "", viewURL("cosmos"));
       setDomain("cosmos");
     }
@@ -610,6 +776,7 @@ export default function App() {
   };
 
   const handleAuthSuccess = () => {
+    setLandingActive(false);
     setAuthVersion(v => v + 1);
     void loadUser();
     void loadProjects();
@@ -628,9 +795,10 @@ export default function App() {
     });
   };
 
-  const handleCosmosScopeChange = useCallback(
-    (scope: "universe" | "galaxy") => {
-      setCosmosScope(scope);
+  const handleSpatialScopeChange = useCallback(
+    (scope: SpatialScope) => {
+      setCosmosScope(scope === "project" ? "galaxy" : "universe");
+      if (scope === "project") setLandingActive(false);
     },
     [],
   );
@@ -638,15 +806,45 @@ export default function App() {
   const isUniverseOverview =
     domain === "cosmos" && subview === "cards" && cardMode === "cosmos" && cosmosScope === "universe";
 
+  const handleBrandClick = useCallback(() => {
+    if (isUniverseOverview) {
+      setLandingActive(v => !v);
+    } else {
+      setLandingActive(false);
+      goToUniverseCluster();
+    }
+  }, [isUniverseOverview, goToUniverseCluster]);
+
+  const canAccessGovernance = Boolean(
+    user && (user.permission === "ADMIN" || user.adminProjectIds.length > 0),
+  );
+
+  const visibleDomains = useMemo(
+    () => (canAccessGovernance ? domains : domains.filter(d => d.id !== "governance")),
+    [canAccessGovernance],
+  );
+
+  const userInitial = useMemo(() => {
+    const label = (user?.displayName || user?.username || "").trim();
+    return label ? label.slice(0, 1).toUpperCase() : "U";
+  }, [user?.displayName, user?.username]);
+
+  useEffect(() => {
+    if (!authChecking && domain === "governance" && !canAccessGovernance) {
+      history.replaceState(null, "", viewURL("cosmos"));
+      setDomain("cosmos");
+      toast.info("当前账号暂无治理权限");
+    }
+  }, [authChecking, domain, canAccessGovernance]);
+
   const pendingApprovalProjectIds = useMemo(() => {
-    const ids: string[] = [];
     if (
       snapshot?.project.id &&
       snapshot.nodes.some(n => n.status === "pending_approval" || n.status === "needs_human_review")
     ) {
-      ids.push(snapshot.project.id);
+      return [snapshot.project.id];
     }
-    return ids;
+    return [];
   }, [snapshot?.project.id, snapshot?.nodes]);
 
   const hasPendingGovernance = useMemo(
@@ -669,17 +867,72 @@ export default function App() {
     </div>
   );
 
+  const spatialOccluded = Boolean(
+    dossierCard ||
+      sessionDrawer ||
+      jobDrawer ||
+      agentRunId ||
+      startAgentModal ||
+      repairModalCard ||
+      cmdkOpen ||
+      authOpen,
+  );
+
+  const spatialSceneProps: SpatialSceneProps = useMemo(
+    () => ({
+      projects,
+      activeProjectId: selectedProjectId,
+      snapshot,
+      universeGraphs,
+      scope: cosmosScope === "galaxy" ? "project" : "universe",
+      landingActive: isUniverseOverview && landingActive,
+      suspended: spatialOccluded,
+      cameraCmd,
+      onConsumeCameraCmd: consumeCameraCmd,
+      onScopeChange: handleSpatialScopeChange,
+      onSelectProject: pid => setSelectedProjectId(pid),
+      onOpenDossier: (code, detail) => openCardDossier(code, undefined, { initialDetail: detail }),
+      onSwitchTo2D: () => {
+        setCosmosScope("galaxy");
+        setSubview("cards");
+        setViewMode("2d");
+      },
+    }),
+    [
+      projects,
+      selectedProjectId,
+      snapshot,
+      universeGraphs,
+      cosmosScope,
+      isUniverseOverview,
+      landingActive,
+      spatialOccluded,
+      cameraCmd,
+      consumeCameraCmd,
+      handleSpatialScopeChange,
+      openCardDossier,
+    ],
+  );
+
+  const spatialFallback = <div className="vl-spatial-fallback" aria-label="正在准备空间舞台" />;
+
   return (
-    <div className={`vl-shell ${isImmersive3D ? "is-cosmos" : ""}`}>
+    <div className={`vl-shell${isImmersive3D ? " is-cosmos is-spatial" : ""}${isUniverseOverview && landingActive ? " is-landing" : ""}`}>
       {/* Single-Row Floating Capsule Header */}
-      <header className={`vl-topbar ${isImmersive3D ? "cosmos-hud-dark" : ""}`}>
+      <header className={`vl-topbar ${isDarkHud ? "cosmos-hud-dark" : ""}`}>
         {/* Left Capsule: Brand + Live Breadcrumb (No Project Dropdown!) */}
         <div className="vl-capsule vl-glass vl-topbar-left">
           <button
             type="button"
             className="vl-brand-btn"
-            onClick={goToUniverseCluster}
-            title="返回 Voirilean 形式化宇宙星系群全景"
+            onClick={handleBrandClick}
+            title={
+              isUniverseOverview
+                ? landingActive
+                  ? "进入 Voirilean 总览全景"
+                  : "返回 Voirilean 封面"
+                : "返回 Voirilean 总览全景"
+            }
             aria-label="Voirilean 返回星系群全景"
           >
             <span className="vl-brand-mark">
@@ -717,7 +970,7 @@ export default function App() {
                         {crumbMenuOpen && crumbMenuPos && createPortal(
                           <div
                             ref={crumbMenuRef}
-                            className={`vl-crumb-menu vl-glass${isImmersive3D ? " cosmos-hud-dark" : ""}`}
+                            className={`vl-crumb-menu vl-glass${isDarkHud ? " cosmos-hud-dark" : ""}`}
                             role="menu"
                             aria-label="切换项目"
                             style={{ position: "fixed", top: crumbMenuPos.top, left: crumbMenuPos.left }}
@@ -774,7 +1027,7 @@ export default function App() {
             <>
               <span className="vl-crumb-sep" aria-hidden="true">/</span>
               <span className={`vl-crumb-btn${domain === "governance" && govProjectId ? "" : " active"}`}>
-                {domain === "account" ? "个人中心" : domains.find(d => d.id === domain)?.title}
+                {domain === "account" ? "设置" : domains.find(d => d.id === domain)?.title}
               </span>
               {domain === "governance" && govProjectId && (
                 <>
@@ -795,7 +1048,7 @@ export default function App() {
               ariaLabel="主领域导航"
               value={domain === "account" ? null : domain}
               onChange={navigateDomain}
-              items={domains.map(d => ({
+              items={visibleDomains.map(d => ({
                 value: d.id,
                 title: d.id === "cosmos" && domain === "cosmos" && inProjectView ? "返回多项目星系群全景" : d.title,
                 label: (
@@ -842,44 +1095,42 @@ export default function App() {
 
             <button
               type="button"
-              className={isImmersive3D && theme === "light" ? "vl-theme-3d-pill" : "icon-button"}
-              title={
-                isImmersive3D
-                  ? theme === "dark"
-                    ? "当前深色主题 · 点击切换全局浅色主题（3D 深空画布保持深空渲染，抽屉与 2D 视图同步切换）"
-                    : "当前已启用全局浅色主题（3D 画布固定深空渲染，抽屉与 2D 视图为浅色）· 点击切回深色"
-                  : theme === "dark"
-                    ? "切换浅色阅读模式"
-                    : "切换黑曜石深色模式"
-              }
-              onClick={toggleTheme}
+              className="icon-button vl-theme-toggle-btn"
+              title={theme === "dark" ? "切换至浅色模式" : "切换至深色模式"}
+              onClick={handleThemeToggleClick}
               aria-label={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"}
             >
-              {theme === "dark" ? <Sun size={15} /> : <Moon size={14} />}
-              {isImmersive3D && theme === "light" && <span className="vl-theme-3d-label">浅色 · 3D深空</span>}
+              <span className="vl-theme-icon-slot" aria-hidden="true">
+                <span className={`vl-theme-icon${theme === "dark" ? " is-visible" : ""}`}>
+                  <Sun size={15} />
+                </span>
+                <span className={`vl-theme-icon${theme === "light" ? " is-visible" : ""}`}>
+                  <Moon size={14} />
+                </span>
+              </span>
             </button>
 
             {user ? (
               <button
                 type="button"
-                className={`vl-btn ghost sm vl-topbar-user${domain === "account" ? " active" : ""}`}
+                className={`vlm-btn vlm-btn-ghost vl-topbar-user${domain === "account" ? " active" : ""}`}
                 onClick={() => openAccount("profile")}
-                title={`个人中心 · ${user.username} (${user.permission})`}
+                title={`设置 · ${user.displayName || user.username} (@${user.username} · ${user.permission})`}
               >
-                <UserIcon size={13} />
-                <span className="vl-user-name">{user.username}</span>
+                <span className="vl-user-avatar" aria-hidden="true">{userInitial}</span>
+                <span className="vl-user-name">{user.displayName || user.username}</span>
               </button>
             ) : authChecking ? (
               <span className="vl-topbar-user-skel" aria-hidden="true" />
             ) : (
               <button
                 type="button"
-                className="vl-btn primary sm vl-topbar-cta vl-login-cta"
+                className="vlm-btn vlm-btn-cta vl-topbar-cta vl-login-cta"
                 onClick={() => setAuthOpen(true)}
               >
-                <LogIn size={13} />
-                <span className="vl-login-full">登录 / 注册</span>
-                <span className="vl-login-short">登录</span>
+                <span className="vl-login-full">参与协作</span>
+                <span className="vl-login-short">协作</span>
+                <ArrowUpRight size={13} strokeWidth={1.75} />
               </button>
             )}
           </div>
@@ -891,7 +1142,7 @@ export default function App() {
         {/* Left-Edge Vertical Icon-Only Mode Rail (OUTSIDE Suspense so lazy route loads NEVER hide/remount it!) */}
         {domain === "cosmos" && !isUniverseOverview && (subview === "cards" || subview === "lean") && (
           <div
-            className={`vl-mode-rail vl-glass${isImmersive3D ? " cosmos-hud-dark" : ""}`}
+            className={`vl-mode-rail vl-glass${isDarkHud ? " cosmos-hud-dark" : ""}`}
             role="toolbar"
             aria-label={subview === "cards" ? "任务卡视图模式" : "Lean 代码视图模式"}
           >
@@ -916,35 +1167,56 @@ export default function App() {
           </div>
         )}
 
+        {/* Dual-Realm Spatial Canvas: Lazy-loads ONLY TopographyCanvas (light) or CosmosCanvas (dark) */}
+        {isSpatialStage && (
+          <>
+            <Suspense fallback={spatialFallback}>
+              {theme === "light" ? (
+                <TopographyCanvas {...spatialSceneProps} />
+              ) : (
+                <CosmosCanvas {...spatialSceneProps} />
+              )}
+            </Suspense>
+
+            {isUniverseOverview && (
+              <LandingOverlay
+                active={landingActive}
+                theme={theme}
+                projects={projects}
+                authenticated={Boolean(user)}
+                onEnterOverview={() => setLandingActive(false)}
+                onJoinCollaborate={() => setAuthOpen(true)}
+              />
+            )}
+
+            {!(isUniverseOverview && landingActive) && (
+              <SpatialTelemetryBar
+                theme={theme}
+                scope={cosmosScope === "galaxy" ? "project" : "universe"}
+                projects={projects}
+                activeProject={activeProject}
+                snapshot={snapshot}
+                universeGraphs={universeGraphs}
+                onOpenFrontierCard={(pid, code) => openCardDossier(code, pid)}
+                onOpenOverview={() => {
+                  setCosmosScope("galaxy");
+                  setSubview("overview");
+                }}
+                onOpenDocs={() => {
+                  setCosmosScope("galaxy");
+                  setSubview("docs");
+                }}
+                onSwitchTo2D={() => {
+                  setCosmosScope("galaxy");
+                  setSubview("cards");
+                  setViewMode("2d");
+                }}
+              />
+            )}
+          </>
+        )}
+
         <Suspense fallback={fallback}>
-          {domain === "cosmos" && subview === "cards" && cardMode === "cosmos" && (
-            <CosmosCanvas
-              projects={projects}
-              projectsLoaded={projectsLoaded}
-              activeProjectId={selectedProjectId}
-              snapshot={snapshot}
-              universeGraphs={universeGraphs}
-              cosmosScope={cosmosScope}
-              cameraCmd={cameraCmd}
-              onConsumeCameraCmd={consumeCameraCmd}
-              onScopeChange={handleCosmosScopeChange}
-              onSelectProject={pid => setSelectedProjectId(pid)}
-              onOpenDossier={(code, detail) => openCardDossier(code, undefined, { initialDetail: detail })}
-              onOpenOverview={() => {
-                setCosmosScope("galaxy");
-                setSubview("overview");
-              }}
-              onOpenDocs={() => {
-                setCosmosScope("galaxy");
-                setSubview("docs");
-              }}
-              onSwitchTo2D={() => {
-                setCosmosScope("galaxy");
-                setSubview("cards");
-                setViewMode("2d");
-              }}
-            />
-          )}
 
           {domain === "cosmos" && subview === "cards" && cardMode !== "cosmos" && (
             <CardPracticalViews
@@ -958,7 +1230,7 @@ export default function App() {
           {domain === "cosmos" && subview === "lean" && (
             <LeanAtlasView
               snapshot={snapshot}
-              loading={snapshotLoading}
+              loading={effectiveSnapshotLoading}
               mode={leanMode}
               onChangeMode={m => setViewMode(fromLeanMode(m))}
               onOpenFile={openLeanPath}
@@ -991,7 +1263,7 @@ export default function App() {
                 {isProjectAdmin(user, activeProject.id) && (
                   <button
                     type="button"
-                    className="vl-btn sm"
+                    className="vlm-btn vlm-btn-sm"
                     onClick={() => navigateDomain("governance", { gProject: activeProject.id, ptab: "docs" })}
                     title="前往治理中心管理项目全仓文件（上传、新建、重命名与删除）"
                   >
@@ -1058,7 +1330,7 @@ export default function App() {
             </div>
           )}
 
-          {domain === "governance" && (
+          {domain === "governance" && canAccessGovernance && (
             <div className="vl-main-workspace">
               <AdminPanel
                 user={user}
@@ -1094,10 +1366,14 @@ export default function App() {
         </Suspense>
       </main>
 
-      {/* Mobile Bottom 5-Domain Tab Bar (Mobile only — single nav landmark) */}
+      {/* Mobile Bottom Domain Tab Bar (Adaptive 5-col public / 6-col admin) */}
       {isMobileViewport && (
-        <nav className={`vl-mobile-nav ${isImmersive3D ? "cosmos-hud-dark" : ""}`} aria-label="主领域导航">
-          {domains.map(d => (
+        <nav
+          className={`vl-mobile-nav ${isDarkHud ? "cosmos-hud-dark" : ""}`}
+          style={{ gridTemplateColumns: `repeat(${visibleDomains.length}, 1fr)` }}
+          aria-label="主领域导航"
+        >
+          {visibleDomains.map(d => (
             <button
               key={d.id}
               type="button"
@@ -1269,12 +1545,12 @@ export default function App() {
       <CommandPalette
         open={cmdkOpen}
         theme={theme}
-        inProjectView={inProjectView}
-        loadingModules={snapshotLoading && (snapshot?.modules.length ?? 0) === 0}
+        canAccessGovernance={canAccessGovernance}
+        loadingModules={effectiveSnapshotLoading && (isProjectSwitching || (snapshot?.modules.length ?? 0) === 0)}
         projects={projects}
         snapshot={snapshot}
         onClose={() => setCmdkOpen(false)}
-        onToggleTheme={() => setTheme(t => (t === "dark" ? "light" : "dark"))}
+        onToggleTheme={() => void toggleTheme()}
         onNavigateDomain={navigateDomain}
         onSelectProject={pid => goToGalaxyOverview(pid)}
         onOpenCard={code => openCardDossier(code)}
@@ -1291,6 +1567,18 @@ export default function App() {
 
       <DialogHost />
       <ToastHost />
+
+      {/* Signature Day <-> Night Optical Wavefront Transition Overlay */}
+      <DayNightTransition
+        transitioning={Boolean(themeTransition)}
+        active={Boolean(themeTransition?.active)}
+        fromTheme={themeTransition?.fromTheme ?? theme}
+        toTheme={themeTransition?.toTheme ?? theme}
+        originX={themeTransition?.originX}
+        originY={themeTransition?.originY}
+        durationMs={themeTransition?.durationMs ?? THEME_TRANSITION_DURATION_MS}
+        animation={themeTransition?.animation ?? null}
+      />
     </div>
   );
 }
