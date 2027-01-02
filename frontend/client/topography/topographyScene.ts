@@ -919,7 +919,9 @@ function stone(terrain: Terrain, focus = false) {
           if(uFocusMix>0.002) {
             vec2 fe=abs(vXZ-uFocusBox.xy)/uFocusBox.z;
             float fMask=1.-smoothstep(.39,.48,max(fe.x,fe.y));
-            fSink=0.06*uFocusMix*fMask;
+            if(fMask>0.001) {
+              fSink=0.06*uFocusMix*fMask*smoothstep(.004,.04,localHeight(vXZ));
+            }
           }
           vec4 eye=modelViewMatrix*vec4(position.x,vHeight-fSink,position.z,1.);
         #endif
@@ -1077,8 +1079,13 @@ function stone(terrain: Terrain, focus = false) {
           if(uFocusMix>0.96) {
             vec2 fe=abs(vXZ-uFocusBox.xy)/uFocusBox.z;
             float fBox=1.-smoothstep(.39,.49,max(fe.x,fe.y));
-            float fFoot=smoothstep(.008,.055,h);
-            if(fBox*fFoot>0.92) discard;
+            if(fBox>0.92) {
+              vec2 fg=focusGrid(vXZ);
+              vec2 fhRg=bilinear(uFocusHeightTex,fg).rg;
+              if(uGrowthMix<.999) fhRg=mix(bilinear(uPrevFocusHeightTex,fg).rg,fhRg,uGrowthMix);
+              float fFoot=smoothstep(.015,.065,fhRg.r+uReliefMix*fhRg.g);
+              if(fBox*fFoot>0.92) discard;
+            }
           }
           float rim=smoothstep(.39,.5,max(abs(vXZ.x),abs(vXZ.y))/(511.*uStep));
           gl_FragColor=vec4(mix(color,mist,mix(fog,1.,rim)),1.);
