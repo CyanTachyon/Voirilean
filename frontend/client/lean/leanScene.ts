@@ -459,7 +459,7 @@ export class LeanBloomSceneController {
   private pointerDownPos = { x: 0, y: 0 };
   private pointerMoved = false;
   private lastCamKey = "";
-  private fly: { startTs: number; duration: number; fromPos: THREE.Vector3; toPos: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3 } | null = null;
+  private fly: { startTs: number; duration: number; fromPos: THREE.Vector3; toPos: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; isMainAxis?: boolean } | null = null;
   private tmpProj = new THREE.Vector3();
   private tmpOffset = new THREE.Vector3();
   constructor(host: HTMLElement, initialLayout: LeanBloomLayout, initialTheme: ThemeMode, initialColorMode: LeanColorMode, callbacks: LeanBloomSceneCallbacks) {
@@ -1041,7 +1041,25 @@ export class LeanBloomSceneController {
       this.placeCameraImmediate();
       return;
     }
-    this.fly = { startTs: performance.now(), duration: 620, fromPos: this.camera.position.clone(), toPos: pose.pos, fromTarget: this.controls.target.clone(), toTarget: pose.target };
+    this.fly = { startTs: performance.now(), duration: 620, fromPos: this.camera.position.clone(), toPos: pose.pos, fromTarget: this.controls.target.clone(), toTarget: pose.target, isMainAxis: true };
+  }
+  private recenterToMainAxis() {
+    if (this.fly?.isMainAxis) return;
+    const defaultPose = this.defaultCameraPose();
+    const target = defaultPose.target;
+    const curOffset = this.camera.position.clone().sub(this.controls.target);
+    const defaultDist = defaultPose.pos.distanceTo(target);
+    const curDist = curOffset.length();
+    const dir = curDist > 0.01 ? curOffset.divideScalar(curDist) : defaultPose.pos.clone().sub(target).normalize();
+    const toPos = target.clone().addScaledVector(dir, Math.max(curDist, defaultDist));
+    if (this.reducedMotion) {
+      this.fly = null;
+      this.camera.position.copy(toPos);
+      this.controls.target.copy(target);
+      this.controls.update();
+      return;
+    }
+    this.fly = { startTs: performance.now(), duration: 620, fromPos: this.camera.position.clone(), toPos, fromTarget: this.controls.target.clone(), toTarget: target, isMainAxis: true };
   }
   public focusModule(modId: string, inspectorOpen = true) {
     const idx = this.layout.nodeIndexById.get(modId);
@@ -1107,8 +1125,10 @@ export class LeanBloomSceneController {
   }
   public setSelectedId(id: string | null) {
     if (this.selectedId === id) return;
+    const hadSelection = this.selectedId !== null;
     this.selectedId = id;
     this.applyFocusUpdate();
+    if (hadSelection && id === null) this.recenterToMainAxis();
   }
   public setSearchMatchIds(ids: Set<string> | null) {
     this.searchMatchIds = ids;
