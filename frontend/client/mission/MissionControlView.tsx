@@ -749,7 +749,7 @@ export function MissionControlView({
           <span className="vlm-mono vlm-shrink-0">{formatCompactElapsed(jobActiveSec)}</span>
         </div>
         <div className={`dc-eb-bar${!exitEntry && !isQueued && statusMeta.pct == null ? " is-indeterminate" : ""}`}>
-          <i style={exitSucceeded ? { width: "100%" } : statusMeta.pct != null ? { width: `${statusMeta.pct}%` } : isQueued ? { width: "0%" } : { width: "0%" }} />
+          <i style={exitSucceeded ? { width: "100%" } : statusMeta.pct != null ? { width: `${statusMeta.pct}%` } : (isQueued || exitEntry) ? { width: "0%" } : undefined} />
         </div>
       </button>
     );

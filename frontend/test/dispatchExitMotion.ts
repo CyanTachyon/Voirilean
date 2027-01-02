@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { computeJobStageProgress } from "../client/mission/DispatchCardIcons";
 import {
   classifyJobOutcome,
   classifySessionOutcome,
@@ -130,6 +131,33 @@ assert.deepEqual(
   merged.map(x => x.id),
   ["a", "b", "c", "d", "z"],
   "Reappeared live item wins and exiting items preserve order near prevIndex",
+);
+
+// computeJobStageProgress: prevent premature 100% flash on running Lake compile steps
+const baseJob = {
+  id: "j-prog",
+  projectId: "demo",
+  cardCode: "P01",
+  cardTitle: "Demo",
+  kind: "ACCEPTANCE" as const,
+  state: "running",
+  phase: "compiling",
+  attempt: 1,
+  createdAt: 1000,
+  activeStepLabel: "编译主库与目标契约",
+  activeStepProgressCurrent: 1,
+  activeStepProgressTotal: 1,
+};
+assert.equal(computeJobStageProgress(baseJob).pct, null, "Running 1/1 Lake compile must stay indeterminate");
+assert.equal(
+  computeJobStageProgress({ ...baseJob, activeStepProgressCurrent: 5, activeStepProgressTotal: 5 }).pct,
+  99.9,
+  "Running 5/5 Lake compile must cap at 99.9% until finished",
+);
+assert.equal(
+  computeJobStageProgress({ ...baseJob, state: "passed" }).pct,
+  100,
+  "Passed 1/1 Lake compile still reports 100%",
 );
 
 console.log("ALL DISPATCH EXIT MOTION CHECKS PASSED");

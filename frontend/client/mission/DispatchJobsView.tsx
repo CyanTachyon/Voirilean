@@ -219,7 +219,7 @@ export function DispatchJobsView({
         </div>
 
         <div className={`dj-bar${isIndeterminate ? " is-indeterminate" : ""}`}>
-          <i style={exitEntry?.outcome === "succeeded" ? { width: "100%" } : queued ? { width: "0%" } : stage.pct != null ? { width: `${Math.max(0, Math.min(100, stage.pct))}%` } : { width: "0%" }} />
+          <i style={exitEntry?.outcome === "succeeded" ? { width: "100%" } : (queued || exitEntry) ? { width: "0%" } : stage.pct != null ? { width: `${Math.max(0, Math.min(100, stage.pct))}%` } : undefined} />
         </div>
         {exitEntry && <CardExitOverlay outcome={exitEntry.outcome} compact />}
       </article>

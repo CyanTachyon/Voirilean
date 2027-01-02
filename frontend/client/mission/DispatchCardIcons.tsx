@@ -1,4 +1,4 @@
-import { ACCEPTANCE_JOB_KINDS, isQueuedJobState, JOB_PHASE_PROGRESS, jobDisplayStateLabel, jobStateLabel, LAKE_COMPILE_STEP_LABELS, sessionStatusLabel, SPLIT_JOB_KINDS } from "../domain";
+import { ACCEPTANCE_JOB_KINDS, isActiveJobState, isQueuedJobState, JOB_PHASE_PROGRESS, jobDisplayStateLabel, jobStateLabel, LAKE_COMPILE_STEP_LABELS, sessionStatusLabel, SPLIT_JOB_KINDS } from "../domain";
 import { computeProgressPercent, durationMs, formatCompactElapsed, formatProgressPercent } from "../format";
 import type { CardKind, OpsJobRow } from "../schema";
 import type { ExitOutcome } from "./dispatchExitMotion";
@@ -36,8 +36,17 @@ export function computeJobStageProgress(j: OpsJobRow, opts?: { handleQueued?: bo
   const hasCounts = j.activeStepProgressTotal != null && j.activeStepProgressTotal > 0 && j.activeStepProgressCurrent != null;
   if (j.activeStepLabel) {
     if (hasCounts) {
-      const pct = computeProgressPercent(j.activeStepProgressCurrent!, j.activeStepProgressTotal!);
-      const frac = `${j.activeStepProgressCurrent!.toLocaleString()} / ${j.activeStepProgressTotal!.toLocaleString()}`;
+      const cur = j.activeStepProgressCurrent!;
+      const tot = j.activeStepProgressTotal!;
+      if (isActiveJobState(j.state) && LAKE_COMPILE_STEP_LABELS.has(j.activeStepLabel) && cur >= tot) {
+        if (tot <= 1) return { label: j.activeStepLabel, pct: null };
+        const capped = Math.min(99.9, computeProgressPercent(cur, tot));
+        const frac = `${cur.toLocaleString()} / ${tot.toLocaleString()}`;
+        const pctStr = formatProgressPercent(capped);
+        return { label: j.activeStepLabel, pct: capped, countText: frac, countWithPctText: `${frac} (${pctStr})`, fractionText: `${frac} · ${pctStr}` };
+      }
+      const pct = computeProgressPercent(cur, tot);
+      const frac = `${cur.toLocaleString()} / ${tot.toLocaleString()}`;
       const pctStr = formatProgressPercent(pct);
       return { label: j.activeStepLabel, pct, countText: frac, countWithPctText: `${frac} (${pctStr})`, fractionText: `${frac} · ${pctStr}` };
     }
