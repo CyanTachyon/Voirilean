@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "bun run dev.ts",
     "build": "NODE_ENV=production bun run build.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.build.json --noEmit",
     "test": "bun run test/rendering.ts && bun run test/topography.ts && bun run test/landingLift.ts"

@@ -9,6 +9,7 @@ import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import { ProjectOverviewEditor } from "./ProjectOverviewEditor";
 import { toast } from "./ToastHost";
 import type { ProjectCardItem, ProjectSummary, RebuildProjectResponse, UserProfile } from "./schema";
+import "./admin/settingsAdmin.css";
 import { CardsTab } from "./admin/CardsTab";
 import { CreateCardModal } from "./admin/CreateCardModal";
 import { CreateProjectModal } from "./admin/CreateProjectModal";
@@ -32,8 +33,7 @@ function readGovLocation() {
   const qs = new URLSearchParams(location.search);
   const sec = ADMIN_SECTIONS.find(s => s === qs.get("sec")) || "projects";
   const gProject = qs.get("gProject")?.trim() || null;
-  const rawPtab = qs.get("ptab") === "deps" ? "dependencies" : qs.get("ptab");
-  const ptab = PROJECT_TABS.find(t => t === rawPtab) || "docs";
+  const ptab = PROJECT_TABS.find(t => t === qs.get("ptab")) || "docs";
   const sg = SETTINGS_GROUPS.find(g => g === qs.get("sg")) || "auth";
   return { sec, gProject, ptab, sg };
 }
@@ -190,20 +190,12 @@ export function AdminPanel({
   ).length;
 
   return (
-    <section className="vl-panel" aria-label="管理员控制台">
+    <section className="vl-panel vl-gov-panel" aria-label="管理员控制台">
       <div className={`vl-panel-head${section === "projects" && activeProject ? " is-project-open" : ""}`}>
         <div>
-          <div className="eyebrow">
-            {section === "users"
-              ? "平台治理 · 用户与权限"
-              : section === "settings"
-                ? "平台治理 · 系统设置"
-                : activeProject
-                  ? `项目治理 · ${activeProject.id}`
-                  : isGlobalAdmin
-                    ? "平台治理 · 多项目管理"
-                    : "项目治理"}
-          </div>
+          {section === "projects" && activeProject && (
+            <div className="eyebrow">{activeProject.id}</div>
+          )}
           <h1>
             <Shield size={20} />
             <span>
@@ -264,7 +256,7 @@ export function AdminPanel({
             <div className="vl-workspace-ident">
               <button
                 type="button"
-                className="vl-btn"
+                className="vlm-btn"
                 onClick={() => {
                   setEditingProjectId(null);
                   window.scrollTo?.(0, 0);
@@ -288,7 +280,7 @@ export function AdminPanel({
                 <>
                   <button
                     type="button"
-                    className="vl-btn"
+                    className="vlm-btn"
                     disabled={rebuildingProjectId === activeProject.id || Boolean(activeRebuildLabel)}
                     title="触发全量 Lean 编译校验、公理审计并预热中央共享产物缓存"
                     onClick={() => { void handleRebuildProject(activeProject, false); }}
@@ -300,7 +292,7 @@ export function AdminPanel({
                         ? "提交中…"
                         : "重编译预热"}
                   </button>
-                  <button type="button" className="vl-btn primary" onClick={() => openCreateCard(null)}>
+                  <button type="button" className="vlm-btn vlm-btn-cta" onClick={() => openCreateCard(null)}>
                     <Plus size={14} /> 创建任务卡
                   </button>
                 </>

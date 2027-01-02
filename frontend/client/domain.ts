@@ -1,6 +1,6 @@
 import type { NodeStatus, ProjectSummary } from "./schema";
 
-export const PROJECT_STATUS_ORDER: Record<ProjectSummary["status"], number> = {
+const PROJECT_STATUS_ORDER: Record<ProjectSummary["status"], number> = {
   ACTIVE: 0,
   COMPLETED: 1,
   ARCHIVED: 2,
@@ -29,14 +29,14 @@ export function compareProjects(
 }
 
 export const CARD_STATUS_META: Record<NodeStatus, { label: string; color: string }> = {
-  completed: { label: "已完成", color: "#10B981" },
-  active: { label: "进行中", color: "#3B82F6" },
-  ready: { label: "就绪", color: "#D4D4D8" },
-  blocked: { label: "待依赖", color: "#71717A" },
-  pending_approval: { label: "待审批", color: "#F59E0B" },
-  needs_human_review: { label: "需复核", color: "#F59E0B" },
-  error: { label: "命题错误", color: "#EF4444" },
-  canceled: { label: "已取消", color: "#52525B" },
+  completed: { label: "已完成", color: "#4FA893" },
+  active: { label: "进行中", color: "#7EA6C2" },
+  ready: { label: "就绪", color: "#C4CCD8" },
+  blocked: { label: "待依赖", color: "#7C8798" },
+  pending_approval: { label: "待审批", color: "#DFA55B" },
+  needs_human_review: { label: "需复核", color: "#DFA55B" },
+  error: { label: "命题错误", color: "#D96B5A" },
+  canceled: { label: "已取消", color: "#5A6673" },
 };
 
 export const CARD_STATUS_NAMES: Record<string, string> = Object.fromEntries(
@@ -76,10 +76,24 @@ export function jobKindShortLabel(kind: string): string {
   return JOB_KIND_SHORT_LABELS[kind.toUpperCase()] || "诊断";
 }
 
+export const ACCEPTANCE_JOB_KINDS = new Set(["ACCEPTANCE", "TERMINAL_TYPECHECK"]);
+export const SPLIT_JOB_KINDS = new Set(["SPLIT_TYPECHECK", "REFUTATION_CHECK"]);
+export const FORMAL_JOB_KINDS = new Set([...ACCEPTANCE_JOB_KINDS, ...SPLIT_JOB_KINDS]);
+
+export type JobHistoryLane = "acceptance" | "typecheck" | "diagnostic";
+
+/** Maps a job kind to the canonical backend `/api/operations/history` lane. */
+export function jobHistoryLane(kind: string): JobHistoryLane {
+  const k = kind.toUpperCase();
+  if (k === "ACCEPTANCE" || k === "REBUILD") return "acceptance";
+  if (k === "SPLIT_TYPECHECK" || k === "TERMINAL_TYPECHECK" || k === "REFUTATION_CHECK") return "typecheck";
+  return "diagnostic";
+}
+
 export const LAKE_COMPILE_STEP_KEYS = new Set(["build_lib", "phase2_targets", "build_lean"]);
 export const LAKE_COMPILE_STEP_LABELS = new Set(["编译主库与目标契约", "编译主库", "暂存目标验证", "目标文件编译"]);
 
-export const JOB_STATE_LABELS: Record<string, string> = {
+const JOB_STATE_LABELS: Record<string, string> = {
   queued: "排队", dispatching: "派发中", running: "处理中", passed: "已通过",
   failed: "失败", resource_failed: "资源失败", cancelled: "已取消",
 };
@@ -108,10 +122,15 @@ export const JOB_PHASE_LABELS: Record<string, string> = Object.fromEntries(
   Object.entries(JOB_PHASE_PROGRESS).map(([k, [, label]]) => [k, label]),
 );
 
-export const ACTIVE_JOB_STATES = new Set(["queued", "dispatching", "running"]);
+const ACTIVE_JOB_STATES = new Set(["queued", "dispatching", "running"]);
 
 export function isActiveJobState(state: string): boolean {
   return ACTIVE_JOB_STATES.has(state.toLowerCase());
+}
+
+export function isQueuedJobState(state: string): boolean {
+  const s = state.toLowerCase();
+  return s === "queued" || s === "dispatching";
 }
 
 export function jobDisplayStateLabel(state: string, kind?: string | null, phase?: string | null): string {
@@ -147,13 +166,25 @@ export function patchJobProgressRow<T extends JobProgressFields>(
   const nextTot = ev.activeStepProgressTotal ?? null;
   const nextUnit = ev.activeStepProgressUnit ?? null;
   if (
-    cur.phase === ev.phase && cur.attempt === ev.attempt && cur.activeStepLabel === nextLabel &&
-    cur.activeStepProgressCurrent === nextCur && cur.activeStepProgressTotal === nextTot && cur.activeStepProgressUnit === nextUnit
+    cur.phase === ev.phase &&
+    cur.attempt === ev.attempt &&
+    cur.activeStepLabel === nextLabel &&
+    cur.activeStepProgressCurrent === nextCur &&
+    cur.activeStepProgressTotal === nextTot &&
+    cur.activeStepProgressUnit === nextUnit
   ) return null;
-  return { ...cur, phase: ev.phase, attempt: ev.attempt, activeStepLabel: nextLabel, activeStepProgressCurrent: nextCur, activeStepProgressTotal: nextTot, activeStepProgressUnit: nextUnit };
+  return {
+    ...cur,
+    phase: ev.phase,
+    attempt: ev.attempt,
+    activeStepLabel: nextLabel,
+    activeStepProgressCurrent: nextCur,
+    activeStepProgressTotal: nextTot,
+    activeStepProgressUnit: nextUnit,
+  };
 }
 
-export const SESSION_STATE_LABELS: Record<string, string> = {
+const SESSION_STATE_LABELS: Record<string, string> = {
   active: "实现中",
   completed: "已完成",
   aborted: "已中止",
@@ -182,7 +213,7 @@ export const GIVE_UP_REASON_LABELS: Record<string, string> = {
   OUTGOING_ALL_VOIDED: "下游出边全作废",
 };
 
-export type BadgeTone = "danger" | "warn" | "ok" | "info" | "violet" | "muted" | "neutral";
+type BadgeTone = "danger" | "warn" | "ok" | "info" | "violet" | "muted" | "neutral";
 
 export function badgeToneClass(tone: BadgeTone): string {
   return tone === "neutral" ? "vl-badge" : `vl-badge tone-${tone}`;
@@ -270,6 +301,17 @@ export function jobStateTone(state: string): BadgeTone {
     default:
       return "neutral";
   }
+}
+
+export function jobStateMineralTone(
+  state: string,
+): "tone-jade" | "tone-cinnabar" | "tone-celadon" | "tone-ochre" | "tone-muted" {
+  const raw = jobStateTone(state);
+  if (raw === "ok") return "tone-jade";
+  if (raw === "danger") return "tone-cinnabar";
+  if (raw === "info") return "tone-celadon";
+  if (raw === "warn") return "tone-ochre";
+  return "tone-muted";
 }
 
 export function isProjectAdmin(

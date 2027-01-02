@@ -70,7 +70,7 @@ export function CopyButton({
   text,
   label = "复制",
   copiedLabel = "已复制",
-  className = "vl-btn",
+  className = "vlm-btn",
   iconSize = 13,
   showIcon = true,
   disabled = false,
@@ -125,7 +125,7 @@ export function FileImportButton({
   const inputRef = useRef<HTMLInputElement | null>(null);
   return (
     <>
-      <button type="button" className="vl-btn" onClick={() => inputRef.current?.click()}>
+      <button type="button" className="vlm-btn" onClick={() => inputRef.current?.click()}>
         {label}
       </button>
       <input

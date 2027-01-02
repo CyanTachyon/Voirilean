@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
+  ArrowUpRight,
+  ChevronDown,
   Cpu,
-  Download,
   DownloadCloud,
   Eye,
   EyeOff,
@@ -13,11 +14,10 @@ import {
 } from "lucide-react";
 import { apiFetch } from "../api";
 import { confirmDialog } from "../DialogHost";
-import { toast } from "../ToastHost";
 import { JOB_PHASE_LABELS, jobKindShortLabel } from "../domain";
-import { clockTime, errorMessage, formatBytes, formatSandboxMemMb } from "../format";
-import { SkeletonLines, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
-import { useKeyedAction } from "../hooks";
+import { clockTime, compactSpan, formatBytes, formatSandboxMemMb } from "../format";
+import { SkeletonLines, VlCheckbox, VlSelect } from "../FormControls";
+import { useKeyedAction, usePopoverDismiss } from "../hooks";
 import { Modal } from "../Modal";
 import { replaceQueryParams } from "../navigation";
 import type {
@@ -29,6 +29,7 @@ import type {
   WorkerCapacityConfig,
 } from "../schema";
 import { useSseResource } from "../useSseEvents";
+import "./computeGrid.css";
 
 const GRID_EVENTS = ["jobs_changed", "workers_changed"] as const;
 
@@ -49,12 +50,115 @@ interface ComputeGridViewProps {
 }
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const compactSpan = (sec: number): string => {
-  const s = Math.max(60, Math.round(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${Math.max(1, m)}m`;
-};
+
+function formatLeanEnvTag(raw: string): string {
+  const idx = raw.lastIndexOf(":");
+  if (idx > 0 && idx < raw.length - 1) return raw.slice(idx + 1);
+  return raw;
+}
+
+function LeanEnvControl({
+  nodeName,
+  readyEnvs,
+  preparingEnvs,
+  failedEnvs,
+  envVersions,
+}: {
+  nodeName: string;
+  readyEnvs: string[];
+  preparingEnvs: string[];
+  failedEnvs: Record<string, string>;
+  envVersions: Record<string, string>;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  usePopoverDismiss(open, rootRef, () => setOpen(false));
+
+  const failedEntries = Object.entries(failedEnvs);
+  const total = readyEnvs.length + preparingEnvs.length + failedEntries.length;
+  if (total === 0) return null;
+
+  const tone = failedEntries.length > 0 ? "cinnabar" : preparingEnvs.length > 0 ? "ochre" : "jade";
+  const summaryParts: string[] = [];
+  if (readyEnvs.length > 0 && preparingEnvs.length === 0 && failedEntries.length === 0) {
+    summaryParts.push(`${readyEnvs.length} 个环境`);
+  } else {
+    if (readyEnvs.length > 0) summaryParts.push(`${readyEnvs.length} 就绪`);
+    if (preparingEnvs.length > 0) summaryParts.push(`${preparingEnvs.length} 预热`);
+    if (failedEntries.length > 0) summaryParts.push(`${failedEntries.length} 失败`);
+  }
+  const summaryText = summaryParts.join(" · ");
+
+  const items: Array<{ key: string; status: "ready" | "preparing" | "failed"; label: string; full: string; reason?: string }> = [
+    ...failedEntries.map(([env, reason]) => {
+      const full = envVersions[env] || env;
+      return { key: `f-${env}`, status: "failed" as const, label: formatLeanEnvTag(full), full, reason };
+    }),
+    ...preparingEnvs.map(env => {
+      const full = envVersions[env] || env;
+      return { key: `p-${env}`, status: "preparing" as const, label: formatLeanEnvTag(full), full };
+    }),
+    ...readyEnvs.map(env => {
+      const full = envVersions[env] || env;
+      return { key: `r-${env}`, status: "ready" as const, label: formatLeanEnvTag(full), full };
+    }),
+  ];
+
+  const statusMeta = {
+    ready: { text: "已就绪", toneClass: "vlm-tone-jade" },
+    preparing: { text: "预热中", toneClass: "vlm-tone-ochre" },
+    failed: { text: "失败", toneClass: "vlm-tone-cinnabar" },
+  };
+
+  return (
+    <div ref={rootRef} className="grid-env-ctrl">
+      <button
+        type="button"
+        className={`vlm-row grid-env-trigger${open ? " is-open" : ""}`}
+        aria-expanded={open}
+        aria-haspopup="true"
+        aria-label={`查看 ${nodeName} 已配置的 ${total} 个 Lean 编译环境`}
+        title={items.map(item => `${item.full}（${statusMeta[item.status].text}）`).join("\n")}
+        onClick={() => setOpen(v => !v)}
+      >
+        <i className={`vlm-dot grid-env-dot is-${tone}`} aria-hidden="true" />
+        <span className="vlm-num">{summaryText}</span>
+        <ChevronDown size={12} className="grid-env-chev" aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div className="vlm-popover grid-env-popover" role="region" aria-label={`${nodeName} Lean 编译环境列表`}>
+          <div className="vlm-row-between grid-env-pop-head">
+            <span>Lean 编译环境</span>
+            <span className="vlm-num">{total}</span>
+          </div>
+          <ul className="grid-env-pop-list">
+            {items.map(item => {
+              const meta = statusMeta[item.status];
+              return (
+                <li key={item.key} className="grid-env-pop-item">
+                  <div className="vlm-row-between grid-env-pop-row">
+                    <span className={`vlm-row vlm-mono grid-env-pop-ver ${meta.toneClass}`}>
+                      <i className="vlm-dot" aria-hidden="true" />
+                      <strong>{item.label}</strong>
+                    </span>
+                    <span className={`grid-env-pop-state ${meta.toneClass}`}>{meta.text}</span>
+                  </div>
+                  {item.full !== item.label && (
+                    <div className="vlm-mono grid-env-pop-full" title={item.full}>{item.full}</div>
+                  )}
+                  {item.reason && (
+                    <div className="grid-env-pop-reason">{item.reason}</div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function buildPolyline(
   points: MonitorPoint[],
@@ -117,12 +221,14 @@ function buildPolyline(
 function MetricCurveCard({
   title,
   valueLabel,
+  currentValue,
   subLabel,
   points,
   primaryKey,
   secondaryKey,
   primaryColor,
   secondaryColor,
+  hotThreshold,
   ymax,
   start,
   end,
@@ -131,12 +237,14 @@ function MetricCurveCard({
 }: {
   title: string;
   valueLabel: string;
+  currentValue?: number | null;
   subLabel?: string;
   points: MonitorPoint[];
   primaryKey: "cpu" | "memory" | "disk" | "rx";
   secondaryKey?: "tx";
   primaryColor: string;
   secondaryColor?: string;
+  hotThreshold?: number;
   ymax: number;
   start: number;
   end: number;
@@ -145,9 +253,9 @@ function MetricCurveCard({
 }) {
   const [hoverPt, setHoverPt] = useState<MonitorPoint | null>(null);
   const w = 240;
-  const h = 54;
+  const h = 52;
   const plotTop = 3;
-  const plotBottom = 51;
+  const plotBottom = 49;
 
   const { effStart, effEnd, sampledSpanSec, autoFitted } = useMemo(() => {
     const valid = points.filter(
@@ -210,12 +318,17 @@ function MetricCurveCard({
   const hasData = Boolean(p1.line || p2?.line);
   const maxLabel = !secondaryKey && ymax === 100 ? "100%" : formatVal(ymax);
   const midY = (plotTop + plotBottom) * 0.5;
+  const shownVal = hoverPt ? hoverPt[primaryKey] : currentValue;
+  const isHot = Boolean(hotThreshold != null && !secondaryKey && isNum(shownVal) && shownVal >= hotThreshold);
 
   return (
-    <div className="grid-metric-card">
-      <div className="grid-metric-head">
-        <span style={{ color: "var(--text-3)" }}>{title}</span>
-        <span className="mono" style={{ fontWeight: 600, fontSize: secondaryKey ? 11 : 12, whiteSpace: "nowrap" }}>
+    <div
+      className="vlm-stack grid-tele-col"
+      title={`采样区间 ${clockTime(effStart, false)}–${clockTime(effEnd, false)}`}
+    >
+      <div className="vlm-row-between grid-tele-head">
+        <span className="grid-tele-label">{title}</span>
+        <span className={`vlm-mono vlm-trunc grid-tele-val${secondaryKey ? " is-net" : ""}${isHot ? " is-hot" : ""}`}>
           {hoverPt
             ? secondaryKey
               ? `↓${formatVal(hoverPt[primaryKey])} ↑${formatVal(hoverPt[secondaryKey])}`
@@ -226,7 +339,7 @@ function MetricCurveCard({
 
       <div className={`grid-metric-plot${hasData ? "" : " is-empty"}`}>
         {hasData && (
-          <div className="grid-metric-yaxis mono" aria-hidden="true">
+          <div className="grid-metric-yaxis vlm-mono" aria-hidden="true">
             <span>{maxLabel}</span>
             <span>0</span>
           </div>
@@ -241,51 +354,79 @@ function MetricCurveCard({
           aria-label={`${title} 实时曲线`}
         >
           {!hasData ? (
-            <text x={w * 0.5} y={h * 0.5 + 3} textAnchor="middle" fill="var(--text-3)" fontSize={10} style={{ pointerEvents: "none" }}>
+            <text x={w * 0.5} y={h * 0.5 + 3} textAnchor="middle" fill="var(--grid-muted)" fontSize={10} style={{ pointerEvents: "none" }}>
               暂无采样数据
             </text>
           ) : (
             <>
-              <line x1={0} y1={plotTop} x2={w} y2={plotTop} stroke="var(--border)" strokeDasharray="2 3" strokeWidth={0.65} />
-              <line x1={0} y1={midY} x2={w} y2={midY} stroke="var(--border)" strokeDasharray="3 3" strokeWidth={0.75} />
-              <line x1={0} y1={plotBottom} x2={w} y2={plotBottom} stroke="var(--border)" strokeWidth={0.75} />
-              {p1.area && <path d={p1.area} fill={primaryColor} opacity={0.11} />}
-              {p1.line && <path d={p1.line} fill="none" stroke={primaryColor} strokeWidth={1.75} vectorEffect="non-scaling-stroke" />}
+              <line x1={0} y1={plotTop} x2={w} y2={plotTop} stroke="var(--grid-line)" strokeDasharray="2 3" strokeWidth={0.75} />
+              <line x1={0} y1={midY} x2={w} y2={midY} stroke="var(--grid-line)" strokeDasharray="3 3" strokeWidth={0.75} />
+              <line x1={0} y1={plotBottom} x2={w} y2={plotBottom} stroke="var(--grid-line-strong)" strokeWidth={0.85} />
+              {p1.area && <path d={p1.area} fill={primaryColor} opacity={0.10} />}
+              {p1.line && <path d={p1.line} fill="none" stroke={primaryColor} strokeWidth={1.7} vectorEffect="non-scaling-stroke" />}
               {p2?.line && (
                 <path
                   d={p2.line}
                   fill="none"
-                  stroke={secondaryColor || "var(--chart-tx)"}
-                  strokeWidth={1.5}
+                  stroke={secondaryColor || "var(--grid-tx)"}
+                  strokeWidth={1.4}
                   strokeDasharray="4 3"
                   vectorEffect="non-scaling-stroke"
                 />
               )}
               {hoverX != null && (
-                <line x1={hoverX} y1={plotTop} x2={hoverX} y2={plotBottom} stroke="var(--text-2)" strokeWidth={1} strokeDasharray="2 2" />
+                <line x1={hoverX} y1={plotTop} x2={hoverX} y2={plotBottom} stroke="var(--grid-ink-2)" strokeWidth={1} strokeDasharray="2 2" />
               )}
             </>
           )}
         </svg>
       </div>
 
-      <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)", display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "2px 8px" }}>
-        <span style={{ whiteSpace: "nowrap" }}>
-          {hoverPt
-            ? clockTime(hoverPt.t, false)
-            : autoFitted && sampledSpanSec
-              ? `${subLabel ? `${subLabel} · ` : ""}近 ${compactSpan(sampledSpanSec)} 采样`
-              : subLabel || "实时采样"}
-        </span>
-        {secondaryKey ? (
-          <span style={{ whiteSpace: "nowrap" }} title={`采样区间 ${clockTime(effStart, false)}–${clockTime(effEnd, false)}`}>实线 RX · 虚线 TX</span>
-        ) : (
-          <span style={{ whiteSpace: "nowrap" }} title={`可用采样 ${clockTime(effStart, false)}–${clockTime(effEnd, false)}`}>
-            {clockTime(effStart, false)}–{clockTime(effEnd, false)}
-          </span>
-        )}
+      <div className="vlm-row-wrap vlm-row-between vlm-mono grid-tele-foot">
+        <span>{hoverPt ? clockTime(hoverPt.t, false) : subLabel || "实时采样"}</span>
+        {hoverPt ? (
+          subLabel ? <span>{subLabel}</span> : null
+        ) : secondaryKey ? (
+          <span>实线 RX · 虚线 TX</span>
+        ) : autoFitted && sampledSpanSec ? (
+          <span>近 {compactSpan(sampledSpanSec)} 采样</span>
+        ) : null}
       </div>
     </div>
+  );
+}
+
+function SlotTicks({
+  busy,
+  total,
+  tone,
+  ochreCount = 0,
+}: {
+  busy: number;
+  total: number;
+  tone: "cel" | "jade";
+  ochreCount?: number;
+}) {
+  if (total <= 0) return null;
+  const maxTicks = 12;
+  const tickCount = Math.min(total, maxTicks);
+  const scale = total > maxTicks ? maxTicks / total : 1;
+  const filledTotal = Math.min(tickCount, total > maxTicks ? Math.round(busy * scale) : busy);
+  const ochreTicks = tone === "cel" ? Math.min(filledTotal, total > maxTicks ? Math.round(ochreCount * scale) : ochreCount) : 0;
+  return (
+    <span className="vlm-row grid-ticks" aria-hidden="true">
+      {Array.from({ length: tickCount }, (_, i) => {
+        const cls =
+          i < ochreTicks
+            ? " is-busy-ochre"
+            : i < filledTotal
+              ? tone === "cel"
+                ? " is-busy-cel"
+                : " is-busy-jade"
+              : "";
+        return <i key={i} className={`grid-tick${cls}`} />;
+      })}
+    </span>
   );
 }
 
@@ -574,6 +715,10 @@ export function ComputeGridView({
   const sandboxSlotsTotal = displayNodes
     .filter(n => n.online && isSandboxReady(n))
     .reduce((s, n) => s + n.agentSandboxSlots, 0);
+  const onlinePct = displayNodes.length > 0 ? Math.min(100, (onlineCount / displayNodes.length) * 100) : 0;
+  const leanPct = leanSlotsTotal > 0 ? Math.min(100, (leanBusyTotal / leanSlotsTotal) * 100) : 0;
+  const sandboxPct = sandboxSlotsTotal > 0 ? Math.min(100, (sandboxBusyTotal / sandboxSlotsTotal) * 100) : 0;
+  const hasQueued = Boolean(monitor && (monitor.queuedAcceptanceCount > 0 || monitor.queuedDiagnosticCount > 0));
   const isLoopbackIp = (ip: string) => ip === "localhost" || ip === "::1" || ip.startsWith("127.");
   const maskIp = (ip: string) => {
     if (isLoopbackIp(ip)) return ip;
@@ -583,103 +728,168 @@ export function ComputeGridView({
   };
 
   return (
-    <section className="vl-main-workspace" aria-label="算力网监控与节点控制">
-      <div className="vl-subview-header">
-        <div className="vl-subview-title" style={{ minWidth: 0 }}>
-          <div
-            className="eyebrow"
-            style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}
-          >
-            {!monitor && !monitorError ? (
-              "算力集群 · 正在加载节点状态…"
-            ) : (
-              <>
-                算力集群 · 在线 {onlineCount} / 共 {displayNodes.length} 台 · Lean 编译槽 {leanBusyTotal}/{leanSlotsTotal} · Agent 沙箱 {sandboxBusyTotal}/{sandboxSlotsTotal}
-                {offlineCount > 0 ? ` · ${offlineCount} 台离线` : ""}
-                {monitor && (monitor.queuedAcceptanceCount > 0 || monitor.queuedDiagnosticCount > 0)
-                  ? ` · 排队 ${monitor.queuedAcceptanceCount}/${monitor.queuedDiagnosticCount}`
-                  : ""}
-              </>
-            )}
-          </div>
-          <h1>算力网</h1>
+    <section className="vl-main-workspace vlm-page grid-workspace" aria-label="算力网监控与节点控制">
+      {/* Layer 0: Box-free Editorial Masthead */}
+      <header className="vlm-row-wrap vlm-row-between grid-masthead">
+        <div className="vlm-row-wrap grid-masthead-title">
+          <h1 className="vlm-masthead-title">算力网</h1>
+          <span className="grid-masthead-sub vlm-mono">
+            {!monitor && !monitorError
+              ? "COMPUTE GRID · 正在加载节点状态…"
+              : `COMPUTE GRID · 采样 ${clockTime(startSec, false)}–${clockTime(nowSec, false)}`}
+          </span>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 10px" }}>
-          <SlidingTabs<MonitorRange>
-            variant="seg"
-            role="group"
-            ariaLabel="监控采样时间窗"
-            value={range}
-            onChange={setRange}
-            items={(["1h", "6h", "24h", "3d"] as const).map(r => ({
-              value: r,
-              label: RANGE_META[r].label,
-            }))}
-          />
-
-          {user && projects.length > 0 && (
-            <VlSelect
-              size="sm"
-              ariaLabel="按项目对照节点工具链环境"
-              value={projectFilter}
-              options={[
-                { value: "", label: "工具链对照：全部" },
-                ...projects.map(p => ({ value: p.id, label: `工具链：${p.id}` })),
-              ]}
-              onChange={setProjectFilter}
-            />
-          )}
-
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "nowrap" }}>
-            {user && (
-              <VlCheckbox checked={onlyMine} onChange={setOnlyMine} label="仅我的节点" />
-            )}
-
-            {user && (
-              <button
-                type="button"
-                className="vl-btn sm primary"
-                title="前往个人中心「算力节点」页签配置并下载一键部署包"
-                onClick={onOpenWorkerBundle}
-              >
-                <Download size={13} /> 下载节点 →
-              </button>
-            )}
-
+        <div className="vlm-row vlm-shrink-0">
+          {user && (
             <button
               type="button"
-              className="icon-button"
-              onClick={() => void refreshGrid(true)}
-              title="立即刷新"
-              aria-label="立即刷新"
+              className="vlm-btn vlm-btn-cta grid-cta-btn"
+              title="前往个人中心「算力节点」页签配置并下载一键部署包"
+              onClick={onOpenWorkerBundle}
             >
-              <RefreshCw size={15} />
+              下载节点 →
             </button>
+          )}
+          <button
+            type="button"
+            className="vlm-btn vlm-btn-icon grid-refresh-btn"
+            onClick={() => void refreshGrid(true)}
+            title="立即刷新"
+            aria-label="立即刷新"
+          >
+            <RefreshCw size={15} />
+          </button>
+        </div>
+      </header>
+
+      {/* Layer 0: Open Hairline Cluster Ledger & Borderless Inline Controls */}
+      <div className="vlm-row-wrap vlm-row-between grid-ledger">
+        <div className="vlm-row-wrap grid-ledger-stats">
+          {!monitor && !monitorError ? (
+            [0, 1, 2].map(i => (
+              <div key={i} className="vlm-stack grid-stat-item">
+                <span className="vl-inline-skel" style={{ width: 56, height: 11 }} />
+                <span className="vl-inline-skel" style={{ width: 74, height: 19, marginTop: 2 }} />
+              </div>
+            ))
+          ) : (
+            <>
+              <div className="vlm-stack grid-stat-item">
+                <span className="vlm-row vlm-gap-sm grid-stat-k">
+                  在线节点
+                  {offlineCount > 0 && <span className="grid-stat-warn vlm-mono">{offlineCount} 离线</span>}
+                </span>
+                <span className="vlm-kpi-val vlm-mono grid-stat-v">
+                  {onlineCount}
+                  <span className="grid-stat-unit">/ {displayNodes.length} 台</span>
+                </span>
+                <span className="grid-stat-bar" aria-hidden="true">
+                  <i className="is-jade" style={{ width: `${onlinePct}%` }} />
+                </span>
+              </div>
+
+              <div className="vlm-stack grid-stat-item">
+                <span className="vlm-row vlm-gap-sm grid-stat-k">
+                  Lean 编译槽
+                  {hasQueued && monitor && (
+                    <span
+                      className="vlm-stamp vlm-tone-ochre vlm-mono grid-stamp"
+                      title={`当前排队：正式验收 ${monitor.queuedAcceptanceCount} / 普通诊断 ${monitor.queuedDiagnosticCount}`}
+                    >
+                      排队 {monitor.queuedAcceptanceCount}/{monitor.queuedDiagnosticCount}
+                    </span>
+                  )}
+                </span>
+                <span className="vlm-kpi-val vlm-mono grid-stat-v">
+                  {leanBusyTotal}
+                  <span className="grid-stat-unit">/ {leanSlotsTotal} 槽</span>
+                </span>
+                <span className="grid-stat-bar" aria-hidden="true">
+                  <i className="is-celadon" style={{ width: `${leanPct}%` }} />
+                </span>
+              </div>
+
+              <div className="vlm-stack grid-stat-item">
+                <span className="vlm-row vlm-gap-sm grid-stat-k">Agent 沙箱</span>
+                <span className="vlm-kpi-val vlm-mono grid-stat-v">
+                  {sandboxBusyTotal}
+                  <span className="grid-stat-unit">/ {sandboxSlotsTotal} 槽</span>
+                </span>
+                <span className="grid-stat-bar" aria-hidden="true">
+                  <i className="is-jade" style={{ width: `${sandboxPct}%` }} />
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="vlm-row-wrap grid-ledger-controls">
+          {user && projects.length > 0 && (
+            <>
+              <VlSelect
+                className="grid-inline-select"
+                size="sm"
+                ariaLabel="按项目对照节点工具链环境"
+                value={projectFilter}
+                options={[
+                  { value: "", label: "工具链对照：全部" },
+                  ...projects.map(p => ({ value: p.id, label: `工具链：${p.id}` })),
+                ]}
+                onChange={setProjectFilter}
+              />
+              <span className="vlm-masthead-sep grid-ctrl-sep" aria-hidden="true" />
+            </>
+          )}
+
+          {user && (
+            <>
+              <VlCheckbox checked={onlyMine} onChange={setOnlyMine} label="仅我的节点" />
+              <span className="vlm-masthead-sep grid-ctrl-sep" aria-hidden="true" />
+            </>
+          )}
+
+          <div className="vlm-utabs grid-range-tabs" role="group" aria-label="监控采样时间窗">
+            {(["1h", "6h", "24h", "3d"] as const).map(r => (
+              <button
+                key={r}
+                type="button"
+                className={`vlm-utab vlm-mono grid-range-tab${range === r ? " is-active" : ""}`}
+                aria-pressed={range === r}
+                onClick={() => setRange(r)}
+              >
+                {RANGE_META[r].label}
+              </button>
+            ))}
           </div>
         </div>
       </div>
 
       {monitorError && (
-        <div className="vl-error" style={{ marginBottom: 14, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+        <div className="vl-error" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <span>{monitorError}</span>
-          <button type="button" className="vl-btn sm" onClick={() => void refreshGrid(true)}>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void refreshGrid(true)}>
             <RefreshCw size={12} /> 重试
           </button>
         </div>
       )}
 
+      {/* Layer 1: Single-Layer Hairline-Divided Node Panels */}
       {!monitor ? (
-        <div className="grid-node-list" role="status" aria-label="正在加载算力集群遥测">
+        <div className="vlm-stack grid-node-list" role="status" aria-label="正在加载算力集群遥测">
           {[1, 2].map(i => (
-            <div key={i} className="vl-card" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                <span className="vl-inline-skel" style={{ width: 180, height: 16 }} />
-                <span className="vl-inline-skel" style={{ width: 92, height: 24 }} />
+            <div key={i} className="vlm-card vlm-stack grid-node-card">
+              <div className="vlm-row-wrap vlm-row-between grid-node-head">
+                <SkeletonLines widths={[[180, 16], [280, 11]]} gap={8} />
+                <span className="vl-inline-skel" style={{ width: 168, height: 28 }} />
               </div>
-              <div className="grid-metrics-4">
+              <div className="grid-lanes">
+                <SkeletonLines className="vlm-stack grid-lane" widths={[[130, 12], ["64%", 16]]} gap={8} />
+                <SkeletonLines className="vlm-stack grid-lane" widths={[[130, 12], ["58%", 16]]} gap={8} />
+              </div>
+              <div className="grid-tele-grid">
                 {[1, 2, 3, 4].map(k => (
-                  <SkeletonLines key={k} className="grid-metric-card" widths={[[64, 12], ["100%", 52]]} />
+                  <SkeletonLines key={k} className="vlm-stack grid-tele-col" widths={[[72, 12], ["100%", 48], [96, 10]]} gap={7} />
                 ))}
               </div>
             </div>
@@ -688,10 +898,11 @@ export function ComputeGridView({
       ) : displayNodes.length === 0 ? (
         <div className="vl-loading">{onlyMine ? "暂无归属于您的算力节点。" : "暂无已注册算力节点。"}</div>
       ) : (
-        <div className="grid-node-list">
+        <div className="vlm-stack grid-node-list">
           {displayNodes.map((node: MonitorNode) => {
             const isManaging = managingNodeId === node.id;
             const idleSlots = Math.max(0, node.configuredSlots - node.activeJobs.length);
+            const acceptCount = node.activeJobs.filter(j => j.kind === "ACCEPTANCE").length;
 
             const memUsed = Math.max(0, node.capacity.memoryTotal - node.capacity.memoryAvailable);
             const memDetail =
@@ -710,73 +921,93 @@ export function ComputeGridView({
               isNum(node.current.rx) || isNum(node.current.tx)
                 ? `↓${formatBytes(node.current.rx ?? 0, true)}/s ↑${formatBytes(node.current.tx ?? 0, true)}/s`
                 : "—";
-            const netSub = node.networkTotals
-              ? `${RANGE_META[range].label} 累计 ↓${formatBytes(node.networkTotals.rxBytes, true)} ↑${formatBytes(node.networkTotals.txBytes, true)}`
-              : "等待网络采样";
+            const netSub = !node.online
+              ? "节点离线 · 最后历史采样"
+              : node.networkTotals
+                ? `${RANGE_META[range].label}累计 ↓${formatBytes(node.networkTotals.rxBytes, true)} ↑${formatBytes(node.networkTotals.txBytes, true)}`
+                : "等待网络采样";
 
-            const statusDot = node.online ? "dot-online" : "dot-offline";
             const leanActive = isLeanEnabled(node);
+            const activeSandboxes = node.sandbox?.activeSandboxIds ?? [];
+            const sandboxIdleSlots = Math.max(0, node.agentSandboxSlots - activeSandboxes.length);
+            const hasDocker = node.sandbox?.backend === "DOCKER";
+            const quotaTip = `单容器配额：${formatSandboxMemMb(node.agentSandboxMemoryMb)} / ${node.agentSandboxCpuCores} 核 / ${node.agentSandboxPidsLimit} pids`;
+
             const roleParts = [
               ...(node.enabled ? [node.allowDiagnostic && "Lean 诊断", node.trusted && node.allowTypecheck && "拆卡预检", node.trusted && node.allowAcceptance && "正式验收"] : []),
               node.allowAgentSandbox && "Agent 沙箱",
             ].filter(Boolean);
             const roleLabels = roleParts.length > 0 ? roleParts.join(" / ") : "仅挂机";
 
+            const hasEnvs =
+              node.readyEnvs.length > 0 ||
+              node.preparingEnvs.length > 0 ||
+              Object.keys(node.failedEnvs).length > 0;
+
+            const leanDisabled = !leanActive && node.activeJobs.length === 0;
+            const sandboxDisabled = !node.allowAgentSandbox && activeSandboxes.length === 0;
+            const showLanes = !leanDisabled || !sandboxDisabled;
+
             return (
-              <article key={node.id} className="grid-node-card">
-                {/* Node Header */}
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
-                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-                      <span className={`vl-dot lg ${statusDot}`} title={node.online ? "节点在线" : "节点离线"} />
-                      <strong style={{ fontSize: 15.5, letterSpacing: "-0.015em" }}>{node.label || node.nodeName}</strong>
+              <article
+                key={node.id}
+                className={`vlm-card vlm-stack grid-node-card${!node.online ? " is-offline" : ""}`}
+              >
+                {/* Band 1: Node Identity & Actions */}
+                <div className="vlm-row-wrap vlm-row-between grid-node-head">
+                  <div className="vlm-stack grid-node-identity">
+                    <div className="vlm-row-wrap">
+                      <span
+                        className={`vlm-dot grid-status-dot ${node.online ? "vlm-tone-jade" : "vlm-tone-cinnabar"}`}
+                        title={node.online ? "节点在线" : "节点离线"}
+                      />
+                      <strong className="grid-node-name">{node.label || node.nodeName}</strong>
                       {node.label && node.label !== node.nodeName && (
-                        <code style={{ fontSize: 12, color: "var(--text-3)" }}>{node.nodeName}</code>
+                        <code className="grid-node-raw vlm-mono">{node.nodeName}</code>
                       )}
-                      {node.isBuiltinCentral && <span className="vl-badge">中央内置</span>}
-                      {node.trusted && !node.isBuiltinCentral && <span className="vl-badge tone-ok">受信任</span>}
+                      {node.isBuiltinCentral && <span className="vlm-stamp vlm-tone-muted grid-stamp">中央内置</span>}
+                      {node.trusted && !node.isBuiltinCentral && <span className="vlm-stamp vlm-tone-jade grid-stamp">受信任</span>}
                       {projectFilter && (
-                        <span className="vl-status-pill">
-                          <span className={`vl-dot ${node.runtimeMatched ? "dot-completed" : "dot-pending"}`} />
+                        <span className={`vlm-stamp grid-stamp ${node.runtimeMatched ? "vlm-tone-jade" : "vlm-tone-ochre"}`}>
                           {node.runtimeMatched ? "目标项目就绪" : "缺少项目工具链"}
                         </span>
                       )}
                     </div>
-                    <div className="mono" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 10px", fontSize: 12, color: "var(--text-3)" }}>
-                      <span>角色：{roleLabels}</span>
+
+                    <div className="vlm-row-wrap vlm-mono grid-node-meta">
+                      <span className="grid-node-roles">角色：{roleLabels}</span>
                       {node.osPlatform && (
-                        <span style={{ whiteSpace: "nowrap" }} title="操作系统与架构">
-                          <Monitor size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+                        <span className="vlm-row vlm-gap-xs grid-meta-item" title="操作系统与架构">
+                          <Monitor size={12} />
                           {node.osPlatform}
                         </span>
                       )}
                       {!node.isBuiltinCentral && (node.ownerDisplayName || node.ownerUsername) && (
                         <span
-                          style={{ whiteSpace: "nowrap" }}
+                          className="vlm-row vlm-gap-xs grid-meta-item"
                           title={
                             node.ownerUsername
                               ? `所属用户：${node.ownerDisplayName || node.ownerUsername} (@${node.ownerUsername})`
                               : "所属用户"
                           }
                         >
-                          <User size={12} style={{ verticalAlign: -2, marginRight: 3 }} />
+                          <User size={12} />
                           {node.ownerDisplayName || node.ownerUsername}
                         </span>
                       )}
-                      <span style={{ whiteSpace: "nowrap" }}>
-                        <Cpu size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+                      <span className="vlm-row vlm-gap-xs grid-meta-item">
+                        <Cpu size={12} />
                         {node.capacity.cpus || "—"} 核
                       </span>
                       {node.ip && (
                         isLoopbackIp(node.ip) ? (
-                          <span className="mono" style={{ color: "var(--text-3)", fontSize: 12, whiteSpace: "nowrap", flexShrink: 0 }} title="本地回环地址">
+                          <span className="vlm-row vlm-gap-xs grid-meta-item" title="本地回环地址">
                             {node.ip}
                           </span>
                         ) : (
                           <button
                             type="button"
-                            className="vl-link-btn mono"
-                            style={{ display: "inline-flex", alignItems: "center", gap: 4, textDecoration: "none", color: "var(--text-3)", fontSize: 12, whiteSpace: "nowrap", flexShrink: 0 }}
+                            className="vlm-row vlm-gap-xs vlm-mono grid-ip-btn"
                             onClick={() => setShowIps(v => !v)}
                             title={showIps ? "点击隐藏节点 IP" : "点击显示完整节点 IP"}
                           >
@@ -789,10 +1020,10 @@ export function ComputeGridView({
                   </div>
 
                   {(node.canEditSlots || node.canEditRoles) && (
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <div className="vlm-row vlm-gap-sm vlm-shrink-0">
                       <button
                         type="button"
-                        className="vl-btn sm"
+                        className="vlm-btn grid-action-btn"
                         disabled={busyId === node.id || !node.online}
                         onClick={() => void provisionWorker(node)}
                         title="触发 Lean 工具链与 Mathlib 缓存预热"
@@ -801,7 +1032,7 @@ export function ComputeGridView({
                       </button>
                       <button
                         type="button"
-                        className={`vl-btn sm ${isManaging ? "primary" : ""}`}
+                        className={`vlm-btn grid-action-btn${isManaging ? " is-active" : ""}`}
                         onClick={() => openConfigModal(node)}
                       >
                         <Settings2 size={13} /> 节点配置
@@ -809,10 +1040,11 @@ export function ComputeGridView({
                       {!node.online && !node.isBuiltinCentral && node.canEditSlots && (
                         <button
                           type="button"
-                          className="icon-button"
+                          className="vlm-btn vlm-btn-icon is-danger grid-action-btn"
                           disabled={busyId === node.id}
                           onClick={() => void removeWorker(node)}
                           title="删除离线节点"
+                          aria-label="删除离线节点"
                         >
                           <Trash2 size={14} />
                         </button>
@@ -821,164 +1053,190 @@ export function ComputeGridView({
                   )}
                 </div>
 
-                {/* Toolchain Ready / Failed Badges */}
-                {(node.readyEnvs.length > 0 || node.preparingEnvs.length > 0 || Object.keys(node.failedEnvs).length > 0) && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {node.readyEnvs.map(env => (
-                      <span key={env} className="vl-badge">
-                        <span className="vl-dot dot-completed" />
-                        {node.envVersions[env] || env.slice(0, 10)}
-                      </span>
-                    ))}
-                    {node.preparingEnvs.map(env => (
-                      <span key={env} className="vl-badge">
-                        <span className="vl-dot dot-pending" />
-                        预热中 {node.envVersions[env] || env.slice(0, 8)}
-                      </span>
-                    ))}
-                    {Object.entries(node.failedEnvs).map(([env, reason]) => (
-                      <span key={env} className="vl-badge" title={reason} style={{ color: "var(--danger-text)", borderColor: "var(--danger-border)" }}>
-                        <span className="vl-dot dot-error" />
-                        失败 {node.envVersions[env] || env.slice(0, 8)}
-                      </span>
-                    ))}
+                {/* Band 2: Chip-Free Hairline Scheduling Lanes (hide row when both disabled; blank cell when one disabled) */}
+                {showLanes && (
+                  <div className="grid-lanes">
+                    {leanDisabled ? (
+                      <div className="vlm-stack grid-lane is-empty" aria-hidden="true" />
+                    ) : (
+                      <div className="vlm-stack grid-lane" aria-label={`${node.nodeName} Lean 编译并发槽位`}>
+                        <div className="vlm-row-wrap vlm-row-between grid-lane-top">
+                          <div className="vlm-row-wrap grid-lane-heading">
+                            <span
+                              className="grid-lane-title"
+                              title="Lean 编译与正式验收并发槽位（独立于云电脑沙箱槽位）"
+                            >
+                              Lean 编译槽
+                            </span>
+                            {hasEnvs && (
+                              <LeanEnvControl
+                                nodeName={node.nodeName}
+                                readyEnvs={node.readyEnvs}
+                                preparingEnvs={node.preparingEnvs}
+                                failedEnvs={node.failedEnvs}
+                                envVersions={node.envVersions}
+                              />
+                            )}
+                          </div>
+
+                          <div className="vlm-row vlm-shrink-0 vlm-mono grid-lane-stat">
+                            {!node.online ? (
+                              <span className="is-offline">离线</span>
+                            ) : (
+                              <>
+                                <SlotTicks
+                                  busy={node.activeJobs.length}
+                                  total={node.configuredSlots}
+                                  tone="cel"
+                                  ochreCount={acceptCount}
+                                />
+                                <span>{node.activeJobs.length}/{node.configuredSlots}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="vlm-stack vlm-gap-sm">
+                          {node.activeJobs.map((job, jobIdx) => {
+                            const phaseKey = job.phase.toLowerCase();
+                            const phaseText = JOB_PHASE_LABELS[phaseKey] || job.phase;
+                            const kindShort = jobKindShortLabel(job.kind);
+                            const jobLabel = job.cardCode ? `${job.projectId}:${job.cardCode}` : job.id.slice(0, 8);
+                            return (
+                              <button
+                                key={job.id}
+                                type="button"
+                                className={`vlm-row-between grid-job-row${job.kind === "ACCEPTANCE" ? " is-ochre" : ""}`}
+                                style={jobIdx > 0 ? ({ "--grid-surge-delay": `${jobIdx * -0.65}s` } as CSSProperties) : undefined}
+                                title={`${jobLabel} · ${job.kind} (${phaseText}) · 点击查看步骤详情与日志`}
+                                onClick={() => onOpenJobDetail(job.id)}
+                              >
+                                <span className="vlm-row grid-job-main">
+                                  <span className="grid-job-kind">{kindShort}</span>
+                                  <span className="vlm-trunc vlm-mono grid-job-code">{jobLabel}</span>
+                                </span>
+                                <span className="vlm-row vlm-shrink-0 grid-job-go">
+                                  <span>{phaseText}</span>
+                                  <ArrowUpRight size={12} />
+                                </span>
+                              </button>
+                            );
+                          })}
+
+                          {!node.online && node.activeJobs.length === 0 ? (
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                              <span className="is-offline">节点离线，暂停编译派发</span>
+                            </div>
+                          ) : idleSlots > 0 ? (
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                              <span title={`${idleSlots} 个空闲 Lean 编译槽位`}>
+                                {node.activeJobs.length > 0 ? `余 ${idleSlots} 槽空闲待命` : `${idleSlots} 个编译槽全部空闲`}
+                              </span>
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    )}
+
+                    {sandboxDisabled ? (
+                      <div className="vlm-stack grid-lane is-empty" aria-hidden="true" />
+                    ) : (
+                      <div className="vlm-stack grid-lane" aria-label={`${node.nodeName} Agent 沙箱容器并发槽位`}>
+                        <div className="vlm-row-wrap vlm-row-between grid-lane-top">
+                          <div className="vlm-row-wrap grid-lane-heading">
+                            <span
+                              className="grid-lane-title"
+                              title={`托管 Agent 云电脑沙箱并发槽位 · ${quotaTip}`}
+                            >
+                              Agent 沙箱容器
+                            </span>
+                            {hasDocker && (
+                              <span className="grid-lane-spec vlm-mono" title={quotaTip}>
+                                {formatSandboxMemMb(node.agentSandboxMemoryMb)} · {node.agentSandboxCpuCores} 核
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="vlm-row vlm-shrink-0 vlm-mono grid-lane-stat">
+                            {!node.online ? (
+                              <span className="is-offline">离线</span>
+                            ) : !hasDocker ? (
+                              <span className="is-fail">无可用 Docker</span>
+                            ) : (
+                              <>
+                                <SlotTicks
+                                  busy={activeSandboxes.length}
+                                  total={node.agentSandboxSlots}
+                                  tone="jade"
+                                />
+                                <span>{activeSandboxes.length}/{node.agentSandboxSlots}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="vlm-stack vlm-gap-sm">
+                          {!node.online && activeSandboxes.length === 0 ? (
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                              <span className="is-offline">节点离线</span>
+                            </div>
+                          ) : !hasDocker ? (
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                              <span className="is-fail">已开启沙箱，但未检测到可用 Docker</span>
+                            </div>
+                          ) : (
+                            <>
+                              {activeSandboxes.map((sid, sbIdx) => (
+                                <div
+                                  key={sid}
+                                  className="vlm-row-between grid-job-row is-sandbox"
+                                  style={sbIdx > 0 ? ({ "--grid-surge-delay": `${sbIdx * -0.65}s` } as CSSProperties) : undefined}
+                                  title={`运行中的 Agent 沙箱容器 ${sid} · ${quotaTip}`}
+                                >
+                                  <span className="vlm-row grid-job-main">
+                                    <span className="grid-job-kind">运行中</span>
+                                    <span className="vlm-trunc vlm-mono grid-job-code">{sid.slice(0, 12)}</span>
+                                  </span>
+                                  <span className="vlm-row vlm-shrink-0 vlm-mono grid-job-go">{formatSandboxMemMb(node.agentSandboxMemoryMb)}</span>
+                                </div>
+                              ))}
+                              {!node.sandbox?.imageReady && (
+                                <div className="vlm-row-wrap vlm-row-between grid-lane-note is-prep">正在构建云电脑沙箱镜像…</div>
+                              )}
+                              {sandboxIdleSlots > 0 && (
+                                <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                                  <span title={`${sandboxIdleSlots} 个空闲 Agent 沙箱容器槽位 · ${quotaTip}`}>
+                                    {activeSandboxes.length > 0
+                                      ? `余 ${sandboxIdleSlots} 个沙箱槽空闲`
+                                      : `${sandboxIdleSlots} 个沙箱槽全部空闲`}
+                                  </span>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Concurrency slot capsules: Lean compile slots & Agent sandbox containers */}
-                <div className="slot-matrix-stack">
-                  <div className="slot-matrix" aria-label={`${node.nodeName} Lean 编译并发槽位`}>
-                    <span
-                      className="slot-matrix-label mono"
-                      title="Lean 编译与正式验收并发槽位（独立于云电脑沙箱槽位）"
-                    >
-                      Lean 编译槽
-                    </span>
-                    {node.activeJobs.map(job => {
-                      const dotCls = job.kind === "ACCEPTANCE" ? "dot-pending" : "dot-active";
-                      const phaseText = JOB_PHASE_LABELS[job.phase.toLowerCase()] || job.phase;
-                      const kindShort = jobKindShortLabel(job.kind);
-                      const jobLabel = job.cardCode ? `${job.projectId}:${job.cardCode}` : job.id.slice(0, 8);
-                      return (
-                        <button
-                          key={job.id}
-                          type="button"
-                          className="slot-capsule busy"
-                          title={`${jobLabel} · ${job.kind} (${phaseText}) · 点击查看步骤详情与日志`}
-                          onClick={() => onOpenJobDetail(job.id)}
-                        >
-                          <span className={`vl-dot ${dotCls}`} />
-                          <span>{kindShort}</span>
-                          <span className="slot-capsule-name">{jobLabel}</span>
-                        </button>
-                      );
-                    })}
-                    {!node.online && node.activeJobs.length === 0 ? (
-                      <span className="slot-capsule" title="节点已离线">
-                        <span className="vl-dot dot-offline" />
-                        <span>离线</span>
-                      </span>
-                    ) : !leanActive && node.activeJobs.length === 0 ? (
-                      <span className="slot-capsule" title="当前节点未启用 Lean 编译调度">
-                        <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
-                        <span>未启用</span>
-                      </span>
-                    ) : idleSlots > 0 ? (
-                      <span
-                        className="slot-capsule"
-                        title={`${idleSlots} 个空闲 Lean 编译槽位`}
-                      >
-                        <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
-                        <span>{idleSlots > 1 ? `空闲 ×${idleSlots}` : "空闲"}</span>
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {(() => {
-                    const activeSandboxes = node.sandbox?.activeSandboxIds ?? [];
-                    const sandboxIdleSlots = Math.max(0, node.agentSandboxSlots - activeSandboxes.length);
-                    const hasDocker = node.sandbox?.backend === "DOCKER";
-                    const quotaTip = `单容器配额：${formatSandboxMemMb(node.agentSandboxMemoryMb)} / ${node.agentSandboxCpuCores} 核 / ${node.agentSandboxPidsLimit} pids`;
-                    return (
-                      <div className="slot-matrix" aria-label={`${node.nodeName} Agent 沙箱容器并发槽位`}>
-                        <span
-                          className="slot-matrix-label mono"
-                          title={`托管 Agent 云电脑沙箱并发槽位 · ${quotaTip}`}
-                        >
-                          Agent 沙箱容器
-                        </span>
-                        {!node.online && activeSandboxes.length === 0 ? (
-                          <span className="slot-capsule" title="节点已离线">
-                            <span className="vl-dot dot-offline" />
-                            <span>离线</span>
-                          </span>
-                        ) : !node.allowAgentSandbox ? (
-                          <span
-                            className="slot-capsule"
-                            title={hasDocker ? "节点已安装 Docker，可在节点配置中一键开启云电脑沙箱" : "未启用托管 Agent 云电脑沙箱，且本节点未检测到可用 Docker"}
-                          >
-                            <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
-                            <span>{hasDocker ? "未启用 · Docker 可用" : "未启用 · 无 Docker"}</span>
-                          </span>
-                        ) : !hasDocker ? (
-                          <span
-                            className="slot-capsule"
-                            style={{ color: "var(--danger-text)", borderColor: "var(--danger-border)" }}
-                            title="已开启云电脑沙箱，但本节点未检测到可用 Docker"
-                          >
-                            <span className="vl-dot dot-error" />
-                            <span>无可用 Docker</span>
-                          </span>
-                        ) : (
-                          <>
-                            {activeSandboxes.map(sid => (
-                              <span
-                                key={sid}
-                                className="slot-capsule busy"
-                                title={`运行中的 Agent 沙箱容器 ${sid} · ${quotaTip}`}
-                              >
-                                <span className="vl-dot dot-active" />
-                                <span>运行中</span>
-                                <span className="slot-capsule-name">{sid.slice(0, 12)}</span>
-                              </span>
-                            ))}
-                            {!node.sandbox?.imageReady && (
-                              <span className="slot-capsule" title="正在构建托管 Agent 云电脑沙箱镜像">
-                                <span className="vl-dot dot-pending" />
-                                <span>镜像构建中</span>
-                              </span>
-                            )}
-                            {sandboxIdleSlots > 0 && (
-                              <span
-                                className="slot-capsule"
-                                title={`${sandboxIdleSlots} 个空闲 Agent 沙箱容器槽位 · ${quotaTip}`}
-                              >
-                                <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
-                                <span>{sandboxIdleSlots > 1 ? `空闲 ×${sandboxIdleSlots}` : "空闲"}</span>
-                              </span>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {/* 4-Dimension Independent Telemetry Curves: CPU / Memory / Disk / Network RX+TX */}
-                <div className="grid-metrics-4">
+                {/* Band 3: Direct 4-Column Hairline Telemetry Ledger */}
+                <div className="grid-tele-grid">
                   {([
-                    ["CPU", "cpu", "#3B82F6", `${node.capacity.cpus || "—"} 逻辑核`],
-                    ["内存", "memory", "#F59E0B", memDetail],
-                    ["磁盘", "disk", "#10B981", diskDetail],
+                    ["CPU", "cpu", "var(--grid-celadon)", `${node.capacity.cpus || "—"} 逻辑核`],
+                    ["内存", "memory", "var(--grid-ochre)", memDetail],
+                    ["磁盘", "disk", "var(--grid-jade)", diskDetail],
                   ] as const).map(([title, key, color, sub]) => (
                     <MetricCurveCard
                       key={key}
                       title={title}
                       valueLabel={isNum(node.current[key]) ? `${node.current[key]!.toFixed(1)}%` : "—"}
+                      currentValue={node.current[key]}
                       subLabel={sub}
                       points={node.history}
                       primaryKey={key}
                       primaryColor={color}
+                      hotThreshold={85}
                       ymax={100}
                       start={startSec}
                       end={nowSec}
@@ -993,8 +1251,8 @@ export function ComputeGridView({
                     points={node.history}
                     primaryKey="rx"
                     secondaryKey="tx"
-                    primaryColor="#3B82F6"
-                    secondaryColor="var(--chart-tx)"
+                    primaryColor="var(--grid-celadon)"
+                    secondaryColor="var(--grid-tx)"
                     ymax={netMax}
                     start={startSec}
                     end={nowSec}
@@ -1016,8 +1274,8 @@ export function ComputeGridView({
         onClose={closeConfigModal}
         footer={managingNode && draft ? (
           <>
-            <button type="button" className="vl-btn" onClick={closeConfigModal} disabled={busyId === managingNode.id}>取消</button>
-            <button type="submit" form="node-config-form" className="vl-btn primary" disabled={busyId === managingNode.id || !isDraftDirty}>
+            <button type="button" className="vlm-btn" onClick={closeConfigModal} disabled={busyId === managingNode.id}>取消</button>
+            <button type="submit" form="node-config-form" className="vlm-btn vlm-btn-cta" disabled={busyId === managingNode.id || !isDraftDirty}>
               {busyId === managingNode.id ? "保存中…" : "保存配置"}
             </button>
           </>

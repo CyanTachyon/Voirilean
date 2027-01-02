@@ -173,14 +173,14 @@ export function ApprovalReviewPanel({
                   <div className="vl-project-item-actions">
                     {isApproval ? (
                       <>
-                        <button type="button" className="vl-btn primary" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
-                        <button type="button" className="vl-btn danger" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, false)}>拒绝并退回 GENESIS</button>
+                        <button type="button" className="vlm-btn vlm-btn-cta" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
+                        <button type="button" className="vlm-btn is-danger" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, false)}>拒绝并退回 GENESIS</button>
                       </>
                     ) : (
                       <>
-                        <button type="button" className="vl-btn" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "reopen")}>清零计数并重新开放</button>
+                        <button type="button" className="vlm-btn" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "reopen")}>清零计数并重新开放</button>
                         {c.cardKind === "TERMINAL" && (
-                          <button type="button" className="vl-btn danger" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "rollback_to_genesis")}>回退到 GENESIS</button>
+                          <button type="button" className="vlm-btn is-danger" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "rollback_to_genesis")}>回退到 GENESIS</button>
                         )}
                       </>
                     )}
@@ -230,7 +230,7 @@ export function ApprovalReviewPanel({
                 return (
                   <details className="leaderboard-note-disclosure">
                     <summary>
-                      前置 SPEC 定义卡（共 {ctx.specCards.length.toLocaleString()} 张 · 点击展开核验）
+                      前置 SPEC 定义卡（共 {ctx.specCards.length.toLocaleString()} 张）
                     </summary>
                     {ctx.specCards.length > 16 && (
                       <div style={{ marginTop: 8, maxWidth: 280 }}>
@@ -267,7 +267,7 @@ export function ApprovalReviewPanel({
                       {hiddenSpecs > 0 && (
                         <button
                           type="button"
-                          className="vl-btn sm"
+                          className="vlm-btn vlm-btn-sm"
                           onClick={() => setSpecShowAll(prev => ({ ...prev, [key]: true }))}
                         >
                           展开其余 {hiddenSpecs.toLocaleString()} 张 SPEC 卡
@@ -282,7 +282,7 @@ export function ApprovalReviewPanel({
               {contextErrors[key] && (
                 <div className="vl-error" role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                   <span>加载审批上下文失败：{contextErrors[key]}</span>
-                  <button type="button" className="vl-btn sm" onClick={() => setReloadNonce(n => n + 1)}>
+                  <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setReloadNonce(n => n + 1)}>
                     <RefreshCw size={12} /> 重试
                   </button>
                 </div>
@@ -333,7 +333,7 @@ export function ApprovalReviewPanel({
                         <code style={{ overflowWrap: "anywhere", minWidth: 0 }}>{activeItem.file.path}</code>
                         <div className="vl-drive-actions">
                           <CopyButton text={activeItem.file.content} label="复制代码" iconSize={12} onError={onError} />
-                          <button type="button" className="vl-btn" onClick={() => onOpenProjectFile(activeItem.file.path)}>
+                          <button type="button" className="vlm-btn" onClick={() => onOpenProjectFile(activeItem.file.path)}>
                             <ExternalLink size={12} /> 在项目文件中查看
                           </button>
                         </div>

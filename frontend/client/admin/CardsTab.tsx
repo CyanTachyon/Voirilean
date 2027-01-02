@@ -137,7 +137,7 @@ export function CardsTab({
                   <td className="vl-resp-stack" data-label="标题" title={n.title}><span className="leaderboard-title-clamp">{n.title}</span></td>
                   <td data-label="类型"><span className="vl-badge">{CARD_KIND_LABELS[n.cardKind] || n.cardKind}</span></td>
                   <td data-label="状态">
-                    <span className="vl-status-pill">
+                    <span className="vlm-stamp">
                       <span className={`vl-dot dot-${n.status}`} />
                       {CARD_STATUS_NAMES[n.status] || n.status}
                     </span>
@@ -161,14 +161,14 @@ export function CardsTab({
                       {canCreateRepair || canRollbackTerminal ? (
                         <div style={{ display: "inline-flex", flexWrap: "wrap", gap: 6 }}>
                           {canCreateRepair && (
-                            <button type="button" className="vl-btn sm" style={{ whiteSpace: "nowrap" }} onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
+                            <button type="button" className="vlm-btn vlm-btn-sm" style={{ whiteSpace: "nowrap" }} onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
                               <Wrench size={12} /> 修复 Target
                             </button>
                           )}
                           {canRollbackTerminal && (
                             <button
                               type="button"
-                              className="vl-btn sm danger"
+                              className="vlm-btn is-danger vlm-btn-sm"
                               style={{ whiteSpace: "nowrap" }}
                               disabled={busyRollbackCode === n.code}
                               onClick={() => void handleRollbackToGenesis(n)}

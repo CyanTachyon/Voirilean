@@ -160,8 +160,8 @@ export function CreateProjectModal({
       onClose={onClose}
       footer={(
         <>
-          <button type="button" className="vl-btn" onClick={onClose} disabled={creating}>取消</button>
-          <button type="submit" form="vl-create-project-form" className="vl-btn primary" disabled={creating}>
+          <button type="button" className="vlm-btn" onClick={onClose} disabled={creating}>取消</button>
+          <button type="submit" form="vl-create-project-form" className="vlm-btn vlm-btn-cta" disabled={creating}>
             {creating ? "创建中…" : "创建项目"}
           </button>
         </>
@@ -202,7 +202,7 @@ export function CreateProjectModal({
                 </p>
               </div>
               {selectedDepIds.length > 0 && (
-                <button type="button" className="vl-btn sm" onClick={() => setSelectedDepIds([])}>
+                <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setSelectedDepIds([])}>
                   清空已选 ({selectedDepIds.length})
                 </button>
               )}
@@ -257,14 +257,14 @@ export function CreateProjectModal({
                 <button
                   key={preset.name}
                   type="button"
-                  className="vl-btn sm"
+                  className="vlm-btn vlm-btn-sm"
                   disabled={externalDeps.some(d => d.name.trim().toLowerCase() === preset.name)}
                   onClick={() => appendExternalDep(preset.name, preset.git)}
                 >
                   {preset.label}
                 </button>
               ))}
-              <button type="button" className="vl-btn sm" onClick={() => appendExternalDep()}>
+              <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => appendExternalDep()}>
                 + 自定义依赖
               </button>
             </div>
@@ -292,7 +292,7 @@ export function CreateProjectModal({
                   ))}
                   <button
                     type="button"
-                    className="vl-btn sm danger"
+                    className="vlm-btn is-danger vlm-btn-sm"
                     onClick={() => setExternalDeps(prev => prev.filter((_, i) => i !== idx))}
                   >
                     移除

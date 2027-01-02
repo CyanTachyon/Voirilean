@@ -1,101 +1,375 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Info, RefreshCw, Search, X } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
-import { compactDateTime, durationMs, errorMessage, formatDateTime, middleTruncate } from "./format";
-import { PaginationBar, SlidingTabs, TableSkeletonRows, VlSelect } from "./FormControls";
-import { Modal } from "./Modal";
-import type {
-  ComputeLeaderboardResponse,
-  LeaderboardEntry,
-  LeaderboardResponse,
-  LeaderboardTaskItem,
-  ProjectSummary,
-  Slice,
-} from "./schema";
+import { compactDateTime, durationMs, errorMessage, fmtShare, formatDateTime, matchesQuery, middleTruncate } from "./format";
+import { MetricPopover, PaginationBar, SegmentedBar, SortTh, TableSkeletonRows, VlSelect } from "./FormControls";
+import { toggleSortState, type SortDir } from "./hooks";
+import type { ComputeLeaderboardEntry, ComputeLeaderboardResponse, LeaderboardEntry, LeaderboardResponse, LeaderboardTaskItem, ProjectSummary, Slice, UserProfile } from "./schema";
+import { SlideOverDrawer } from "./SlideOverDrawer";
 import { useSseResource } from "./useSseEvents";
 
 type LeaderboardTab = "tasks" | "compute";
+type TaskSortKey = "rank" | "completed" | "avg" | "total" | "recent";
+type ComputeSortKey = "rank" | "total" | "lean" | "sandbox";
+
+interface CompositionSegment { key: string; label: string; value: number; color: string; meta?: string; }
 
 const PAGE_SIZE = 20;
 const LEADERBOARD_EVENTS = ["project_changed"] as const;
 const COMPUTE_EVENTS = ["jobs_changed", "workers_changed"] as const;
-const LEADERBOARD_TABS = [
-  { value: "tasks" as const, label: "任务贡献" },
-  { value: "compute" as const, label: "算力贡献" },
-] as const;
-const TASK_COLS = ["排名", "协作者", "完成卡片", "平均耗时", "累计耗时", "最近完成", "明细"] as const;
-const COMPUTE_COLS = ["排名", "协作者", "Lean 编译", "Agent 沙箱", "总算力时长"] as const;
-const renderHead = (cols: readonly string[]) => (
-  <thead><tr>{cols.map(c => <th key={c}>{c}</th>)}</tr></thead>
-);
-const rankTierClass = (rank: number) => (rank >= 1 && rank <= 3 ? ` rank-${rank}` : "");
+const LEADERBOARD_TABS: readonly { value: LeaderboardTab; label: string }[] = [{ value: "tasks", label: "任务贡献" }, { value: "compute", label: "算力贡献" }];
 
-export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }: {
-  projects: ProjectSummary[];
-  refreshKey: number;
-  authVersion?: number;
-  onSelect: (cardCode: string, projectId?: string) => void;
+// Guofeng Mineral Palette aligned with ComputeGridView (--vl-m-* tokens).
+const KIND_META: readonly { key: string; label: string; color: string }[] = [
+  { key: "PROOF", label: CARD_KIND_LABELS.PROOF, color: "var(--vl-m-jade)" },
+  { key: "SPEC", label: CARD_KIND_LABELS.SPEC, color: "var(--vl-m-ochre)" },
+  { key: "MILESTONE", label: CARD_KIND_LABELS.MILESTONE, color: "var(--vl-m-celadon)" },
+  { key: "MAINTENANCE", label: CARD_KIND_LABELS.MAINTENANCE, color: "var(--vl-m-plum)" },
+  { key: "TERMINAL", label: CARD_KIND_LABELS.TERMINAL, color: "var(--vl-m-cinnabar)" },
+  { key: "GENESIS", label: CARD_KIND_LABELS.GENESIS, color: "var(--lb-indigo)" },
+];
+const KIND_COLOR_MAP = new Map(KIND_META.map(k => [k.key, k.color]));
+const COMPUTE_META = [{ key: "lean", label: "Lean 编译", color: "var(--vl-m-jade)" }, { key: "sandbox", label: "Agent 沙箱", color: "var(--vl-m-celadon)" }] as const;
+const [COMPUTE_LEAN_META, COMPUTE_SANDBOX_META] = COMPUTE_META;
+
+const padRank = (rank: number) => String(rank).padStart(2, "0");
+
+const rankBadgeClass = (rank: number) => `vlm-stamp vlm-mono vl-lb-rank${rank === 1 ? " is-first" : rank === 2 ? " is-second" : rank === 3 ? " is-third" : ""}`;
+
+function buildKindSegments(kindCounts: Record<string, number> | undefined): CompositionSegment[] {
+  if (!kindCounts) return [];
+  const known = KIND_META.map(m => ({ key: m.key, label: m.label, value: kindCounts[m.key] || 0, color: m.color })).filter(s => s.value > 0);
+  const extras = Object.entries(kindCounts)
+    .filter(([k, v]) => v > 0 && !KIND_COLOR_MAP.has(k))
+    .map(([k, v]) => ({ key: k, label: CARD_KIND_LABELS[k] || k, value: v, color: "var(--vl-m-muted)" }));
+  return [...known, ...extras].sort((a, b) => b.value - a.value);
+}
+
+function buildComputeSegments(row: ComputeLeaderboardEntry): CompositionSegment[] {
+  return [
+    { key: COMPUTE_LEAN_META.key, label: COMPUTE_LEAN_META.label, value: row.leanDurationMs, color: COMPUTE_LEAN_META.color, meta: `${row.leanJobCount.toLocaleString()} 次` },
+    { key: COMPUTE_SANDBOX_META.key, label: COMPUTE_SANDBOX_META.label, value: row.sandboxDurationMs, color: COMPUTE_SANDBOX_META.color, meta: `${row.sandboxRoundCount.toLocaleString()} 轮` },
+  ].filter(s => s.value > 0);
+}
+
+interface PopoverPos { left: number; top: number; placement: "above" | "below"; }
+
+function CompositionBar({ segments, total, heading, size = "sm", ariaLabel, formatValue = v => v.toLocaleString(), interactive = true }: { segments: readonly CompositionSegment[]; total: number; heading: string; size?: "sm" | "md"; ariaLabel: string; formatValue?: (value: number) => string; interactive?: boolean; }) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<PopoverPos | null>(null);
+  const safeTotal = total > 0 ? total : segments.reduce((s, x) => s + x.value, 0);
+  const openPopover = useCallback(() => {
+    if (!interactive || !segments.length) return;
+    const el = barRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const estWidth = 228;
+    const estHeight = 46 + segments.length * 24;
+    const spaceAbove = rect.top;
+    const placement: "above" | "below" = spaceAbove >= estHeight + 14 || spaceAbove > window.innerHeight - rect.bottom ? "above" : "below";
+    const centerX = rect.left + rect.width / 2;
+    const left = Math.max(12 + estWidth / 2, Math.min(window.innerWidth - 12 - estWidth / 2, centerX));
+    const top = placement === "above" ? rect.top - 8 : rect.bottom + 8;
+    setPos({ left, top, placement });
+  }, [interactive, segments.length]);
+  const closePopover = useCallback(() => setPos(null), []);
+  useEffect(() => {
+    if (!pos) return;
+    const dismiss = () => setPos(null);
+    window.addEventListener("scroll", dismiss, { passive: true, capture: true });
+    window.addEventListener("resize", dismiss);
+    return () => {
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [pos]);
+  const a11ySummary = segments.length ? segments.map(s => `${s.label} ${formatValue(s.value)} (${fmtShare(s.value, safeTotal)})`).join("，") : "暂无构成数据";
+  return (
+    <div
+      ref={barRef}
+      className={`vl-lb-comp-hit${interactive && segments.length ? " is-hoverable" : ""}`}
+      tabIndex={interactive && segments.length ? 0 : undefined}
+      aria-label={`${ariaLabel}：${a11ySummary}`}
+      onMouseEnter={openPopover}
+      onMouseLeave={closePopover}
+      onFocus={openPopover}
+      onBlur={closePopover}>
+      <SegmentedBar segments={segments} total={safeTotal} className={`vl-lb-comp-bar${size === "md" ? " is-md" : ""}`} segmentClassName="vl-lb-comp-seg" ariaHidden />
+      {pos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <MetricPopover
+            className={`vl-lb-popover is-${pos.placement}`}
+            headClassName="vl-lb-popover-head"
+            rowClassName="vl-lb-popover-row"
+            swatchClassName="vl-lb-swatch"
+            style={{ left: pos.left, top: pos.top }}
+            title={heading}
+            badge={formatValue(safeTotal)}
+            rows={segments.map(s => ({
+              key: s.key,
+              label: s.label,
+              swatch: s.color,
+              meta: s.meta,
+              value: (
+                <span className="vlm-row vlm-gap-sm vl-lb-popover-val">
+                  <span>{formatValue(s.value)}</span>
+                  <small>{fmtShare(s.value, safeTotal)}</small>
+                </span>
+              ),
+            }))}
+          />,
+          document.body
+        )}
+    </div>
+  );
+}
+
+function ContributorDossierDrawer({ entry, totalCompleted, scopeLabel, taskData, taskPage, taskLoading, taskError, effectiveScope, onPageChange, onClose, onSelectCard }: {
+  entry: LeaderboardEntry | null;
+  totalCompleted: number;
+  scopeLabel: string;
+  taskData: Slice<LeaderboardTaskItem> | null;
+  taskPage: number;
+  taskLoading: boolean;
+  taskError: string;
+  effectiveScope: "project" | "all";
+  onPageChange: (nextPage: number) => void;
+  onClose: () => void;
+  onSelectCard: (cardCode: string, projectId?: string) => void;
 }) {
+  const segments = useMemo(() => buildKindSegments(entry?.kindCounts), [entry]);
+  const totalItems = taskData?.totalSize ?? entry?.completedCount ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
+  return (
+    <SlideOverDrawer
+      open={Boolean(entry)}
+      ariaLabel="协作者贡献档案"
+      panelClassName="vl-lb-drawer"
+      onClose={onClose}
+      headerLeft={
+        entry ? (
+          <div className="vlm-stack vlm-gap-xs">
+            <div className="vlm-row">
+              <span className={rankBadgeClass(entry.rank)}>{padRank(entry.rank)}</span>
+              <h2 className="dossier-title vlm-trunc">{entry.displayName || entry.username}</h2>
+            </div>
+            <div className="vl-lb-drawer-sub vlm-mono">
+              @{entry.username} · {scopeLabel}
+            </div>
+          </div>
+        ) : null
+      }
+      headerExtra={
+        entry ? (
+          <div className="dossier-kpis">
+            <div className="dossier-kpi">
+              <span>完成卡片</span>
+              <strong className="mono">{entry.completedCount.toLocaleString()} 项</strong>
+            </div>
+            <div className="dossier-kpi">
+              <span>范围占比</span>
+              <strong className="mono">{fmtShare(entry.completedCount, totalCompleted)}</strong>
+            </div>
+            <div className="dossier-kpi">
+              <span>平均耗时</span>
+              <strong className="mono">{entry.avgDurationMs != null ? durationMs(entry.avgDurationMs) : "—"}</strong>
+            </div>
+            <div className="dossier-kpi">
+              <span>累计耗时</span>
+              <strong className="mono" title={entry.timedCount < entry.completedCount ? `${entry.timedCount} / ${entry.completedCount} 项计时` : undefined}>
+                {entry.timedCount > 0 ? durationMs(entry.totalDurationMs) : "—"}
+              </strong>
+            </div>
+          </div>
+        ) : null
+      }>
+      {entry && (
+        <>
+          <div className="dossier-body vl-lb-drawer-body">
+            {segments.length > 0 && (
+              <div className="vlm-stack vlm-gap-md vl-lb-drawer-comp">
+                <div className="vlm-row-between vlm-row-wrap vl-lb-drawer-head-row">
+                  <span>卡型构成</span>
+                  <span className="vlm-mono muted">{entry.completedCount.toLocaleString()} 项</span>
+                </div>
+                <CompositionBar
+                  segments={segments}
+                  total={entry.completedCount}
+                  heading="卡型构成"
+                  size="md"
+                  interactive={false}
+                  ariaLabel={`${entry.displayName || entry.username} 卡型构成`}
+                  formatValue={v => `${v.toLocaleString()} 项`}
+                />
+                <div className="vlm-row-wrap vl-lb-legend">
+                  {segments.map(s => (
+                    <span key={s.key} className="vlm-row vlm-gap-sm vl-lb-legend-item">
+                      <span className="vl-lb-swatch" style={{ background: s.color }} />
+                      <span>{s.label}</span>
+                      <strong className="vlm-mono">{s.value.toLocaleString()}</strong>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="vlm-row-between vlm-row-wrap vl-lb-drawer-head-row">
+              <span>已完成卡片</span>
+              <span className="vlm-mono muted">
+                {totalItems.toLocaleString()} 项{entry.lastCompletedAt ? ` · 最近 ${compactDateTime(entry.lastCompletedAt)}` : ""}
+              </span>
+            </div>
+
+            {taskError && (
+              <p className="vl-error" role="alert" style={{ margin: 0 }}>{taskError}</p>
+            )}
+
+            {taskLoading ? (
+              <div className="vl-lb-table-wrap" role="status" aria-label="正在加载协作者任务明细">
+                <table className="vlm-table vl-lb-table vl-lb-drawer-table">
+                  <thead>
+                    <tr>
+                      {effectiveScope === "all" && <th>项目</th>}
+                      <th>卡片</th>
+                      <th>标题</th>
+                      <th>类型</th>
+                      <th>耗时</th>
+                      <th>完成时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <TableSkeletonRows rows={6} widths={effectiveScope === "all" ? [72, 128, 180, 48, 64, 88] : [136, 200, 48, 64, 88]} />
+                  </tbody>
+                </table>
+              </div>
+            ) : taskData && taskData.list.length > 0 ? (
+              <div className="vl-lb-table-wrap vl-resp-table-wrap">
+                <table className="vlm-table vl-lb-table vl-resp-table vl-lb-drawer-table">
+                  <thead>
+                    <tr>
+                      {effectiveScope === "all" && <th style={{ width: 128 }}>项目</th>}
+                      <th style={{ width: "24%" }}>卡片</th>
+                      <th>标题</th>
+                      <th style={{ width: 68 }}>类型</th>
+                      <th style={{ width: 92 }}>耗时</th>
+                      <th style={{ width: 118 }}>完成时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {taskData.list.map(item => {
+                      const dotColor = KIND_COLOR_MAP.get(item.kind) || "var(--vl-m-muted)";
+                      return (
+                        <tr
+                          key={`${item.projectId}:${item.cardCode}`}
+                          className="vl-lb-row-clickable"
+                          onClick={() => {
+                            onClose();
+                            onSelectCard(item.cardCode, item.projectId);
+                          }}>
+                          {effectiveScope === "all" && (
+                            <td data-label="项目">
+                              <span className="vlm-trunc vlm-mono vl-lb-proj-text" title={item.projectId}>{item.projectId}</span>
+                            </td>
+                          )}
+                          <td className="vl-resp-primary" data-label="卡片" title={item.cardCode}>
+                            <button
+                              type="button"
+                              className="vl-lb-card-link"
+                              title={item.cardCode}
+                              onClick={e => {
+                                e.stopPropagation();
+                                onClose();
+                                onSelectCard(item.cardCode, item.projectId);
+                              }}>
+                              <code>{middleTruncate(item.cardCode, 28)}</code>
+                            </button>
+                          </td>
+                          <td data-label="标题" title={item.title}>
+                            <span className="leaderboard-title-clamp">{item.title}</span>
+                          </td>
+                          <td data-label="类型">
+                            <span className="vlm-row vlm-gap-sm vl-lb-kind-dot-label">
+                              <span className="vl-lb-swatch" style={{ background: dotColor }} />
+                              <span>{CARD_KIND_LABELS[item.kind] || item.kind}</span>
+                            </span>
+                          </td>
+                          <td data-label="耗时" className="vlm-mono" style={{ whiteSpace: "nowrap" }}>{item.durationMs != null ? durationMs(item.durationMs) : "—"}</td>
+                          <td data-label="完成时间">
+                            <span className="vl-lb-time vlm-mono" title={formatDateTime(item.completedAt)}>{compactDateTime(item.completedAt)}</span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              !taskError && (
+                <div className="vlm-empty vl-lb-empty">
+                  <p>该范围下暂无已完成卡片。</p>
+                </div>
+              )
+            )}
+          </div>
+          {totalItems > PAGE_SIZE && (
+            <div className="vl-lb-drawer-foot">
+              <PaginationBar page={taskPage} totalPages={totalPages} total={totalItems} unit="项" disabled={taskLoading} onPageChange={onPageChange} style={{ width: "100%", marginTop: 0 }} />
+            </div>
+          )}
+        </>
+      )}
+    </SlideOverDrawer>
+  );
+}
+
+export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0, onSelect }: { projects: ProjectSummary[]; user?: UserProfile | null; refreshKey: number; authVersion?: number; onSelect: (cardCode: string, projectId?: string) => void; }) {
   const [tab, setTab] = useState<LeaderboardTab>("tasks");
   const [selectedProject, setSelectedProject] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [taskSort, setTaskSort] = useState<{ key: TaskSortKey; dir: SortDir }>({ key: "rank", dir: "asc" });
+  const [computeSort, setComputeSort] = useState<{ key: ComputeSortKey; dir: SortDir }>({ key: "rank", dir: "asc" });
+  const [showNote, setShowNote] = useState(false);
   const [selectedUser, setSelectedUser] = useState<LeaderboardEntry | null>(null);
   const [taskPage, setTaskPage] = useState(1);
   const [taskData, setTaskData] = useState<Slice<LeaderboardTaskItem> | null>(null);
   const [taskLoading, setTaskLoading] = useState(false);
   const [taskError, setTaskError] = useState("");
-
   const effectiveScope: "project" | "all" = selectedProject ? "project" : "all";
-
   const selectUserTasks = (entry: LeaderboardEntry | null) => {
     setSelectedUser(entry);
     setTaskPage(1);
     setTaskData(null);
     setTaskError("");
   };
-
   useEffect(() => { selectUserTasks(null); }, [selectedProject, tab]);
-
   const leaderboardUrl = useMemo(() => {
     const qs = new URLSearchParams({ scope: effectiveScope });
     if (effectiveScope === "project" && selectedProject) qs.set("projectId", selectedProject);
     return `/api/leaderboard?${qs}`;
   }, [effectiveScope, selectedProject]);
-
   const {
-    data: rawData, dataUrl, error: taskListError, busy: taskListLoading, refresh: refreshTasks,
-  } = useSseResource<LeaderboardResponse>({
-    url: leaderboardUrl,
-    events: LEADERBOARD_EVENTS,
-    authVersion,
-    enabled: tab === "tasks",
-    errorMessage: "查询协作者排行榜失败",
-  });
+    data: rawData,
+    dataUrl,
+    error: taskListError,
+    busy: taskListLoading,
+    refresh: refreshTasks,
+  } = useSseResource<LeaderboardResponse>({ url: leaderboardUrl, events: LEADERBOARD_EVENTS, authVersion, enabled: tab === "tasks", errorMessage: "查询协作者排行榜失败" });
   const data = dataUrl === leaderboardUrl ? rawData : undefined;
-
   const {
-    data: computeData, error: computeError, busy: computeLoading, refresh: refreshCompute,
-  } = useSseResource<ComputeLeaderboardResponse>({
-    url: "/api/leaderboard/compute",
-    events: COMPUTE_EVENTS,
-    authVersion,
-    enabled: tab === "compute",
-    errorMessage: "查询算力贡献排行榜失败",
-  });
-
+    data: computeData,
+    error: computeError,
+    busy: computeLoading,
+    refresh: refreshCompute,
+  } = useSseResource<ComputeLeaderboardResponse>({ url: "/api/leaderboard/compute", events: COMPUTE_EVENTS, authVersion, enabled: tab === "compute", errorMessage: "查询算力贡献排行榜失败" });
   const activeError = tab === "tasks" ? taskListError : computeError;
   const activeLoading = tab === "tasks" ? taskListLoading : computeLoading;
   const activeHasData = tab === "tasks" ? Boolean(data) : Boolean(computeData);
   const activeRefresh = tab === "tasks" ? refreshTasks : refreshCompute;
-
   const prevRefreshKeyRef = useRef(refreshKey);
-  useEffect(() => {
-    if (prevRefreshKeyRef.current !== refreshKey) {
-      prevRefreshKeyRef.current = refreshKey;
-      void activeRefresh(true);
-    }
-  }, [refreshKey, activeRefresh]);
-
+  useEffect(() => { if (prevRefreshKeyRef.current !== refreshKey) { prevRefreshKeyRef.current = refreshKey; void activeRefresh(true); } }, [refreshKey, activeRefresh]);
   useEffect(() => {
     if (!selectedUser) return;
     const targetUser = selectedUser;
@@ -104,325 +378,471 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
     setTaskError("");
     async function loadTasks() {
       try {
-        const qs = new URLSearchParams({
-          scope: effectiveScope,
-          begin: String((taskPage - 1) * PAGE_SIZE),
-          count: String(PAGE_SIZE),
-        });
+        const qs = new URLSearchParams({ scope: effectiveScope, begin: String((taskPage - 1) * PAGE_SIZE), count: String(PAGE_SIZE) });
         if (effectiveScope === "project" && selectedProject) qs.set("projectId", selectedProject);
-        const resp = await apiFetch<Slice<LeaderboardTaskItem>>(
-          `/api/leaderboard/${targetUser.userId}/tasks?${qs}`,
-          { cache: "no-store" },
-        );
+        const resp = await apiFetch<Slice<LeaderboardTaskItem>>(`/api/leaderboard/${targetUser.userId}/tasks?${qs}`, { cache: "no-store" });
         if (!active) return;
         setTaskData(resp);
       } catch (cause) {
         if (!active) return;
         if (cause instanceof ApiError && cause.status === 401) setTaskData(null);
         setTaskError(errorMessage(cause) || "加载用户任务明细失败");
-      } finally {
-        if (active) setTaskLoading(false);
-      }
+      } finally { if (active) setTaskLoading(false); }
     }
     void loadTasks();
     return () => { active = false; };
   }, [selectedUser, taskPage, effectiveScope, selectedProject, refreshKey, authVersion]);
-
-  const openUserTasks = (entry: LeaderboardEntry) => selectUserTasks(entry);
-
-  const scopeLabel = effectiveScope === "all"
-    ? "全部项目"
-    : (data?.projectTitle ? `${data.projectId} · ${data.projectTitle}` : selectedProject);
-
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const taskSummary = useMemo(() => {
+    const entries = data?.entries || [];
+    const totalCompleted = data?.totalCompleted || 0;
+    const timedCount = entries.reduce((s, e) => s + e.timedCount, 0);
+    const totalTimedMs = entries.reduce((s, e) => s + e.totalDurationMs, 0);
+    const top3Completed = entries.slice(0, 3).reduce((s, e) => s + e.completedCount, 0);
+    const myEntry = user ? (entries.find(e => e.userId === user.id) ?? null) : null;
+    const presentKinds = KIND_META.filter(m => entries.some(e => (e.kindCounts?.[m.key] || 0) > 0));
+    return {
+      totalCompleted,
+      timedCount,
+      totalTimedMs,
+      avgAllMs: timedCount > 0 ? totalTimedMs / timedCount : null,
+      top3Pct: totalCompleted > 0 ? Math.min(100, (top3Completed / totalCompleted) * 100) : 0,
+      top3Share: fmtShare(top3Completed, totalCompleted),
+      myEntry,
+      presentKinds,
+    };
+  }, [data, user]);
+  const computeSummary = useMemo(() => {
+    const entries = computeData?.entries || [];
+    const totals = entries.reduce(
+      (a, e) => ({ lj: a.lj + e.leanJobCount, ld: a.ld + e.leanDurationMs, sr: a.sr + e.sandboxRoundCount, sd: a.sd + e.sandboxDurationMs, total: a.total + e.totalDurationMs }),
+      { lj: 0, ld: 0, sr: 0, sd: 0, total: 0 }
+    );
+    const myEntry = user ? (entries.find(e => e.userId === user.id) ?? null) : null;
+    return { totals, leanPct: totals.total > 0 ? Math.min(100, (totals.ld / totals.total) * 100) : 0, sandboxPct: totals.total > 0 ? Math.min(100, (totals.sd / totals.total) * 100) : 0, myEntry };
+  }, [computeData, user]);
+  const filteredTaskEntries = useMemo(() => {
+    const list = (data?.entries || []).filter(row => matchesQuery(normalizedQuery, row.displayName, row.username));
+    const mul = taskSort.dir === "asc" ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (taskSort.key === "rank") return (a.rank - b.rank) * mul || b.completedCount - a.completedCount;
+      if (taskSort.key === "completed") return (a.completedCount - b.completedCount) * mul || a.rank - b.rank;
+      if (taskSort.key === "avg") {
+        const av = a.avgDurationMs, bv = b.avgDurationMs;
+        if (av == null || bv == null) return av == null && bv == null ? 0 : av == null ? 1 : -1;
+        return (av - bv) * mul || a.rank - b.rank;
+      }
+      if (taskSort.key === "total") return (a.totalDurationMs - b.totalDurationMs) * mul || a.rank - b.rank;
+      const at = a.lastCompletedAt ? Date.parse(a.lastCompletedAt) : 0;
+      const bt = b.lastCompletedAt ? Date.parse(b.lastCompletedAt) : 0;
+      return (at - bt) * mul || a.rank - b.rank;
+    });
+  }, [data, normalizedQuery, taskSort]);
+  const filteredComputeEntries = useMemo(() => {
+    const list = (computeData?.entries || []).filter(row => matchesQuery(normalizedQuery, row.displayName, row.username));
+    const mul = computeSort.dir === "asc" ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (computeSort.key === "rank") return (a.rank - b.rank) * mul || b.totalDurationMs - a.totalDurationMs;
+      if (computeSort.key === "lean") return (a.leanDurationMs - b.leanDurationMs) * mul || a.rank - b.rank;
+      if (computeSort.key === "sandbox") return (a.sandboxDurationMs - b.sandboxDurationMs) * mul || a.rank - b.rank;
+      return (a.totalDurationMs - b.totalDurationMs) * mul || a.rank - b.rank;
+    });
+  }, [computeData, normalizedQuery, computeSort]);
+  const toggleTaskSort = (key: TaskSortKey) => setTaskSort(cur => toggleSortState(cur, key, key === "rank" || key === "avg" ? "asc" : "desc"));
+  const toggleComputeSort = (key: ComputeSortKey) => setComputeSort(cur => toggleSortState(cur, key, key === "rank" ? "asc" : "desc"));
+  const scopeLabel = effectiveScope === "all" ? "全部项目" : data?.projectTitle ? `${data.projectId} · ${data.projectTitle}` : selectedProject;
+  const renderLegendBar = (items: readonly { key: string; label: string; color: string }[]) => (
+    <div className="vlm-row-wrap vl-lb-legend-bar">
+      <div className="vlm-row-wrap vl-lb-legend">
+        {items.map(k => (
+          <span key={k.key} className="vlm-row vlm-gap-sm vl-lb-legend-item">
+            <span className="vl-lb-swatch" style={{ background: k.color }} />
+            <span>{k.label}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+  const renderSearchEmpty = (targetLabel: string) => (
+    <div className="vlm-empty vl-lb-empty is-compact">
+      <p>
+        未找到匹配「{searchQuery}」的{targetLabel}。
+      </p>
+      <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setSearchQuery("")}>清空筛选</button>
+    </div>
+  );
   return (
-    <section className="leaderboard" aria-label="协作者榜单">
-      <div className="leaderboard-heading">
-        <div style={{ minWidth: 0, maxWidth: "100%" }}>
-          <div
-            className="eyebrow"
-            style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}
-          >
-            {tab === "tasks" ? `协作者贡献统计 · ${scopeLabel}` : "算力节点贡献统计 · 全平台"}
-          </div>
-          <h1>荣誉榜</h1>
-          <p>
-            {tab === "tasks"
-              ? "实时统计各项目已完成卡片排名，点击任意协作者查看分页任务明细。"
-              : "实时统计协作者名下从属节点的 Lean 编译与 Agent 沙箱累计贡献（不含内置中央节点）。"}
-          </p>
+    <section className="vlm-page vl-lb-root" aria-label="协作者贡献榜">
+      {/* Layer 0: Box-free editorial masthead (mirrors ComputeGridView) */}
+      <header className="vlm-row-between vlm-row-wrap vl-lb-masthead">
+        <div className="vlm-row-wrap vl-lb-masthead-title">
+          <h1>贡献榜</h1>
+          <span className="vl-lb-masthead-sub vlm-mono">{tab === "tasks" ? scopeLabel : "全平台算力"}</span>
         </div>
-        <div className="leaderboard-controls">
-          <SlidingTabs
-            value={tab}
-            items={LEADERBOARD_TABS}
-            onChange={setTab}
-            variant="seg"
-            ariaLabel="切换荣誉榜维度"
-          />
-          {tab === "tasks" && (
-            <VlSelect
-              size="sm"
-              ariaLabel="选择统计项目范围"
-              value={selectedProject}
-              options={[
-                { value: "", label: "全部项目" },
-                ...projects.map(p => ({ value: p.id, label: `${p.id} · ${p.title}` })),
-              ]}
-              onChange={setSelectedProject}
-            />
-          )}
+        <div className="vlm-row vlm-shrink-0">
           <button
             type="button"
-            className="vl-btn sm"
-            onClick={() => void activeRefresh(true)}
-            disabled={activeLoading}
-          >{activeLoading ? "查询中…" : "刷新榜单"}</button>
+            className={`vlm-btn vlm-btn-icon vl-lb-icon-btn${showNote ? " is-active" : ""}`}
+            aria-expanded={showNote}
+            aria-label="统计口径"
+            title="统计口径"
+            onClick={() => setShowNote(v => !v)}>
+            <Info size={15} />
+          </button>
+          <button type="button" className="vlm-btn vlm-btn-icon vl-lb-icon-btn" aria-label="立即刷新" title="立即刷新" disabled={activeLoading} onClick={() => void activeRefresh(true)}>
+            <RefreshCw size={15} className={activeLoading ? "vl-spin" : undefined} />
+          </button>
+        </div>
+      </header>
+
+      {showNote && (
+        <p className="vl-lb-note-line">{tab === "tasks" ? "实时汇总已验收完成的任务卡并归属于完成验收会话的协作者；耗时自领取会话创建起算至验收完成。" : "实时汇总协作者名下从属节点（含历史已删除节点）已结束的 Lean 作业与已闭合 Agent 沙箱轮次时长，不含内置中央节点。"}</p>
+      )}
+
+      {/* Layer 0: Open hairline ledger + borderless inline underline controls */}
+      <div className="vlm-row-between vlm-row-wrap vl-lb-ledger">
+        <div className="vlm-row-wrap vl-lb-ledger-stats">
+          {!activeHasData && !activeError ? (
+            [0, 1, 2].map(i => (
+              <div key={i} className="vlm-stack vl-lb-stat">
+                <span className="vl-inline-skel" style={{ width: 54, height: 11 }} />
+                <span className="vl-inline-skel" style={{ width: 76, height: 19, marginTop: 2 }} />
+              </div>
+            ))
+          ) : tab === "tasks" && data ? (
+            <>
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">已完成卡片</span>
+                <span className="vl-lb-stat-v vlm-mono">
+                  {taskSummary.totalCompleted.toLocaleString()}
+                  <span className="vl-lb-stat-unit">项</span>
+                </span>
+                <span className="vl-lb-stat-bar" aria-hidden="true">
+                  <i className="is-jade" style={{ width: `${taskSummary.top3Pct}%` }} />
+                </span>
+              </div>
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
+                  上榜人数
+                  {data.entries.length >= 3 && <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">前三 {taskSummary.top3Share}</span>}
+                </span>
+                <span className="vl-lb-stat-v vlm-mono">
+                  {data.entries.length.toLocaleString()}
+                  <span className="vl-lb-stat-unit">人</span>
+                </span>
+              </div>
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
+                  累计计时
+                  {taskSummary.avgAllMs != null && <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">均 {durationMs(taskSummary.avgAllMs)}</span>}
+                </span>
+                <span className="vl-lb-stat-v vlm-mono">{taskSummary.timedCount > 0 ? durationMs(taskSummary.totalTimedMs) : "—"}</span>
+              </div>
+              {taskSummary.myEntry && (
+                <button type="button" className="vlm-stack vl-lb-stat vl-lb-stat-btn" onClick={() => selectUserTasks(taskSummary.myEntry)}>
+                  <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
+                    我的席位
+                    <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">{fmtShare(taskSummary.myEntry.completedCount, taskSummary.totalCompleted)}</span>
+                  </span>
+                  <span className="vl-lb-stat-v vlm-mono">
+                    #{padRank(taskSummary.myEntry.rank)}
+                    <span className="vl-lb-stat-unit">{taskSummary.myEntry.completedCount.toLocaleString()} 项</span>
+                  </span>
+                </button>
+              )}
+            </>
+          ) : computeData ? (
+            <>
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">总算力时长</span>
+                <span className="vl-lb-stat-v vlm-mono">
+                  {durationMs(computeSummary.totals.total)}
+                  <span className="vl-lb-stat-unit">{computeData.entries.length} 人</span>
+                </span>
+              </div>
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
+                  Lean 编译
+                  <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">{fmtShare(computeSummary.totals.ld, computeSummary.totals.total)}</span>
+                </span>
+                <span className="vl-lb-stat-v vlm-mono">
+                  {durationMs(computeSummary.totals.ld)}
+                  <span className="vl-lb-stat-unit">{computeSummary.totals.lj.toLocaleString()} 次</span>
+                </span>
+                <span className="vl-lb-stat-bar" aria-hidden="true">
+                  <i className="is-jade" style={{ width: `${computeSummary.leanPct}%` }} />
+                </span>
+              </div>
+              <div className="vlm-stack vl-lb-stat">
+                <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
+                  Agent 沙箱
+                  <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">{fmtShare(computeSummary.totals.sd, computeSummary.totals.total)}</span>
+                </span>
+                <span className="vl-lb-stat-v vlm-mono">
+                  {durationMs(computeSummary.totals.sd)}
+                  <span className="vl-lb-stat-unit">{computeSummary.totals.sr.toLocaleString()} 轮</span>
+                </span>
+                <span className="vl-lb-stat-bar" aria-hidden="true">
+                  <i className="is-celadon" style={{ width: `${computeSummary.sandboxPct}%` }} />
+                </span>
+              </div>
+              {computeSummary.myEntry && (
+                <div className="vlm-stack vl-lb-stat">
+                  <span className="vlm-row vlm-gap-sm vl-lb-stat-k">
+                    我的席位
+                    <span className="vlm-tone-celadon vl-lb-stat-note vlm-mono">{fmtShare(computeSummary.myEntry.totalDurationMs, computeSummary.totals.total)}</span>
+                  </span>
+                  <span className="vl-lb-stat-v vlm-mono">#{padRank(computeSummary.myEntry.rank)}</span>
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+
+        <div className="vlm-row-wrap vl-lb-ledger-controls">
+          <div className="vlm-utabs vl-lb-tabs" role="tablist" aria-label="切换贡献榜维度">
+            {LEADERBOARD_TABS.map(item => (
+              <button
+                key={item.value}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.value}
+                className={`vlm-utab vl-lb-tab${tab === item.value ? " is-active" : ""}`}
+                onClick={() => setTab(item.value)}>
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {tab === "tasks" && (
+            <>
+              <span className="vlm-masthead-sep vl-lb-ctrl-sep" aria-hidden="true" />
+              <VlSelect
+                className="vl-lb-inline-select"
+                size="sm"
+                ariaLabel="选择统计项目范围"
+                value={selectedProject}
+                options={[{ value: "", label: "全部项目" }, ...projects.map(p => ({ value: p.id, label: p.id }))]}
+                onChange={setSelectedProject}
+              />
+            </>
+          )}
+
+          <span className="vlm-masthead-sep vl-lb-ctrl-sep" aria-hidden="true" />
+
+          <label className="vlm-row vlm-gap-sm vl-lb-inline-search">
+            <Search size={13} className="vlm-shrink-0" aria-hidden="true" />
+            <input type="text" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="筛选协作者…" aria-label="筛选协作者" />
+            {searchQuery && (
+              <button type="button" className="vlm-btn vlm-btn-ghost vl-lb-search-clear" aria-label="清空筛选" onClick={() => setSearchQuery("")}>
+                <X size={12} />
+              </button>
+            )}
+          </label>
         </div>
       </div>
 
-      <details className="leaderboard-note-disclosure" style={{ fontSize: 12.5, color: "var(--text-2)" }}>
-        <summary style={{ cursor: "pointer", userSelect: "none", display: "inline-flex", alignItems: "center", gap: 6, listStyle: "none" }}>
-          <ChevronRight size={13} className="vl-disclosure-chevron" />
-          <span>
-            {tab === "tasks"
-              ? "统计口径说明（实时汇总已完成卡片与领取耗时）"
-              : "统计口径说明（实时汇总从属节点 Lean 编译与 Agent 沙箱时长）"}
-          </span>
-        </summary>
-        <p className="leaderboard-note" style={{ margin: "6px 0 0", lineHeight: 1.6 }}>
-          {tab === "tasks"
-            ? "统计口径：实时汇总所有已验收完成的任务卡，归属于完成验收会话的协作者；耗时自领取会话创建起算至卡片验收完成。仅在点击具体协作者后才分页加载对应任务清单。"
-            : "统计口径：实时汇总各协作者名下从属节点（含历史已删除节点）已结束的 Lean 作业与已闭合 Agent 沙箱轮次时长（按每轮实际执行节点归属，不含空等时间与平台内置中央节点），按总算力时长降序排名。"}
-        </p>
-      </details>
-
       {activeError && (
-        <div
-          className="notice tone-danger"
-          role="alert"
-          style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}
-        >
-          <span>{activeError}。{activeHasData ? "当前保留上次查询结果。" : "榜单暂不可用。"}</span>
-          <button type="button" className="vl-btn sm" onClick={() => void activeRefresh(true)}>重试</button>
+        <div className="vl-error vlm-row-between vlm-row-wrap vlm-gap-md" role="alert">
+          <span>
+            {activeError}
+            {activeHasData ? "（保留上次结果）" : ""}
+          </span>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void activeRefresh(true)}>重试</button>
         </div>
       )}
 
-      {!activeHasData ? (!activeError && (
-        <div className="leaderboard-table-wrap" role="status" aria-label={tab === "tasks" ? "正在加载荣誉榜" : "正在加载算力贡献榜"}>
-          <table className="leaderboard-table">
-            {renderHead(tab === "tasks" ? TASK_COLS : COMPUTE_COLS)}
-            <tbody>
-              <TableSkeletonRows
-                rows={5}
-                widths={tab === "tasks" ? [24, 120, 52, 64, 64, 96, 48] : [24, 120, 100, 100, 80]}
-              />
-            </tbody>
-          </table>
-        </div>
-      )) : tab === "tasks" && data ? (
-        <>
-          <div className="leaderboard-meta">
-            已完成卡片 <strong>{data.totalCompleted.toLocaleString()}</strong> 项
-            {" · "}上榜协作者 <strong>{data.entries.length.toLocaleString()}</strong> 人
-            {" · "}实时查询于 <time dateTime={data.generatedAt}>{formatDateTime(data.generatedAt)}</time>
+      {!activeHasData ? (
+        !activeError && (
+          <div className="vl-lb-table-wrap" role="status" aria-label={tab === "tasks" ? "正在加载贡献榜" : "正在加载算力贡献榜"}>
+            <table className="vlm-table vl-lb-table">
+              <tbody>
+                <TableSkeletonRows rows={6} widths={[32, 136, 72, 160, 72, 84, 96]} />
+              </tbody>
+            </table>
           </div>
-
-          {data.entries.length ? (
-            <div className="leaderboard-table-wrap vl-resp-table-wrap">
-              <table className="leaderboard-table vl-resp-table">
-                {renderHead(TASK_COLS)}
-                <tbody>
-                  {data.entries.map(row => {
-                    const kinds = Object.entries(row.kindCounts || {})
-                      .filter(([, count]) => count > 0)
-                      .sort((a, b) => b[1] - a[1]);
-                    return (
-                      <tr key={row.userId}>
-                        <td data-label="排名">
-                          <span className={`leaderboard-rank${rankTierClass(row.rank)}`}>
-                            {String(row.rank).padStart(2, "0")}
-                          </span>
-                        </td>
-                        <td className="vl-resp-primary" data-label="协作者">
-                          <div>
-                            <button type="button" className="vl-card-title-btn" onClick={() => openUserTasks(row)}>
-                              <strong style={{ fontWeight: 600 }}>{row.displayName || row.username}</strong>
-                            </button>
-                            <div><small className="mono">@{row.username}</small></div>
-                          </div>
-                        </td>
-                        <td data-label="完成卡片">
-                          <div>
-                            <div><strong>{row.completedCount.toLocaleString()}</strong> 项</div>
-                            {kinds.length > 0 && (
-                              <div className="leaderboard-kind-badges">
-                                {kinds.map(([kind, count]) => (
-                                  <span key={kind} className="leaderboard-kind-tag">
-                                    {CARD_KIND_LABELS[kind] || kind} {count.toLocaleString()}
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                        <td data-label="平均耗时">{row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</td>
-                        <td data-label="累计耗时">
-                          <div>
-                            <div>{row.timedCount > 0 ? durationMs(row.totalDurationMs) : "—"}</div>
-                            {row.timedCount < row.completedCount && (
-                              <small>{row.timedCount.toLocaleString()} / {row.completedCount.toLocaleString()} 项计时</small>
-                            )}
-                          </div>
-                        </td>
-                        <td data-label="最近完成"><small className="leaderboard-time">{formatDateTime(row.lastCompletedAt)}</small></td>
-                        <td className="vl-resp-actions" data-label="">
-                          <button
-                            type="button"
-                            className="vl-btn sm"
-                            onClick={e => { e.stopPropagation(); openUserTasks(row); }}
-                          >查看任务</button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="leaderboard-empty">当前范围暂无已归属的完成卡片。</p>
-          )}
-        </>
-      ) : computeData ? (() => {
-        const totals = computeData.entries.reduce(
-          (a, e) => ({ lj: a.lj + e.leanJobCount, ld: a.ld + e.leanDurationMs, sr: a.sr + e.sandboxRoundCount, sd: a.sd + e.sandboxDurationMs }),
-          { lj: 0, ld: 0, sr: 0, sd: 0 },
-        );
-        return (
+        )
+      ) : tab === "tasks" && data ? (
+        data.entries.length === 0 ? (
+          <div className="vlm-empty vl-lb-empty">
+            <strong>暂无已归属的完成卡片</strong>
+            <p>完成验收并归档首张任务卡后，协作者贡献将在此实时呈列。</p>
+          </div>
+        ) : (
           <>
-            <div className="leaderboard-meta">
-              Lean 编译 <strong>{totals.lj.toLocaleString()}</strong> 次（{durationMs(totals.ld)}）
-              {" · "}Agent 沙箱 <strong>{totals.sr.toLocaleString()}</strong> 轮（{durationMs(totals.sd)}）
-              {" · "}上榜 <strong>{computeData.entries.length.toLocaleString()}</strong> 人
-              {" · "}实时查询于 <time dateTime={computeData.generatedAt}>{formatDateTime(computeData.generatedAt)}</time>
-            </div>
-            {computeData.entries.length ? (
-              <div className="leaderboard-table-wrap vl-resp-table-wrap">
-                <table className="leaderboard-table vl-resp-table">
-                  {renderHead(COMPUTE_COLS)}
-                  <tbody>
-                    {computeData.entries.map(row => (
-                      <tr key={row.userId}>
-                        <td data-label="排名">
-                          <span className={`leaderboard-rank${rankTierClass(row.rank)}`}>{String(row.rank).padStart(2, "0")}</span>
-                        </td>
-                        <td className="vl-resp-primary" data-label="协作者">
-                          <div>
-                            <strong style={{ fontWeight: 600 }}>{row.displayName || row.username}</strong>
-                            <div><small className="mono">@{row.username}</small></div>
-                          </div>
-                        </td>
-                        <td data-label="Lean 编译">
-                          {row.leanJobCount > 0 ? (
-                            <div><div><strong>{durationMs(row.leanDurationMs)}</strong></div><small>{row.leanJobCount.toLocaleString()} 次</small></div>
-                          ) : "—"}
-                        </td>
-                        <td data-label="Agent 沙箱">
-                          {row.sandboxRoundCount > 0 ? (
-                            <div><div><strong>{durationMs(row.sandboxDurationMs)}</strong></div><small>{row.sandboxRoundCount.toLocaleString()} 轮</small></div>
-                          ) : "—"}
-                        </td>
-                        <td data-label="总算力时长"><strong>{durationMs(row.totalDurationMs)}</strong></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="leaderboard-empty">暂无已归属的从属节点算力贡献记录。</p>
-            )}
-          </>
-        );
-      })() : null}
+            {renderLegendBar(taskSummary.presentKinds)}
 
-      <Modal
-        open={Boolean(selectedUser)}
-        wide
-        title={selectedUser ? `${selectedUser.displayName || selectedUser.username}（@${selectedUser.username}）` : ""}
-        ariaLabel="协作者完成任务明细"
-        onClose={() => setSelectedUser(null)}
-        footer={selectedUser && taskData && taskData.totalSize > PAGE_SIZE ? (
-          <PaginationBar
-            page={taskPage}
-            totalPages={Math.max(1, Math.ceil(taskData.totalSize / PAGE_SIZE))}
-            total={taskData.totalSize}
-            unit="项"
-            disabled={taskLoading}
-            onPageChange={setTaskPage}
-            style={{ width: "100%", marginTop: 0 }}
-          />
-        ) : undefined}
-      >
-        {selectedUser && (
-          <div className="vl-modal-body">
-            <p className="leaderboard-modal-sub">
-              {effectiveScope === "all" ? "全平台范围" : `项目 ${data?.projectId || selectedProject}`}
-              {" · "}共 {(taskData?.totalSize ?? selectedUser.completedCount).toLocaleString()} 项已完成卡片
-            </p>
-            {taskError && <p className="vl-error" role="alert">{taskError}</p>}
-            {taskLoading ? (
-              <p className="muted">正在分页加载第 {taskPage} 页任务明细…</p>
-            ) : taskData && taskData.list.length > 0 ? (
-              <div className="leaderboard-table-wrap vl-resp-table-wrap">
-                <table className="leaderboard-table leaderboard-modal-table vl-resp-table">
+            {filteredTaskEntries.length > 0 ? (
+              <div className="vl-lb-table-wrap vl-resp-table-wrap">
+                <table className="vlm-table vl-lb-table vl-resp-table">
                   <thead>
                     <tr>
-                      {effectiveScope === "all" && <th style={{ width: 148 }}>项目</th>}
-                      <th style={{ width: "26%" }}>卡片</th>
-                      <th>标题</th>
-                      <th style={{ width: 64 }}>类型</th>
-                      <th style={{ width: 118 }}>耗时</th>
-                      <th style={{ width: 124 }}>完成时间</th>
+                      <SortTh sort={taskSort} col="rank" label="排名" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
+                      <th>协作者</th>
+                      <SortTh sort={taskSort} col="completed" label="完成卡" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
+                      <th className="vl-lb-comp-col">卡型构成</th>
+                      <SortTh sort={taskSort} col="avg" label="平均耗时" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
+                      <SortTh sort={taskSort} col="total" label="累计耗时" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
+                      <SortTh sort={taskSort} col="recent" label="最近完成" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
                     </tr>
                   </thead>
                   <tbody>
-                    {taskData.list.map(item => {
-                      const completedCompact = compactDateTime(item.completedAt);
+                    {filteredTaskEntries.map(row => {
+                      const isMe = Boolean(user && row.userId === user.id);
+                      const segs = buildKindSegments(row.kindCounts);
                       return (
-                      <tr key={`${item.projectId}:${item.cardCode}`}>
-                        {effectiveScope === "all" && (
-                          <td data-label="项目">
-                            <span className="leaderboard-proj-pill" title={item.projectId}>{item.projectId}</span>
+                        <tr key={row.userId} className={`vl-lb-row-clickable${isMe ? " is-me" : ""}`} onClick={() => selectUserTasks(row)}>
+                          <td data-label="排名">
+                            <span className={rankBadgeClass(row.rank)}>{padRank(row.rank)}</span>
                           </td>
-                        )}
-                        <td className="vl-resp-primary" data-label="卡片" title={item.cardCode}>
-                          <button
-                            type="button"
-                            className="leaderboard-card-link"
-                            title={item.cardCode}
-                            onClick={() => {
-                              setSelectedUser(null);
-                              onSelect(item.cardCode, item.projectId);
-                            }}
-                          ><code>{middleTruncate(item.cardCode, 28)}</code></button>
-                        </td>
-                        <td data-label="标题" title={item.title}><span className="leaderboard-title-clamp">{item.title}</span></td>
-                        <td data-label="类型"><span className="leaderboard-kind-tag">{CARD_KIND_LABELS[item.kind] || item.kind}</span></td>
-                        <td data-label="耗时" style={{ whiteSpace: "nowrap" }}>{item.durationMs != null ? durationMs(item.durationMs) : "—"}</td>
-                        <td data-label="完成时间">
-                          <small className="leaderboard-time" title={formatDateTime(item.completedAt)}>{completedCompact}</small>
-                        </td>
-                      </tr>
+                          <td className="vl-resp-primary" data-label="协作者">
+                            <button
+                              type="button"
+                              className="vl-card-title-btn vl-lb-user-btn"
+                              onClick={e => {
+                                e.stopPropagation();
+                                selectUserTasks(row);
+                              }}>
+                              <span className="vlm-row vlm-gap-sm vl-lb-user-name">
+                                <strong>{row.displayName || row.username}</strong>
+                                {isMe && <span className="vlm-stamp vlm-tone-cinnabar vl-lb-me-pill">我</span>}
+                              </span>
+                              <small className="vlm-mono vl-lb-handle">@{row.username}</small>
+                            </button>
+                          </td>
+                          <td data-label="完成卡">
+                            <div className="vlm-stack vl-lb-metric-cell vlm-mono">
+                              <strong>{row.completedCount.toLocaleString()}</strong>
+                              <small>{fmtShare(row.completedCount, taskSummary.totalCompleted)}</small>
+                            </div>
+                          </td>
+                          <td data-label="卡型构成" className="vl-lb-comp-cell">
+                            <CompositionBar
+                              segments={segs}
+                              total={row.completedCount}
+                              heading="卡型构成"
+                              ariaLabel={`${row.displayName || row.username} 卡型构成`}
+                              formatValue={v => `${v.toLocaleString()} 项`}
+                            />
+                          </td>
+                          <td data-label="平均耗时" className="vlm-mono" style={{ whiteSpace: "nowrap" }}>{row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</td>
+                          <td data-label="累计耗时">
+                            <div className="vlm-stack vl-lb-metric-cell vlm-mono">
+                              <span>{row.timedCount > 0 ? durationMs(row.totalDurationMs) : "—"}</span>
+                              {row.timedCount < row.completedCount && (
+                                <small>
+                                  {row.timedCount}/{row.completedCount} 计时
+                                </small>
+                              )}
+                            </div>
+                          </td>
+                          <td data-label="最近完成">
+                            <span className="vl-lb-time vlm-mono" title={formatDateTime(row.lastCompletedAt)}>{compactDateTime(row.lastCompletedAt)}</span>
+                          </td>
+                        </tr>
                       );
                     })}
                   </tbody>
                 </table>
               </div>
             ) : (
-              !taskError && <p className="muted">该范围下暂无可展示的已完成卡片。</p>
+              renderSearchEmpty("协作者")
             )}
+          </>
+        )
+      ) : computeData ? (
+        computeData.entries.length === 0 ? (
+          <div className="vlm-empty vl-lb-empty">
+            <strong>暂无已归属的从属节点算力记录</strong>
+            <p>绑定外部算力节点完成 Lean 编译或 Agent 沙箱任务后，将在此实时计入。</p>
           </div>
-        )}
-      </Modal>
+        ) : (
+          <>
+            {renderLegendBar(COMPUTE_META)}
+
+            {filteredComputeEntries.length > 0 ? (
+              <div className="vl-lb-table-wrap vl-resp-table-wrap">
+                <table className="vlm-table vl-lb-table vl-resp-table">
+                  <thead>
+                    <tr>
+                      <SortTh sort={computeSort} col="rank" label="排名" glyphClassName="vl-lb-sort-glyph" onToggle={toggleComputeSort} />
+                      <th>协作者</th>
+                      <SortTh sort={computeSort} col="lean" label="Lean 编译" glyphClassName="vl-lb-sort-glyph" onToggle={toggleComputeSort} />
+                      <SortTh sort={computeSort} col="sandbox" label="Agent 沙箱" glyphClassName="vl-lb-sort-glyph" onToggle={toggleComputeSort} />
+                      <th className="vl-lb-comp-col">算力构成</th>
+                      <SortTh sort={computeSort} col="total" label="总算力时长" glyphClassName="vl-lb-sort-glyph" onToggle={toggleComputeSort} />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredComputeEntries.map(row => {
+                      const isMe = Boolean(user && row.userId === user.id);
+                      const segs = buildComputeSegments(row);
+                      return (
+                        <tr key={row.userId} className={isMe ? "is-me" : undefined}>
+                          <td data-label="排名">
+                            <span className={rankBadgeClass(row.rank)}>{padRank(row.rank)}</span>
+                          </td>
+                          <td className="vl-resp-primary" data-label="协作者">
+                            <div className="vlm-stack vl-lb-user-cell">
+                              <span className="vlm-row vlm-gap-sm vl-lb-user-name">
+                                <strong>{row.displayName || row.username}</strong>
+                                {isMe && <span className="vlm-stamp vlm-tone-cinnabar vl-lb-me-pill">我</span>}
+                              </span>
+                              <small className="vlm-mono vl-lb-handle">@{row.username}</small>
+                            </div>
+                          </td>
+                          <td data-label="Lean 编译">
+                            {row.leanJobCount > 0 ? (
+                              <div className="vlm-stack vl-lb-metric-cell vlm-mono">
+                                <strong>{durationMs(row.leanDurationMs)}</strong>
+                                <small>{row.leanJobCount.toLocaleString()} 次</small>
+                              </div>
+                            ) : (
+                              <span className="muted">—</span>
+                            )}
+                          </td>
+                          <td data-label="Agent 沙箱">
+                            {row.sandboxRoundCount > 0 ? (
+                              <div className="vlm-stack vl-lb-metric-cell vlm-mono">
+                                <strong>{durationMs(row.sandboxDurationMs)}</strong>
+                                <small>{row.sandboxRoundCount.toLocaleString()} 轮</small>
+                              </div>
+                            ) : (
+                              <span className="muted">—</span>
+                            )}
+                          </td>
+                          <td data-label="算力构成" className="vl-lb-comp-cell">
+                            <CompositionBar segments={segs} total={row.totalDurationMs} heading="算力构成" ariaLabel={`${row.displayName || row.username} 算力构成`} formatValue={durationMs} />
+                          </td>
+                          <td data-label="总算力时长" className="vlm-mono" style={{ whiteSpace: "nowrap" }}>
+                            <strong>{durationMs(row.totalDurationMs)}</strong>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              renderSearchEmpty("节点主")
+            )}
+          </>
+        )
+      ) : null}
+
+      <ContributorDossierDrawer
+        entry={selectedUser}
+        totalCompleted={taskSummary.totalCompleted}
+        scopeLabel={effectiveScope === "all" ? "全平台范围" : `项目 ${data?.projectId || selectedProject}`}
+        taskData={taskData}
+        taskPage={taskPage}
+        taskLoading={taskLoading}
+        taskError={taskError}
+        effectiveScope={effectiveScope}
+        onPageChange={setTaskPage}
+        onClose={() => setSelectedUser(null)}
+        onSelectCard={onSelect}
+      />
     </section>
   );
 }

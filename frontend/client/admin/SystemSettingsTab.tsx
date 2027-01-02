@@ -142,11 +142,11 @@ export function SystemSettingsTab({
           </div>
           <div className="vl-drive-actions">
             {editing ? (
-              <button type="button" className="vl-btn sm" onClick={() => setEditMode(false)} disabled={saving}><X size={13} /> 取消编辑</button>
+              <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setEditMode(false)} disabled={saving}><X size={13} /> 取消编辑</button>
             ) : (
               <>
-                <button type="button" className="vl-btn sm" onClick={() => void load()} disabled={loading}><RefreshCw size={13} /> 刷新</button>
-                <button type="button" className="vl-btn sm primary" onClick={() => setEditMode(true)}><Pencil size={13} /> 编辑设置</button>
+                <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void load()} disabled={loading}><RefreshCw size={13} /> 刷新</button>
+                <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" onClick={() => setEditMode(true)}><Pencil size={13} /> 编辑设置</button>
               </>
             )}
           </div>
@@ -183,7 +183,7 @@ export function SystemSettingsTab({
                     ) : (
                       <>
                         <input type={showInviteCode ? "text" : "password"} value={d.auth.inviteCode} onChange={e => setSec("auth", { inviteCode: e.target.value })} />
-                        <button type="button" className="vl-btn sm" onClick={() => setShowInviteCode(v => !v)} title={showInviteCode ? "隐藏主邀请码" : "显示主邀请码"}>
+                        <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setShowInviteCode(v => !v)} title={showInviteCode ? "隐藏主邀请码" : "显示主邀请码"}>
                           {showInviteCode ? <EyeOff size={13} /> : <Eye size={13} />} {showInviteCode ? "隐藏" : "显示"}
                         </button>
                       </>
@@ -220,7 +220,7 @@ export function SystemSettingsTab({
                     <input type="password" value={d.mail.password} onChange={e => setDraft(c => c && { ...c, clearMailPassword: false, mail: { ...c.mail, password: e.target.value } })}
                       placeholder={d.hasMailPassword && !d.clearMailPassword ? "已配置（留空保持不变）" : "未配置"} />
                     {editing && d.hasMailPassword && !d.clearMailPassword && (
-                      <button type="button" className="vl-btn sm" onClick={() => setDraft(c => c && { ...c, clearMailPassword: true, mail: { ...c.mail, password: "" } })}>清除密钥</button>
+                      <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setDraft(c => c && { ...c, clearMailPassword: true, mail: { ...c.mail, password: "" } })}>清除密钥</button>
                     )}
                   </div>
                 </label>
@@ -244,7 +244,7 @@ export function SystemSettingsTab({
                   <span>工作区版本号</span>
                   <div className="vl-code-row">
                     <input type="number" min={1} value={d.system.workspaceVersion} onChange={e => setSec("system", { workspaceVersion: Math.max(1, numOr(e.target.value, 1)) })} />
-                    {editing && <button type="button" className="vl-btn sm" onClick={() => setSec("system", { workspaceVersion: d.system.workspaceVersion + 1 })}>+1</button>}
+                    {editing && <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setSec("system", { workspaceVersion: d.system.workspaceVersion + 1 })}>+1</button>}
                   </div>
                 </label>
                 {numInput("JRE 下载超时 (秒)", d.system.workerBundle.downloadTimeoutSeconds, downloadTimeoutSeconds => setSec("system", { workerBundle: { ...d.system.workerBundle, downloadTimeoutSeconds } }), 1)}
@@ -337,7 +337,7 @@ export function SystemSettingsTab({
                       <input type="password" value={d.agent.webSearch.apiKey} onChange={e => setDraft(c => c && { ...c, clearWebSearchApiKey: false, agent: { ...c.agent, webSearch: { ...c.agent.webSearch, apiKey: e.target.value } } })}
                         placeholder={d.hasWebSearchApiKey && !d.clearWebSearchApiKey ? "已配置（留空保持不变）" : "未配置"} />
                       {editing && d.hasWebSearchApiKey && !d.clearWebSearchApiKey && (
-                        <button type="button" className="vl-btn sm" onClick={() => setDraft(c => c && { ...c, clearWebSearchApiKey: true, agent: { ...c.agent, webSearch: { ...c.agent.webSearch, apiKey: "" } } })}>清除密钥</button>
+                        <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setDraft(c => c && { ...c, clearWebSearchApiKey: true, agent: { ...c.agent, webSearch: { ...c.agent.webSearch, apiKey: "" } } })}>清除密钥</button>
                       )}
                     </div>
                   </label>
@@ -353,7 +353,7 @@ export function SystemSettingsTab({
                 <div className="vl-account-card-head">
                   <h3><Plug size={15} /> 平台外接 MCP 服务器（Streamable HTTP）</h3>
                   {editing && (
-                    <button type="button" className="vl-btn sm" onClick={() => setSec("agent", { mcpServers: [...d.agent.mcpServers, { name: "", enabled: true, url: "", headers: {}, allowedTools: [], timeoutSeconds: 30 }] })}>
+                    <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setSec("agent", { mcpServers: [...d.agent.mcpServers, { name: "", enabled: true, url: "", headers: {}, allowedTools: [], timeoutSeconds: 30 }] })}>
                       <Plus size={13} /> 添加 MCP
                     </button>
                   )}
@@ -375,12 +375,12 @@ export function SystemSettingsTab({
                             <VlCheckbox disabled={dis} checked={srv.enabled} onChange={enabled => updateMcp(idx, { enabled })} label="启用" />
                             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                               {editing && (
-                                <button type="button" className="vl-btn sm" disabled={Boolean(t?.busy) || !srv.url.trim()} onClick={() => void testMcpAt(idx, srv)}>
+                                <button type="button" className="vlm-btn vlm-btn-sm" disabled={Boolean(t?.busy) || !srv.url.trim()} onClick={() => void testMcpAt(idx, srv)}>
                                   {t?.busy ? "测试中…" : "测试连接"}
                                 </button>
                               )}
                               {editing && (
-                                <button type="button" className="vl-btn sm danger" onClick={() => removeMcp(idx)} title="删除该 MCP">
+                                <button type="button" className="vlm-btn is-danger vlm-btn-sm" onClick={() => removeMcp(idx)} title="删除该 MCP">
                                   <Trash2 size={13} />
                                 </button>
                               )}
@@ -402,14 +402,14 @@ export function SystemSettingsTab({
                             <input value={srv.allowedTools.join(", ")} onChange={e => updateMcp(idx, { allowedTools: splitLines(e.target.value) })} placeholder="如 tavily-search, tavily-extract" />
                           </label>
                           <div>
-                            <span style={{ display: "block", fontSize: 12, color: "var(--muted)", marginBottom: 4 }}>自定义 HTTP 请求头（敏感值保存后脱敏）</span>
+                            <span style={{ display: "block", fontSize: 12, color: "var(--text-3)", marginBottom: 4 }}>自定义 HTTP 请求头（敏感值保存后脱敏）</span>
                             {Object.entries(srv.headers).map(([hk, hv]) => (
                               <div key={hk} className="vl-code-row" style={{ marginBottom: 4 }}>
                                 <code style={{ minWidth: 120, fontSize: 12 }}>{hk}</code>
                                 <input type="password" value={hv} placeholder={storedKeys.has(hk) ? "已配置（留空保持不变）" : "请求头值"}
                                   onChange={e => updateMcp(idx, { headers: { ...srv.headers, [hk]: e.target.value } })} />
                                 {editing && (
-                                  <button type="button" className="vl-btn sm" onClick={() => {
+                                  <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => {
                                     const next = { ...srv.headers }; delete next[hk]; updateMcp(idx, { headers: next });
                                   }}><X size={12} /></button>
                                 )}
@@ -419,7 +419,7 @@ export function SystemSettingsTab({
                               <div className="vl-code-row">
                                 <input value={nh.key} onChange={e => setMcpNewHeaders(p => ({ ...p, [idx]: { ...nh, key: e.target.value } }))} placeholder="Header 名，如 Authorization" />
                                 <input type="password" value={nh.value} onChange={e => setMcpNewHeaders(p => ({ ...p, [idx]: { ...nh, value: e.target.value } }))} placeholder="Header 值，如 Bearer xxx" />
-                                <button type="button" className="vl-btn sm" disabled={!nh.key.trim() || !nh.value} onClick={() => {
+                                <button type="button" className="vlm-btn vlm-btn-sm" disabled={!nh.key.trim() || !nh.value} onClick={() => {
                                   updateMcp(idx, { headers: { ...srv.headers, [nh.key.trim()]: nh.value } });
                                   setMcpNewHeaders(p => ({ ...p, [idx]: { key: "", value: "" } }));
                                 }}><Plus size={12} /> 添加</button>
@@ -468,8 +468,8 @@ export function SystemSettingsTab({
 
         {editing && (
           <div className="vl-form-actions">
-            <button type="button" className="vl-btn" onClick={() => setEditMode(false)} disabled={saving}><X size={14} /> 取消编辑</button>
-            <button type="submit" className="vl-btn primary" disabled={saving}><Save size={14} /> {saving ? "保存并重载中…" : "保存并热重载"}</button>
+            <button type="button" className="vlm-btn" onClick={() => setEditMode(false)} disabled={saving}><X size={14} /> 取消编辑</button>
+            <button type="submit" className="vlm-btn vlm-btn-cta" disabled={saving}><Save size={14} /> {saving ? "保存并重载中…" : "保存并热重载"}</button>
           </div>
         )}
       </form>
@@ -484,7 +484,7 @@ export function SystemSettingsTab({
           </p>
           <form className="vl-code-row" onSubmit={handleSendTestMail} style={{ maxWidth: 460 }}>
             <input required type="email" className="vl-input" disabled={dis} value={testMailTo} onChange={e => setTestMailTo(e.target.value)} placeholder="输入接收测试邮件的邮箱地址" />
-            <button type="submit" className="vl-btn" disabled={dis || mailSt.busy || !testMailTo.trim()}>{mailSt.busy ? "发送中…" : "发送测试邮件"}</button>
+            <button type="submit" className="vlm-btn" disabled={dis || mailSt.busy || !testMailTo.trim()}>{mailSt.busy ? "发送中…" : "发送测试邮件"}</button>
           </form>
           {mailSt.error && <p className="vl-error" role="alert" style={{ marginTop: 10 }}>{mailSt.error}</p>}
         </div>

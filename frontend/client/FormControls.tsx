@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Maximize2, Minus, Plus, Search, X } from "lucide-react";
 import { acquireBodyScrollLock } from "./browser";
-import { useBackdropDismiss, useMediaQuery } from "./hooks";
+import { sortAriaValue, sortGlyph, useBackdropDismiss, useMediaQuery, type SortDir } from "./hooks";
 
 export type VlSelectOption<T extends string = string> = {
   value: T;
@@ -292,7 +292,7 @@ export function VlSelect<T extends string = string>({
         value={searchQuery}
         onChange={e => { setSearchQuery(e.target.value); setActiveIndex(0); }}
         placeholder={searchPlaceholder}
-        style={{ width: "100%", padding: "6px 9px", fontSize: 12.5, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+        style={{ width: "100%", padding: "6px 9px", fontSize: 12.5, borderRadius: 7, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
       />
     </div>
   ) : null;
@@ -659,7 +659,7 @@ export function PaginationBar({
     <div className="leaderboard-pagination" style={style}>
       <button
         type="button"
-        className="vl-btn sm"
+        className="vlm-btn vlm-btn-sm"
         disabled={disabled || page <= 1}
         onClick={() => onPageChange(Math.max(1, page - 1))}
       >上一页</button>
@@ -712,7 +712,7 @@ export function PaginationBar({
       </span>
       <button
         type="button"
-        className="vl-btn sm"
+        className="vlm-btn vlm-btn-sm"
         disabled={disabled || page >= totalPages}
         onClick={() => onPageChange(Math.min(totalPages, page + 1))}
       >下一页</button>
@@ -787,7 +787,7 @@ export function EmailCodeField({
       <span>{label}</span>
       <div className="vl-code-row">
         <input required inputMode="numeric" maxLength={6} value={value} onChange={e => onChange(e.target.value)} placeholder="6 位数字验证码" />
-        <button type="button" className="vl-btn" disabled={sending || cooldownSeconds > 0} onClick={onSend}>
+        <button type="button" className="vlm-btn" disabled={sending || cooldownSeconds > 0} onClick={onSend}>
           {sending ? "发送中…" : cooldownSeconds > 0 ? `${cooldownSeconds}s 后重发` : "发送验证码"}
         </button>
       </div>
@@ -818,7 +818,7 @@ export function DagZoomControls({
       {fitLabel ? (
         <button
           type="button"
-          className="vl-btn sm"
+          className="vlm-btn vlm-btn-sm"
           style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
           onClick={onFit}
           title={fitLabel}
@@ -895,6 +895,133 @@ export function ExpandableText({ text, className = "", expanded: controlledExpan
           {expanded ? "收起内容" : "展开全部"}
         </button>
       )}
+    </div>
+  );
+}
+
+export function SortTh<K extends string>({
+  sort,
+  col,
+  label,
+  defaultDir = "desc",
+  glyphClassName,
+  onToggle,
+}: {
+  sort: { key: K; dir: SortDir };
+  col: K;
+  label: string;
+  defaultDir?: SortDir;
+  glyphClassName?: string;
+  onToggle: (col: K, defaultDir: SortDir) => void;
+}) {
+  const active = sort.key === col;
+  return (
+    <th aria-sort={sortAriaValue(active, sort.dir)}>
+      <button
+        type="button"
+        className={`vlm-th-sort${active ? " is-active" : ""}`}
+        onClick={() => onToggle(col, defaultDir)}
+      >
+        <span>{label}</span>
+        <span className={glyphClassName}>{sortGlyph(active, sort.dir)}</span>
+      </button>
+    </th>
+  );
+}
+
+export function SegmentedBar({
+  segments,
+  total,
+  className,
+  segmentClassName,
+  title,
+  ariaHidden,
+}: {
+  segments: readonly { key: string; value: number; color: string }[];
+  total: number;
+  className: string;
+  segmentClassName?: string;
+  title?: string;
+  ariaHidden?: boolean;
+}) {
+  const denom = total > 0 ? total : segments.reduce((a, s) => a + s.value, 0);
+  return (
+    <span
+      className={className}
+      title={title}
+      aria-hidden={ariaHidden ?? (title ? undefined : true)}
+    >
+      {denom > 0 && segments.map(s => (s.value > 0 ? (
+        <span
+          key={s.key}
+          className={segmentClassName}
+          style={{ width: `${(s.value / denom) * 100}%`, background: s.color }}
+        />
+      ) : null))}
+    </span>
+  );
+}
+
+export interface MetricPopoverRow {
+  key?: string;
+  label: string;
+  value: ReactNode;
+  swatch?: string;
+  meta?: string;
+}
+
+export function MetricPopover({
+  id,
+  className = "",
+  headClassName = "",
+  rowClassName = "",
+  footClassName = "",
+  swatchClassName,
+  style,
+  title,
+  badge,
+  bar,
+  rows,
+  foot,
+  children,
+}: {
+  id?: string;
+  className?: string;
+  headClassName?: string;
+  rowClassName?: string;
+  footClassName?: string;
+  swatchClassName?: string;
+  style?: CSSProperties;
+  title: string;
+  badge?: ReactNode;
+  bar?: ReactNode;
+  rows?: readonly MetricPopoverRow[];
+  foot?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div id={id} className={`vlm-popover vlm-stack${className ? ` ${className}` : ""}`} style={style} role="tooltip">
+      <div className={`vlm-row-between${headClassName ? ` ${headClassName}` : ""}`}>
+        <strong>{title}</strong>
+        {badge && <span className="vlm-mono">{badge}</span>}
+      </div>
+      {bar}
+      {rows && rows.length > 0 && (
+        <div className="vlm-stack vlm-gap-xs">
+          {rows.map(r => (
+            <div key={r.key ?? r.label} className={`vlm-row-between${rowClassName ? ` ${rowClassName}` : ""}`}>
+              <span className="vlm-row vlm-gap-sm vlm-trunc">
+                {r.swatch && <span className={swatchClassName} style={{ background: r.swatch }} />}
+                <span>{r.label}</span>
+                {r.meta && <small className="vlm-mono">{r.meta}</small>}
+              </span>
+              <strong className="vlm-mono">{r.value}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      {children}
+      {foot && <div className={`vlm-row-wrap vlm-mono${footClassName ? ` ${footClassName}` : ""}`}>{foot}</div>}
     </div>
   );
 }

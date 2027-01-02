@@ -192,7 +192,7 @@ export function RenderedMathView({
         <div className="doc-message doc-preview-note" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <span>数学笔记预览 · 已渲染 {rendered.mathCount} 处公式</span>
           {rawContent != null && (
-            <button type="button" className="vl-btn sm" onClick={() => setShowRaw(v => !v)}>
+            <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setShowRaw(v => !v)}>
               {showRaw ? "返回渲染预览" : "查看原始 .tex"}
             </button>
           )}

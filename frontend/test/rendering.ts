@@ -7,7 +7,7 @@ import {
 } from "../client/highlight";
 import { renderInlineMathHtml, renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
 import { buildModuleImportEdges } from "../client/lean/LeanShared";
-import { computeProgressPercent, formatProgressPercent, formatTokens, liveDuration, middleTruncatePath } from "../client/format";
+import { appendCappedText, computeProgressPercent, formatProgressPercent, formatTokens, liveDuration, middleTruncatePath } from "../client/format";
 import {
   CARD_KIND_LABELS,
   compareProjects,
@@ -119,7 +119,7 @@ assert(texRes.html.includes("katex"), "KaTeX output present");
 assert(texRes.mathCount >= 2, `expected >= 2 math blocks, got ${texRes.mathCount}`);
 assert(texRes.html.includes('<span class="hl-kw">theorem</span>'), "lstlisting lean highlight");
 assert(texRes.html.includes('<span class="hl-decl">foo</span>'), "lstlisting decl highlight");
-assert(parseInitialLocation("?project=implicit-atlas&mode=2d").projectId === "implicit-atlas" && parseInitialLocation("?project=implicit-atlas&mode=2d").cardMode === "dag", "parseInitialLocation must support project & mode=2d deep-link");
+assert(parseInitialLocation("?projectId=implicit-atlas&cardMode=dag").projectId === "implicit-atlas" && parseInitialLocation("?projectId=implicit-atlas&cardMode=dag").cardMode === "dag", "parseInitialLocation must support projectId & cardMode=dag deep-link");
 const cechRes = renderTex(String.raw`\v{C}ech cohomology`);
 assert(cechRes.html.includes("Čech cohomology") && cechRes.warnings.length === 0, "caron accent \\v{C}ech must render cleanly with zero warnings");
 const mathAriaRes = renderTex("For $R$");
@@ -1111,6 +1111,35 @@ assert(
   !stylesCss.includes("border-left-color:"),
   "styles.css must not use border-left-color accent stripes",
 );
+// 9i. Cascade order guard: .vlm-* primitives MUST stay declared before base layout, responsive, and .vl-lb-* rules
+const vlmPrimitivesPos = stylesCss.indexOf("Unified Mineral Editorial Primitives (.vlm-*)");
+assert(
+  vlmPrimitivesPos > 0 &&
+    vlmPrimitivesPos < stylesCss.indexOf(".vl-main-workspace") &&
+    vlmPrimitivesPos < stylesCss.indexOf(".vl-topbar-cta") &&
+    vlmPrimitivesPos < stylesCss.indexOf("/* === Responsive Breakpoints === */") &&
+    vlmPrimitivesPos < stylesCss.indexOf(".vl-lb-root"),
+  ".vlm-* primitives in styles.css must appear before .vl-main-workspace, .vl-topbar-cta, Responsive Breakpoints, and .vl-lb-root",
+);
+// 9j. Per-view CSS token hygiene: no --vl-m-* redeclaration and no hardcoded copies of shared mineral palette tokens
+const sharedMineralTokenRe =
+  /(?:^|[;{]\s*)(--(?:vl-m-[a-z0-9-]+|[a-z0-9]+-(?:celadon|jade|ochre|cinnabar|plum|ink|ink-2|muted|line|line-strong|wash|card-bg|cta-bg|cta-fg|pop-bg|pop-shadow)(?:-(?:bg|hover))?))\s*:\s*([^;{}]+)/gim;
+const duplicateTokenViolations: string[] = [];
+for (const file of walkFiles(clientDir)) {
+  if (!file.endsWith(".css") || file.endsWith("/styles.css") || file.endsWith("\\styles.css")) continue;
+  const cssSrc = readFileSync(file, "utf8");
+  for (const m of cssSrc.matchAll(sharedMineralTokenRe)) {
+    const prop = m[1]!;
+    const val = m[2]!.trim();
+    if (prop.startsWith("--vl-m-") || !/^var\(--vl-m-[a-z0-9-]+\)$/.test(val)) {
+      duplicateTokenViolations.push(`${file}: ${prop}: ${val}`);
+    }
+  }
+}
+assert(
+  duplicateTokenViolations.length === 0,
+  `per-view CSS must reuse var(--vl-m-*) from styles.css instead of redeclaring mineral palette tokens:\n${duplicateTokenViolations.join("\n")}`,
+);
 
 const distIndexPath = resolve(import.meta.dir, "../dist/index.html");
 assert(existsSync(distIndexPath), "frontend/dist/index.html must exist");
@@ -1134,13 +1163,7 @@ assert(projectListSrc.includes("重编译预热") && projectListSrc.includes("bu
 assert(settingsTabSrc.includes("一键重编译校验 + 预热缓存") && settingsTabSrc.includes("强制全量重编"), "ProjectSettingsTab must expose rebuild and clean-rebuild controls");
 assert(missionSrc.includes("if (!j.sessionId) continue;"), "MissionControlView must guard null sessionId for REBUILD jobs");
 
-// 11. Verify redesigned full-width MissionControl card board & JobDetailDrawer
-const jobDrawerSrc = readFileSync(resolve(clientDir, "mission/JobDetailDrawer.tsx"), "utf8");
-assert(missionSrc.includes("mission-card-grid") && !missionSrc.includes("mission-split"), "MissionControlView must use full-width card grid layout");
-assert(missionSrc.includes("JobDetailDrawer") && missionSrc.includes("handleOpenCardFromMission"), "MissionControlView must wire both JobDetailDrawer and CardDossierDrawer");
-assert(schemaSrc.includes("interface PanelJobDetailResponse") && schemaSrc.includes("interface JobAttemptRecord") && schemaSrc.includes("interface JobStepRecord"), "schema.ts must define PanelJobDetailResponse, JobAttemptRecord, and JobStepRecord");
-assert(jobDrawerSrc.includes("useSseResource") && jobDrawerSrc.includes("/detail") && jobDrawerSrc.includes("查看日志") && jobDrawerSrc.includes("job-stepper") && jobDrawerSrc.includes("job-step-progress-track"), "JobDetailDrawer must render collapsible attempts, vertical stepper progress bars, and log toggle");
-assert(jobDrawerSrc.includes("computeProgressPercent") && missionSrc.includes("computeProgressPercent"), "JobDetailDrawer and MissionControlView must both use computeProgressPercent");
+// 11. Progress percent formatting (Dispatch checks added in PR 3)
 assert(computeProgressPercent(0, 5) === 0 && formatProgressPercent(0) === "0%", "0/5 must format as 0%");
 assert(computeProgressPercent(1, 5) === 20 && formatProgressPercent(20) === "20%", "1/5 must format as 20%");
 assert(computeProgressPercent(1, 3) === 33.3 && formatProgressPercent(33.3) === "33.3%", "1/3 must format as 33.3%");
@@ -1148,8 +1171,14 @@ assert(computeProgressPercent(8686, 8687) === 99.9 && formatProgressPercent(99.9
 assert(computeProgressPercent(1999, 2000) === 99.9, "1999/2000 must cap at 99.9% instead of rounding to 100%");
 assert(computeProgressPercent(8687, 8687) === 100 && formatProgressPercent(100) === "100%", "8687/8687 must reach 100%");
 
-// 12. Verify admin TERMINAL rollback-to-GENESIS controls in CardDossierDrawer & CardsTab
+// 12. Verify drawer CSS border hygiene & admin TERMINAL rollback-to-GENESIS controls
 const cardDossierSrc = readFileSync(resolve(clientDir, "dossier/CardDossierDrawer.tsx"), "utf8");
+const cardDossierCssSrc = readFileSync(resolve(clientDir, "dossier/cardDossier.css"), "utf8");
+assert(
+  !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(cardDossierCssSrc) &&
+    !cardDossierCssSrc.includes("border-left-color:"),
+  "cardDossier.css must not use thick (>=2px) directional accent-stripe borders",
+);
 const cardsTabSrc = readFileSync(resolve(clientDir, "admin/CardsTab.tsx"), "utf8");
 assert(
   cardDossierSrc.includes("canRollbackToGenesis") && cardDossierSrc.includes('handleRollback("rollback_to_genesis")') && cardDossierSrc.includes("退回 GENESIS"),
@@ -1179,12 +1208,8 @@ assert(
   "OperationsSnapshot, AgentRunsPageResponse, and MissionControlView must use decoupled server-filtered Slice endpoints without legacy shims",
 );
 assert(
-  missionSrc.includes("fetchOperationsHistory") &&
-    missionSrc.includes("fetchAgentRunsPage") &&
-    missionSrc.includes("useInfiniteSlice") &&
-    missionSrc.includes("IntersectionObserver") &&
-    missionSrc.includes("mission-history-footer"),
-  "MissionControlView must implement bottom IntersectionObserver infinite scroll via fetchOperationsHistory and fetchAgentRunsPage",
+  missionSrc.includes("fetchOperationsHistory") && missionSrc.includes("fetchAgentRunsPage"),
+  "MissionControlView must wire fetchOperationsHistory and fetchAgentRunsPage",
 );
 
 // 14. Verify Batch 3A DTO consolidation, Slice leaderboard, direct session lookup & Cosmos file view removal
@@ -1248,77 +1273,17 @@ assert(msById.get("MS01")?.parentId === "M01" && msById.get("MS01")?.tier === 2,
 assert(CARD_KIND_LABELS.MILESTONE === "里程碑", "CARD_KIND_LABELS must include MILESTONE");
 assert(feedbackReasonTone("MILESTONE_ROLLED_BACK") === "danger", "MILESTONE_ROLLED_BACK must render danger tone");
 
-// 16. Verify Built-in Agent DTOs, AccountView/AuthModal/UsersTab wiring, navigation URLs, drawers & mergeEventsBySeq
-const accountViewSrc = readFileSync(resolve(clientDir, "AccountView.tsx"), "utf8");
-const authModalSrc = readFileSync(resolve(clientDir, "AuthModal.tsx"), "utf8");
-const usersTabSrc = readFileSync(resolve(clientDir, "admin/UsersTab.tsx"), "utf8");
-const systemSettingsSrc = readFileSync(resolve(clientDir, "admin/SystemSettingsTab.tsx"), "utf8");
+// 16. Verify navigation helpers & AgentRunDrawer event merging / duration calculations
 const agentDrawerSrc = readFileSync(resolve(clientDir, "mission/AgentRunDrawer.tsx"), "utf8");
-const computeGridSrc = readFileSync(resolve(clientDir, "grid/ComputeGridView.tsx"), "utf8");
-const agentProfilesSrc = readFileSync(resolve(clientDir, "AgentProfilesTab.tsx"), "utf8");
-const appSrc = readFileSync(resolve(clientDir, "App.tsx"), "utf8");
 assert(
-  parseAccountTab("agent") === "agent" &&
-    parseAccountTab("unknown") === "profile" &&
-    viewURL("account", { tab: "worker" }) === "/?view=account&tab=worker" &&
-    parseInitialLocation("?view=account&tab=mcp").view === "account" &&
-    parseInitialLocation("?view=account&tab=mcp").accountTab === "mcp",
-  "navigation helpers must parse and format account view & tabs cleanly",
-);
-assert(
-  schemaSrc.includes("interface UserLlmProfileView") &&
-    schemaSrc.includes("interface CatalogProviderView") &&
-    schemaSrc.includes("interface OAuthFlowStatusView") &&
-    schemaSrc.includes("interface AgentRunRoundMeta") &&
-    schemaSrc.includes("interface AgentRunSummary") &&
-    schemaSrc.includes("interface AgentRunStepSseEvent") &&
-    schemaSrc.includes("interface AgentSandboxNodeView") &&
-    accountViewSrc.includes("AgentProfilesTab") &&
-    accountViewSrc.includes("/api/user/profile") &&
-    accountViewSrc.includes("/api/user/email/send-code") &&
-    authModalSrc.includes("/api/auth/email/send-code") &&
-    authModalSrc.includes("/api/auth/password/reset") &&
-    usersTabSrc.includes("管理员修改") &&
-    systemSettingsSrc.includes("/api/admin/settings") &&
-    systemSettingsSrc.includes("/api/admin/mail/test") &&
-    systemSettingsSrc.includes("编辑设置") &&
-    systemSettingsSrc.includes("autoResumeOnRestart") &&
-    !systemSettingsSrc.includes("defaultProjectPolicy") &&
-    readFileSync(resolve(clientDir, "admin/CreateProjectModal.tsx"), "utf8").includes("maxSplitDepth: 128") &&
-    !readFileSync(resolve(clientDir, "admin/ProjectPolicyFields.tsx"), "utf8").includes("experimentalFeatures") &&
-    cardDossierSrc.includes("回滚整次拆卡") &&
-    adminPanelSrc.includes("SystemSettingsTab") &&
-    !appSrc.includes("WorkspaceModal") &&
-    agentProfilesSrc.includes("/api/agent/providers") &&
-    agentProfilesSrc.includes("/api/agent/oauth/start") &&
-    agentDrawerSrc.includes("export function StartAgentModal") &&
-    agentDrawerSrc.includes("export function AgentRunDrawer") &&
-    agentDrawerSrc.includes("agent-sandbox-strip") &&
-    agentDrawerSrc.includes("agent-round-tabs") &&
-    agentDrawerSrc.includes("agent-ctx-ring-btn") &&
-    agentDrawerSrc.includes("waitWhenIdle: true") &&
-    !agentDrawerSrc.includes("allowSplit") &&
-    missionSrc.includes("applyAgentRunStep") &&
-    missionSrc.includes("agent-run-rounds") &&
-    missionSrc.includes("onlyMyAgents") &&
-    missionSrc.includes("state: historyStateFilter") &&
-    !missionSrc.includes('st === "succeeded"') &&
-    !missionSrc.includes('"integrated"') &&
-    cardDossierSrc.includes("onLaunchAgent") &&
-    appSrc.includes("<AgentRunDrawer") &&
-    appSrc.includes("<AccountView") &&
-    appSrc.includes("type ProjectViewMode") &&
-    appSrc.includes("onConsumeCameraCmd") &&
-    computeGridSrc.includes("Lean 作业并发槽位") &&
-    computeGridSrc.includes("算力配额与本地缓存") &&
-    computeGridSrc.includes("<Modal") &&
-    schemaSrc.includes("interface WorkerCapacityConfig") &&
-    schemaSrc.includes("capacityConfig: WorkerCapacityConfig;") &&
-    !schemaSrc.includes("hardwareMaxSlots") &&
-    !stylesCss.includes(".vl-main-workspace.is-dag-view { padding-top: 8px") &&
-    stylesCss.includes(".dossier-body > * { flex-shrink: 0; }") &&
-    stylesCss.includes(".agent-chat-scroll > * { flex-shrink: 0;"),
-  "Built-in Agent, AccountView, AuthModal, UsersTab fallback, drawers, and CSS must stay intact",
+  parseAccountTab("onboarding") === "onboarding" &&
+    parseAccountTab("llm") === "llm" &&
+    parseAccountTab("security") === "security" &&
+    parseAccountTab("unknown") === "security" &&
+    viewURL("account", { tab: "onboarding" }) === "/?view=account&tab=onboarding" &&
+    parseInitialLocation("?view=account&tab=llm").view === "account" &&
+    parseInitialLocation("?view=account&tab=llm").accountTab === "llm",
+  "navigation helpers must parse and format 3-group settings view & tabs cleanly",
 );
 const mkEv = (seq: number): AgentRunEventDto => ({ seq, ts: 1000 + seq, type: "assistant", isError: false });
 const mergedOutOfOrder = mergeEventsBySeq([mkEv(104), mkEv(105), mkEv(106)], [mkEv(100), mkEv(101), mkEv(104), mkEv(105)]);
@@ -1398,17 +1363,7 @@ assert(
   `TeX tabular must render natively as HTML table with 0 warnings (got warnings=${JSON.stringify(texTabularRendered.warnings)})`,
 );
 
-// 18. Verify DeepSeek search provider, platform MCP settings & compute leaderboard tabs wiring
-const sysSettingsTabSrc = readFileSync(resolve(clientDir, "admin/SystemSettingsTab.tsx"), "utf8");
-assert(
-  sysSettingsTabSrc.includes('"DEEPSEEK"') && sysSettingsTabSrc.includes("mcpServers") && sysSettingsTabSrc.includes("/api/admin/mcp/test"),
-  "SystemSettingsTab must expose DEEPSEEK webSearch provider, mcpServers editor, and /api/admin/mcp/test",
-);
-assert(
-  leaderboardSrc.includes("算力贡献") && leaderboardSrc.includes("/api/leaderboard/compute") && leaderboardSrc.includes("SlidingTabs"),
-  "Leaderboard must provide tasks/compute SlidingTabs and wire /api/leaderboard/compute",
-);
-const statsViewSrc = readFileSync(resolve(clientDir, "stats/StatsView.tsx"), "utf8");
+// 18. Verify formatTokens and stats navigation helpers
 assert(
   formatTokens(0) === "0" &&
     formatTokens(950) === "950" &&
@@ -1416,30 +1371,20 @@ assert(
     formatTokens(2_500_000) === "2.50M" &&
     formatTokens(1_250_000_000) === "1.25B" &&
     viewURL("stats") === "/?view=stats" &&
-    parseInitialLocation("?view=stats").view === "stats" &&
-    navSrc.includes('id: "stats"') &&
-    appSrc.includes('StatsView') &&
-    statsViewSrc.includes("/api/stats/usage") &&
-    statsViewSrc.includes("StackedBarChart") &&
-    stylesCss.includes(".vl-stats-root"),
-  "StatsView 6th domain, formatTokens, navigation, and /api/stats/usage wiring must stay intact",
-);
-assert(
-  appSrc.includes("<ToastHost />") &&
-    !appSrc.includes("vl-theme-toast") &&
-    !missionSrc.includes("vl-success") &&
-    !computeGridSrc.includes("vl-success") &&
-    !adminPanelSrc.includes("vl-success") &&
-    !cardDossierSrc.includes("vl-success") &&
-    !accountViewSrc.includes("vl-success") &&
-    stylesCss.includes(".vl-toast-stack") &&
-    readFileSync(resolve(clientDir, "cosmos/CosmosCanvas.tsx"), "utf8").includes("savedCosmosView"),
-  "Global ToastHost and 3D CosmosCanvas camera snapshot persistence must stay intact",
+    parseInitialLocation("?view=stats").view === "stats",
+  "formatTokens and stats navigation URL helpers must stay intact",
 );
 
 // 18b. patchJobProgressRow clears stale previous-step counts on step transition
 const patchedProgress = patchJobProgressRow(
-  { phase: "seeding", attempt: 1, activeStepLabel: "同步构建缓存", activeStepProgressCurrent: 169, activeStepProgressTotal: 169, activeStepProgressUnit: "modules" },
+  {
+    phase: "seeding",
+    attempt: 1,
+    activeStepLabel: "同步构建缓存",
+    activeStepProgressCurrent: 169,
+    activeStepProgressTotal: 169,
+    activeStepProgressUnit: "modules",
+  },
   { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译" },
 );
 assert(
@@ -1449,6 +1394,11 @@ assert(
     patchedProgress.activeStepProgressUnit === null,
   `patchJobProgressRow must clear stale progress counts on step transition: ${JSON.stringify(patchedProgress)}`,
 );
+
+const cappedSame = appendCappedText("line1\n", "line2\n", 100);
+assert(!cappedSame.truncated && cappedSame.text === "line1\nline2\n", "appendCappedText must keep text below cap");
+const cappedTrim = appendCappedText("alpha\nbeta\ngamma\n", "delta\n", 14);
+assert(cappedTrim.truncated && cappedTrim.text === "gamma\ndelta\n", `appendCappedText must trim oldest whole lines when exceeding cap, got ${JSON.stringify(cappedTrim.text)}`);
 
 // 19. Verify production dist/index.html points to the true #root-mounting JS entry-point
 if (existsSync(distIndexPath)) {

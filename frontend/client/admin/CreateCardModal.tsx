@@ -129,8 +129,8 @@ export function CreateCardModal({
       onClose={onClose}
       footer={(
         <>
-          <button type="button" className="vl-btn" onClick={onClose} disabled={creating}>取消</button>
-          <button type="submit" form="vl-create-card-form" className="vl-btn primary" disabled={creating}>
+          <button type="button" className="vlm-btn" onClick={onClose} disabled={creating}>取消</button>
+          <button type="submit" form="vl-create-card-form" className="vlm-btn vlm-btn-cta" disabled={creating}>
             {creating ? "创建中…" : "创建任务卡"}
           </button>
         </>
@@ -175,7 +175,7 @@ export function CreateCardModal({
 
         {cardKind === "MAINTENANCE" && (
           <div className="vl-maint-picker">
-            <span>快捷选择待修复的目标卡片（点击加入 / 移除自有代码路径）</span>
+            <span>快捷选择待修复的目标卡片</span>
             {repairableTargets.length > 0 ? (
               <div className="vl-maint-chips">
                 {repairableTargets.map(c => {

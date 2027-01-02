@@ -53,7 +53,7 @@ export function GitConfigFields({ config, onChange }: {
 
           <div className="vl-dep-head">
             <span className="muted" style={{ fontSize: 12.5 }}>远端仓库（Remote，可选配置多个，仅允许 <code>https://</code>）</span>
-            <button type="button" className="vl-btn sm" onClick={() => onChange({
+            <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => onChange({
               ...config,
               remotes: [...config.remotes, { name: config.remotes.length === 0 ? "origin" : `mirror-${config.remotes.length + 1}`, url: "", branch: "", username: "git", token: "", hasToken: false, clearToken: false, forcePush: false, enabled: true }],
             })}>+ 添加 Remote</button>
@@ -62,13 +62,13 @@ export function GitConfigFields({ config, onChange }: {
           {config.remotes.length > 0 && (
             <div className="vl-ext-dep-list">
               {config.remotes.map((r, idx) => (
-                <div key={idx} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
+                <div key={idx} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
                   <div className="vl-ext-dep-row" style={{ padding: 0, border: "none", background: "transparent" }}>
                     <label><span>名称</span><input required value={r.name} onChange={e => patchRemote(idx, { name: e.target.value })} placeholder="origin" /></label>
                     <label><span>HTTPS URL</span><input required value={r.url} onChange={e => patchRemote(idx, { url: e.target.value })} placeholder="https://github.com/owner/repo.git" /></label>
                     <label><span>目标分支</span><input value={r.branch ?? ""} onChange={e => patchRemote(idx, { branch: e.target.value })} placeholder={`默认 ${config.branch || "main"}`} /></label>
                     <label><span>用户名</span><input value={r.username} onChange={e => patchRemote(idx, { username: e.target.value })} placeholder="git" /></label>
-                    <button type="button" className="vl-btn sm danger" onClick={() => onChange({ ...config, remotes: config.remotes.filter((_, i) => i !== idx) })}>移除</button>
+                    <button type="button" className="vlm-btn is-danger vlm-btn-sm" onClick={() => onChange({ ...config, remotes: config.remotes.filter((_, i) => i !== idx) })}>移除</button>
                   </div>
                   <div className="vl-dep-head">
                     <label style={{ flex: "1 1 220px" }}>
@@ -77,7 +77,7 @@ export function GitConfigFields({ config, onChange }: {
                         placeholder={r.hasToken && !r.clearToken ? "已配置（留空保持不变）" : "留空表示无认证或输入新 Token"} />
                     </label>
                     {r.hasToken && !r.clearToken && (
-                      <button type="button" className="vl-btn sm" onClick={() => patchRemote(idx, { token: "", clearToken: true })}>清除密钥</button>
+                      <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => patchRemote(idx, { token: "", clearToken: true })}>清除密钥</button>
                     )}
                     <VlCheckbox checked={r.forcePush} onChange={forcePush => patchRemote(idx, { forcePush })} label="强制推送 (--force)" />
                     <VlCheckbox checked={r.enabled} onChange={enabled => patchRemote(idx, { enabled })} label="启用" />
@@ -171,12 +171,12 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
           </div>
           <div className="vl-drive-actions">
             {editing ? (
-              <button type="button" className="vl-btn sm" onClick={() => setEditMode(false)} disabled={saving}><X size={13} /> 取消编辑</button>
+              <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setEditMode(false)} disabled={saving}><X size={13} /> 取消编辑</button>
             ) : (
               <>
-                <button type="button" className="vl-btn sm" onClick={() => { void loadGit(); }} disabled={loading}><RefreshCw size={13} /> 刷新状态</button>
-                <button type="button" className="vl-btn sm" onClick={() => { void handleSync(); }} disabled={syncing || !enabled}>{syncing ? "触发中…" : "立即同步推送"}</button>
-                <button type="button" className="vl-btn sm primary" onClick={() => setEditMode(true)}><Pencil size={13} /> 编辑配置</button>
+                <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => { void loadGit(); }} disabled={loading}><RefreshCw size={13} /> 刷新状态</button>
+                <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => { void handleSync(); }} disabled={syncing || !enabled}>{syncing ? "触发中…" : "立即同步推送"}</button>
+                <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" onClick={() => setEditMode(true)}><Pencil size={13} /> 编辑配置</button>
               </>
             )}
           </div>
@@ -188,8 +188,8 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
         <form className="vl-form" onSubmit={handleSave}>
           <GitConfigFields config={config} onChange={setConfig} />
           <div className="vl-form-actions">
-            <button type="button" className="vl-btn" onClick={() => setEditMode(false)} disabled={saving}><X size={14} /> 取消编辑</button>
-            <button type="submit" className="vl-btn primary" disabled={saving}><Save size={14} /> {saving ? "保存中…" : "保存 Git 配置"}</button>
+            <button type="button" className="vlm-btn" onClick={() => setEditMode(false)} disabled={saving}><X size={14} /> 取消编辑</button>
+            <button type="submit" className="vlm-btn vlm-btn-cta" disabled={saving}><Save size={14} /> {saving ? "保存中…" : "保存 Git 配置"}</button>
           </div>
         </form>
       ) : (
@@ -225,7 +225,7 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
                   {liveCfg.remotes.map((r, idx) => {
                     const rst = st?.remoteStates?.[r.name];
                     return (
-                      <div key={idx} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
+                      <div key={idx} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
                         <div className="vl-dep-head">
                           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                             <strong>{r.name}</strong>

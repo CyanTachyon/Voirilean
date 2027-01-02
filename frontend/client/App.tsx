@@ -172,6 +172,7 @@ export default function App() {
   const themeTransitionActiveRef = useRef(false);
   const [domain, setDomain] = useState<ViewId>(initial.view);
   const [accountTab, setAccountTab] = useState<AccountTab>(initial.accountTab);
+  const [onboardingPane, setOnboardingPane] = useState<"workspace" | "mcp" | "worker" | null>(null);
   const [subview, setSubview] = useState<ProjectSubview>(initial.sub);
   const [viewMode, setViewMode] = useState<ProjectViewMode>(() =>
     initial.sub === "lean" ? fromLeanMode(initial.leanMode) : fromCardMode(initial.cardMode),
@@ -507,7 +508,7 @@ export default function App() {
     const inDocsView = inProjectView && subview === "docs";
     replaceQueryParams({
       view: domain === "cosmos" ? null : domain,
-      tab: domain === "account" && accountTab !== "profile" ? accountTab : null,
+      tab: domain === "account" && accountTab !== "security" ? accountTab : null,
       projectId: inProjectView ? selectedProjectId || null : null,
       sub: inProjectView && subview !== "cards" ? subview : null,
       cardMode: inProjectView && subview === "cards" && cardMode !== "cosmos" ? cardMode : null,
@@ -610,15 +611,16 @@ export default function App() {
     window.scrollTo?.(0, 0);
   }, [domain, govProjectId, goToUniverseCluster]);
 
-  const openAccount = useCallback((tab: AccountTab = "profile") => {
+  const openAccount = useCallback((tab: AccountTab = "security", pane?: "workspace" | "mcp" | "worker") => {
     if (!user) {
       setAuthOpen(true);
       return;
     }
     setLandingActive(false);
-    history.pushState(null, "", viewURL("account", tab === "profile" ? undefined : { tab }));
+    history.pushState(null, "", viewURL("account", tab === "security" ? undefined : { tab }));
     setDomain("account");
     setAccountTab(tab);
+    setOnboardingPane(pane ?? null);
     window.scrollTo?.(0, 0);
   }, [user]);
 
@@ -775,11 +777,18 @@ export default function App() {
     void loadProjects();
   };
 
-  const handleAuthSuccess = () => {
+  const handleAuthSuccess = (mode: "login" | "register") => {
     setLandingActive(false);
     setAuthVersion(v => v + 1);
     void loadUser();
     void loadProjects();
+    if (mode === "register") {
+      history.pushState(null, "", viewURL("account", { tab: "onboarding" }));
+      setDomain("account");
+      setAccountTab("onboarding");
+      setOnboardingPane("workspace");
+      window.scrollTo?.(0, 0);
+    }
   };
 
   const handleProjectCreated = (created: ProjectSummary) => {
@@ -1114,7 +1123,7 @@ export default function App() {
               <button
                 type="button"
                 className={`vlm-btn vlm-btn-ghost vl-topbar-user${domain === "account" ? " active" : ""}`}
-                onClick={() => openAccount("profile")}
+                onClick={() => openAccount("security")}
                 title={`设置 · ${user.displayName || user.username} (@${user.username} · ${user.permission})`}
               >
                 <span className="vl-user-avatar" aria-hidden="true">{userInitial}</span>
@@ -1221,6 +1230,7 @@ export default function App() {
           {domain === "cosmos" && subview === "cards" && cardMode !== "cosmos" && (
             <CardPracticalViews
               snapshot={snapshot}
+              loading={effectiveSnapshotLoading}
               mode={cardMode}
               onOpenDossier={code => openCardDossier(code)}
               onLocateIn3D={code => locateIn3D(code)}
@@ -1305,7 +1315,7 @@ export default function App() {
               user={user}
               authVersion={authVersion}
               onOpenJobDetail={jobId => openJobDetail(jobId, "overview", null)}
-              onOpenWorkerBundle={() => openAccount("worker")}
+              onOpenWorkerBundle={() => openAccount("onboarding", "worker")}
             />
           )}
 
@@ -1313,6 +1323,7 @@ export default function App() {
             <div className="vl-main-workspace">
               <Leaderboard
                 projects={projects}
+                user={user}
                 refreshKey={leaderboardRefresh}
                 authVersion={authVersion}
                 onSelect={(code, pid) => openCardDossier(code, pid)}
@@ -1356,6 +1367,8 @@ export default function App() {
               user={user}
               authVersion={authVersion}
               tab={accountTab}
+              initialOnboardingPane={onboardingPane}
+              onConsumeOnboardingPane={() => setOnboardingPane(null)}
               onChangeTab={setAccountTab}
               onUserUpdated={() => void loadUser()}
               onNavigateDomain={navigateDomain}
@@ -1524,7 +1537,7 @@ export default function App() {
         }}
         onOpenAgentProfiles={() => {
           setStartAgentModal(null);
-          openAccount("agent");
+          openAccount("llm");
         }}
       />
 
@@ -1555,7 +1568,7 @@ export default function App() {
         onSelectProject={pid => goToGalaxyOverview(pid)}
         onOpenCard={code => openCardDossier(code)}
         onOpenLeanModule={path => openLeanPath(path)}
-        onOpenCollaborate={() => openAccount("workspace")}
+        onOpenCollaborate={() => openAccount("onboarding")}
       />
 
       {/* Auth Modal (unauthenticated only) */}

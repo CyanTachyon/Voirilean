@@ -135,7 +135,7 @@ export function AgentProfilesTab() {
             <p className="vl-dep-hint">仅配置厂商与鉴权凭据（AES-256-GCM 加密存于中央，永不下发至 Worker）；具体模型与思考强度在启动 Agent 时按需选择。</p>
           </div>
           {!draft && (
-            <button type="button" className="vl-btn sm primary" disabled={providers.length === 0} onClick={() => {
+            <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" disabled={providers.length === 0} onClick={() => {
               const first = providers[0]; if (!first) return;
               setError("");
               setDraft({ id: null, name: "", provider: first.id, authMode: !first.supportsApiKey && first.supportsOAuth ? "OAUTH" : "API_KEY", baseUrl: "", userAgent: "", apiKey: "", testModel: "" });
@@ -149,7 +149,7 @@ export function AgentProfilesTab() {
           <div className="vl-dep-box" style={{ background: "var(--surface-2)" }}>
             <div className="vl-dep-head">
               <strong><KeyRound size={14} /> OAuth 授权登录 · {oauthFlow.provider}</strong>
-              <button type="button" className="vl-btn sm" onClick={handleCancelOAuth}><X size={12} /> 取消</button>
+              <button type="button" className="vlm-btn vlm-btn-sm" onClick={handleCancelOAuth}><X size={12} /> 取消</button>
             </div>
             {oauthFlow.deviceCode && oauthFlow.verificationUri && (
               <>
@@ -159,14 +159,14 @@ export function AgentProfilesTab() {
                   <div className="vl-uuid-controls">
                     <code style={{ fontSize: 15, fontWeight: 700, letterSpacing: "0.08em" }}>{oauthFlow.deviceCode}</code>
                     <CopyButton text={oauthFlow.deviceCode} label="复制设备码" />
-                    <a className="vl-btn sm primary" href={oauthFlow.verificationUri} target="_blank" rel="noreferrer"><ExternalLink size={12} /> 打开授权页</a>
+                    <a className="vlm-btn vlm-btn-cta vlm-btn-sm" href={oauthFlow.verificationUri} target="_blank" rel="noreferrer"><ExternalLink size={12} /> 打开授权页</a>
                   </div>
                 </div>
               </>
             )}
             {oauthFlow.authUrl && (
               <div className="vl-form-actions" style={{ justifyContent: "flex-start" }}>
-                <a className="vl-btn sm primary" href={oauthFlow.authUrl} target="_blank" rel="noreferrer"><ExternalLink size={12} /> 前往厂商授权页</a>
+                <a className="vlm-btn vlm-btn-cta vlm-btn-sm" href={oauthFlow.authUrl} target="_blank" rel="noreferrer"><ExternalLink size={12} /> 前往厂商授权页</a>
                 {oauthFlow.instructions && <span className="vl-dep-hint">{oauthFlow.instructions}</span>}
               </div>
             )}
@@ -183,7 +183,7 @@ export function AgentProfilesTab() {
                   <span>{oauthFlow.promptMessage || "请粘贴授权码或回调 URL"}</span>
                   <div style={{ display: "flex", gap: 8 }}>
                     <input style={{ flex: 1 }} required value={oauthInput} onChange={e => setOauthInput(e.target.value)} placeholder={oauthFlow.promptPlaceholder || "粘贴 code 或回调 URL"} />
-                    <button type="submit" className="vl-btn sm primary">提交授权码</button>
+                    <button type="submit" className="vlm-btn vlm-btn-cta vlm-btn-sm">提交授权码</button>
                   </div>
                 </label>
               </form>
@@ -214,7 +214,7 @@ export function AgentProfilesTab() {
                   <button
                     key={preset.label}
                     type="button"
-                    className={`vl-btn sm${draft.userAgent.trim() === preset.value ? " primary" : ""}`}
+                    className={`vlm-btn vlm-btn-sm${draft.userAgent.trim() === preset.value ? " is-active" : ""}`}
                     onClick={() => setDraft({ ...draft, userAgent: preset.value })}
                   >
                     {preset.label}
@@ -235,7 +235,7 @@ export function AgentProfilesTab() {
                     <strong>{selectedProvider.oauthLabel || "OAuth 订阅登录"}</strong>
                     <p className="vl-dep-hint" style={{ margin: 0 }}>无需 API Key，点击右侧按钮获取设备码或授权链接登录官方订阅账号，令牌自动加密托管并续期。</p>
                   </div>
-                  <button type="button" className="vl-btn sm primary" disabled={saving || Boolean(oauthFlow)} onClick={handleStartOAuth}><KeyRound size={13} /> {oauthFlow ? "授权进行中…" : "开始 OAuth 登录"}</button>
+                  <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" disabled={saving || Boolean(oauthFlow)} onClick={handleStartOAuth}><KeyRound size={13} /> {oauthFlow ? "授权进行中…" : "开始 OAuth 登录"}</button>
                 </div>
               </div>
             ) : (
@@ -247,9 +247,9 @@ export function AgentProfilesTab() {
               </div>
             )}
             <div className="vl-form-actions">
-              <button type="button" className="vl-btn sm" disabled={Boolean(testingId)} onClick={() => void handleTest(null)}><PlugZap size={13} /> {testingId === "__draft__" ? "测试中…" : "测试连通性"}</button>
-              <button type="button" className="vl-btn sm" disabled={saving} onClick={() => { setDraft(null); handleCancelOAuth(); }}><X size={13} /> 取消</button>
-              {(draft.authMode === "API_KEY" || draft.id) && <button type="submit" className="vl-btn sm primary" disabled={saving}><Save size={13} /> {saving ? "保存中…" : "保存账号"}</button>}
+              <button type="button" className="vlm-btn vlm-btn-sm" disabled={Boolean(testingId)} onClick={() => void handleTest(null)}><PlugZap size={13} /> {testingId === "__draft__" ? "测试中…" : "测试连通性"}</button>
+              <button type="button" className="vlm-btn vlm-btn-sm" disabled={saving} onClick={() => { setDraft(null); handleCancelOAuth(); }}><X size={13} /> 取消</button>
+              {(draft.authMode === "API_KEY" || draft.id) && <button type="submit" className="vlm-btn vlm-btn-cta vlm-btn-sm" disabled={saving}><Save size={13} /> {saving ? "保存中…" : "保存账号"}</button>}
             </div>
           </form>
         ) : loading ? (
@@ -259,7 +259,7 @@ export function AgentProfilesTab() {
         ) : (
           <div className="vl-ext-dep-list">
             {profiles.map(p => (
-              <div key={p.id} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
+              <div key={p.id} className="vl-ext-dep-list" style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface-2)" }}>
                 <div className="vl-dep-head">
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong>{p.name}</strong>
@@ -267,9 +267,9 @@ export function AgentProfilesTab() {
                     {p.authType === "OAUTH" && <span className="vl-badge tone-ok">OAuth 订阅</span>}
                   </div>
                   <div className="vl-drive-actions">
-                    <button type="button" className="vl-btn sm" disabled={Boolean(testingId)} onClick={() => void handleTest(p.id)}><PlugZap size={12} /> {testingId === p.id ? "测试中…" : "测试"}</button>
-                    <button type="button" className="vl-btn sm" disabled={providers.length === 0} onClick={() => setDraft({ id: p.id, name: p.name, provider: p.provider, authMode: p.authType, baseUrl: p.baseUrl || "", userAgent: p.userAgent || "", apiKey: "", testModel: "" })}><Pencil size={12} /> 编辑</button>
-                    <button type="button" className="vl-btn sm danger" onClick={() => void handleDelete(p)}><Trash2 size={12} /> 删除</button>
+                    <button type="button" className="vlm-btn vlm-btn-sm" disabled={Boolean(testingId)} onClick={() => void handleTest(p.id)}><PlugZap size={12} /> {testingId === p.id ? "测试中…" : "测试"}</button>
+                    <button type="button" className="vlm-btn vlm-btn-sm" disabled={providers.length === 0} onClick={() => setDraft({ id: p.id, name: p.name, provider: p.provider, authMode: p.authType, baseUrl: p.baseUrl || "", userAgent: p.userAgent || "", apiKey: "", testModel: "" })}><Pencil size={12} /> 编辑</button>
+                    <button type="button" className="vlm-btn is-danger vlm-btn-sm" onClick={() => void handleDelete(p)}><Trash2 size={12} /> 删除</button>
                   </div>
                 </div>
                 <div className="vl-project-meta"><span>凭据：<code>{p.keyHint}</code></span><span>Endpoint：<code>{p.baseUrl || "官方默认"}</code></span>{p.userAgent && <span>UA：<code>{p.userAgent}</code></span>}</div>
