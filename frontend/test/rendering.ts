@@ -34,6 +34,14 @@ import {
 import { detectRenderableDocKind } from "../client/RenderedMathView";
 import { parseAccountTab, parseInitialLocation, viewURL } from "../client/navigation";
 import {
+  COSMOS_SVG_INTERACT_TAIL_MS,
+  CosmosLabelLayer,
+  shouldSyncCosmosLabels,
+  type BodyLabelSpec,
+  type GalaxyLabelSpec,
+  type SvgElementLike,
+} from "../client/cosmos/cosmosLabelLayer";
+import {
   bodyVisualExtent,
   buildCardDagLayout,
   buildGalaxyBodies,
@@ -1784,7 +1792,159 @@ assert(
   );
 }
 
-// 19. Verify production dist/index.html points to the true #root-mounting JS entry-point
+// 19. Cosmos SVG label sync policy & persistent pooled node reuse
+{
+  assert(COSMOS_SVG_INTERACT_TAIL_MS >= 120, "interaction tail must cover wheel/drag inertia");
+  assert(
+    shouldSyncCosmosLabels({ now: 100, lastSyncTs: 96, cameraActive: true, wasCameraActive: false, stateChanged: false, frozenJustRendered: false }),
+    "active camera drag/flight must sync every frame without 48ms throttling",
+  );
+  assert(
+    shouldSyncCosmosLabels({ now: 100, lastSyncTs: 96, cameraActive: false, wasCameraActive: true, stateChanged: false, frozenJustRendered: false }),
+    "first idle frame after camera motion ends must flush final label positions",
+  );
+  assert(
+    !shouldSyncCosmosLabels({ now: 120, lastSyncTs: 100, cameraActive: false, wasCameraActive: false, stateChanged: false, frozenJustRendered: false }),
+    "idle steady state must remain throttled inside 48ms interval",
+  );
+  assert(
+    shouldSyncCosmosLabels({ now: 148, lastSyncTs: 100, cameraActive: false, wasCameraActive: false, stateChanged: false, frozenJustRendered: false }),
+    "idle steady state must refresh once 48ms interval elapses",
+  );
+  assert(
+    shouldSyncCosmosLabels({ now: 110, lastSyncTs: 100, cameraActive: false, wasCameraActive: false, stateChanged: true, frozenJustRendered: false }),
+    "hover/selection/preview state change must sync immediately",
+  );
+  assert(
+    shouldSyncCosmosLabels({ now: 110, lastSyncTs: 100, cameraActive: false, wasCameraActive: false, stateChanged: false, frozenJustRendered: true }),
+    "frozen render flush must sync immediately",
+  );
+
+  interface MockSvgEl extends SvgElementLike {
+    tag: string;
+    attrs: Map<string, string>;
+    children: MockSvgEl[];
+    attrWrites: number;
+    textWrites: number;
+  }
+  const makeMockEl = (tag: string): MockSvgEl => {
+    const el: MockSvgEl = {
+      tag,
+      attrs: new Map(),
+      children: [],
+      attrWrites: 0,
+      textWrites: 0,
+      _text: null as string | null,
+      get textContent() { return (this as { _text: string | null })._text; },
+      set textContent(val: string | null) {
+        (this as { _text: string | null })._text = val;
+        this.textWrites++;
+      },
+      setAttribute(name: string, value: string) {
+        this.attrs.set(name, value);
+        this.attrWrites++;
+      },
+      removeAttribute(name: string) {
+        this.attrs.delete(name);
+        this.attrWrites++;
+      },
+      appendChild(child: SvgElementLike) {
+        this.children.push(child as MockSvgEl);
+        return child;
+      },
+      removeChild(child: SvgElementLike) {
+        const idx = this.children.indexOf(child as MockSvgEl);
+        if (idx >= 0) this.children.splice(idx, 1);
+        return child;
+      },
+      replaceChildren(...nodes: SvgElementLike[]) {
+        this.children = nodes.map(n => n as MockSvgEl);
+      },
+    } as unknown as MockSvgEl;
+    return el;
+  };
+  const countWrites = (root: MockSvgEl): { attrWrites: number; textWrites: number } => {
+    let attrWrites = root.attrWrites;
+    let textWrites = root.textWrites;
+    for (const ch of root.children) {
+      const sub = countWrites(ch);
+      attrWrites += sub.attrWrites;
+      textWrites += sub.textWrites;
+    }
+    return { attrWrites, textWrites };
+  };
+
+  const svgA = makeMockEl("svg");
+  const layer = new CosmosLabelLayer(makeMockEl);
+  const gDesktop: GalaxyLabelSpec = {
+    id: "proj-1", opacity: "1.00", cx: "200.0", cy: "150.0", retR: "42.0",
+    ringColor: "rgba(226,232,240,0.14)", ringWidth: "0.8", ringDash: "2.5 5",
+    loadingHalo: null,
+    callout: {
+      mode: "desktop", points: "242.0,150.0 260.0,120.0 380.0,120.0", dotX: "242.0", dotY: "150.0",
+      strokeCol: "rgba(250,250,250,0.34)", statusColor: "#7EA6C2", textAnchor: "start",
+      textX: "266.0", titleY: "114.0", progY: "133.0",
+      titleFill: "rgba(250,250,250,0.92)", titleFs: "13", titleWeight: "500",
+      progFill: "rgba(212,212,216,0.70)", progFs: "11",
+      titleText: "PNT+", progText: "100 / 200 · 50%",
+    },
+  };
+  const bPill: BodyLabelSpec = {
+    key: "proj-1:C01", hotRing: null, gx: "120.0", gy: "200.0", opacity: "0.90",
+    width: "64.0", rectStroke: "rgba(255,255,255,0.22)", statusColor: "#4FA893",
+    textFill: "rgba(250,250,250,0.92)", fontSize: "10.5", fontWeight: "500", labelText: "C01",
+  };
+  layer.sync(svgA, [gDesktop], [bPill]);
+  const gGroup = svgA.children[0]!;
+  const bGroup = svgA.children[1]!;
+  const galaxyRoot1 = gGroup.children[0]!;
+  const bodyPill1 = bGroup.children[1]!;
+  const afterFirst = countWrites(svgA);
+
+  // Move only coordinates — must reuse exact DOM nodes and avoid rewriting textContent
+  layer.sync(
+    svgA,
+    [{ ...gDesktop, cx: "205.0", callout: { ...gDesktop.callout!, mode: "desktop", points: "247.0,150.0 265.0,120.0 385.0,120.0", dotX: "247.0", textX: "271.0" } }],
+    [{ ...bPill, gx: "125.0" }],
+  );
+  const afterMove = countWrites(svgA);
+  assert(gGroup.children[0] === galaxyRoot1 && bGroup.children[1] === bodyPill1, "SVG nodes must be reused across frames");
+  assert(afterMove.textWrites === afterFirst.textWrites, "unchanged label textContent must not be rewritten during drag");
+
+  // Switch galaxy callout to compact mode, then hide both entries
+  layer.sync(
+    svgA,
+    [{
+      ...gDesktop,
+      callout: {
+        mode: "compact", sx: "242.0", sy: "150.0", lx: "260.0", ly: "120.0",
+        ux1: "260.0", ux2: "360.0", uy: "139.0", dotX: "265.0", dotY: "132.0",
+        strokeCol: "rgba(250,250,250,0.34)", statusColor: "#7EA6C2",
+        textX: "271.0", titleY: "135.0", progY: "150.0",
+        titleFill: "rgba(250,250,250,0.92)", titleFs: "10", titleWeight: "500",
+        progFill: "rgba(212,212,216,0.68)", progFs: "9",
+        titleText: "PNT+", progText: "100 / 200 · 50%",
+      },
+    }],
+    [],
+  );
+  const titleEl = galaxyRoot1.children[7]!;
+  assert(titleEl.attrs.get("paint-order") === "stroke", "compact callout must apply paint-order stroke");
+  assert(bodyPill1.attrs.get("display") === "none", "removed body pill must be hidden instead of destroyed");
+
+  // Switch back to desktop mode: compact stroke attrs must be cleared
+  layer.sync(svgA, [gDesktop], [bPill]);
+  assert(!titleEl.attrs.has("paint-order") && bodyPill1.attrs.get("display") === undefined, "desktop switch must clear compact attrs and re-show reused pill");
+
+  // Re-attach cleanly when <svg> element remounts
+  const svgB = makeMockEl("svg");
+  layer.sync(svgB, [gDesktop], [bPill]);
+  assert(layer.attachedSvg === svgB && svgB.children.length === 2, "CosmosLabelLayer must re-attach on remounted SVG");
+  layer.dispose();
+  assert(layer.attachedSvg === null && svgB.children.length === 0, "dispose must clear attached SVG children");
+}
+
+// 20. Verify production dist/index.html points to the true #root-mounting JS entry-point
 if (existsSync(distIndexPath)) {
   const m = /<script\b[^>]*type="module"[^>]*\bsrc="\/?([^"]+)"/i.exec(readFileSync(distIndexPath, "utf8"));
   const p = m?.[1] ? resolve(clientDir, "../dist", m[1]) : "";

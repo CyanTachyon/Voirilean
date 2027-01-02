@@ -7,7 +7,7 @@ import { focusView, type TopoLayoutResult, type TopoProjectLayout, type TopoRidg
 import { computeMarkerWorldScale, computeMistFocusMix, computeOrthographicReanchor, computeUniverseLabelAlpha, computeZoomThresholds, createFlight, evaluateFlight, resolveZoomAnchor, type SavedTopographyView, type TopoFlight, type TopoProjectedProjectAnchor, type TopoZoomLatch, type TopoZoomThresholds, type Vec3Tuple } from "./topographyTransition";
 
 const { clamp, lerp, smoothstep, degToRad } = THREE.MathUtils;
-const GRID = 512, FOCUS_GRID = 768, HOVER_GRID = 384, MAX_LABELS = 16;
+const GRID = 512, INTERACT_GRID = 256, FOCUS_GRID = 768, HOVER_GRID = 384, MAX_LABELS = 16;
 const V3 = THREE.Vector3, V2 = THREE.Vector2;
 const curve = (route: TopoStreamRoute) => {
   const [a, b, c, d] = route.points.map(p => new V2(p.x, p.z));
@@ -17,6 +17,16 @@ const curve = (route: TopoStreamRoute) => {
 function floatMap(width: number, height: number, data?: Float32Array) {
   const texture = new THREE.DataTexture(data ?? new Float32Array(width * height * 4), width, height, THREE.RGBAFormat, THREE.FloatType);
   texture.internalFormat = "RGBA32F";
+  texture.minFilter = texture.magFilter = THREE.NearestFilter;
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.unpackAlignment = 1;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function redFloatMap(width: number, height: number) {
+  const texture = new THREE.DataTexture(new Float32Array(width * height), width, height, THREE.RedFormat, THREE.FloatType);
+  texture.internalFormat = "R32F";
   texture.minFilter = texture.magFilter = THREE.NearestFilter;
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.unpackAlignment = 1;
@@ -514,7 +524,7 @@ class HeightField {
 class FocusField extends HeightField {
   readonly ids: THREE.DataTexture;
   readonly edges: THREE.DataTexture;
-  readonly hoverSdfTex = floatMap(HOVER_GRID, HOVER_GRID);
+  readonly hoverSdfTex = redFloatMap(HOVER_GRID, HOVER_GRID);
   // Warped XZ, skirt, then (nearest index, first distance, second distance) for all sites and Tier 1.
   private samples: Float32Array;
   private sx: Float32Array;
@@ -590,6 +600,7 @@ class FocusField extends HeightField {
     this.statuses = cards.map(c => c.statusCode);
     this.syncIdsStatus();
   }
+  hasBakedCard(index: number) { return this.lastCard === index; }
   bakeHover({ cards }: TopoProjectLayout, index: number) {
     if (index === this.lastCard) return;
     const { samples, sx, sz, cost } = this;
@@ -597,12 +608,12 @@ class FocusField extends HeightField {
     const self = index - 1;
     const card = cards[self];
     if (!card) {
-      for (let k = 0; k < out.length; k += 4) out[k] = 1;
+      out.fill(1);
     } else {
       // Compete against all cards globally so the highlighted cell matches cardAt()
       // and never spills across neighboring peaks like sibling-only Voronoi did.
       const x0 = sx[self], z0 = sz[self], weight = cost[self];
-      for (let k = 0, a = 0; k < samples.length; k += 9, a += 4) {
+      for (let k = 0, a = 0; k < samples.length; k += 9, a++) {
         const outer = samples[k + 2];
         if (outer >= 0.12) { out[a] = 0.12; continue; }
         const x = samples[k], z = samples[k + 1];
@@ -679,6 +690,7 @@ class Terrain extends HeightField {
     uStep: { value: 1 }, uTime: { value: 0 }, uDpr: { value: 1 },
     uFocusMix: { value: 0 }, uSpringFade: { value: 1 }, uSlot: { value: -1 },
     uLabels: { value: Array.from({ length: MAX_LABELS }, () => new V2(-500, -500)) },
+    uLabelCount: { value: 0 }, uInteracting: { value: 0 },
     uZoomFactor: { value: 0 }, uPixelWorld: { value: 0 }, uViewport: { value: new V2() },
   };
   constructor() { super(GRID); }
@@ -795,7 +807,7 @@ const field = sampling + /* glsl */ `
 const porcelain = /* glsl */ `
   uniform sampler2D uFocusCellIdTex,uFocusCellEdgeTex,uHoverSdfTex;
   uniform vec2 uCursorXZ;
-  uniform float uCursorActive,uLensRadius,uHasHoverSdf;
+  uniform float uCursorActive,uLensRadius,uHasHoverSdf,uInteracting;
 
   float strata(vec2 g,vec3 weights) {
     vec3 edge=bilinear(uFocusCellEdgeTex,g).rgb;
@@ -804,7 +816,7 @@ const porcelain = /* glsl */ `
   }
   float bevelNormal(inout vec3 n,vec2 g,float relief) {
     float uStrataMix=smoothstep(1.55,3.60,uZoomScale);
-    if(uStrataMix<=0.) return 0.;
+    if(uStrataMix<=0. || uInteracting>.5) return 0.;
     vec3 weights=vec3(1.,.8*smoothstep(1.9,3.,uZoomScale),.62*smoothstep(2.6,4.,uZoomScale));
     // Central differences of the recessed paper face, in world units.
     float stepWorld=uFocusBox.z/${FOCUS_GRID - 1}.;
@@ -901,6 +913,7 @@ function stone(terrain: Terrain, focus = false) {
       uniform float uTime,uDpr,uStep,uSpringFade,uZoomFactor,uFocusMix,uZoomScale;
       uniform sampler2D uMaturityTex,uPrevMaturityTex,uFocusMaturityTex,uPrevFocusMaturityTex;
       uniform vec2 uLabels[MAX_LABELS],uViewport;
+      uniform int uLabelCount;
       varying vec2 vXZ;
       varying vec3 vN;
       varying float vHeight,vShade,vContourRelax,vDepth,vRidge;
@@ -948,6 +961,7 @@ function stone(terrain: Terrain, focus = false) {
           color=mix(color,vec3(1.),uSpringFade*exp(-r*r*5.5));
           relief*=smoothstep(.45,1.44,r);
           for(int i=0;i<MAX_LABELS;i++){
+            if(i>=uLabelCount) break;
             vec2 delta=(gl_FragCoord.xy/uDpr-uLabels[i])/(uViewport.x<=640. ? vec2(92.,32.) : vec2(84.,32.));
             relief*=smoothstep(.74,1.28,length(delta));
           }
@@ -1537,8 +1551,13 @@ export class TopographySceneController {
   private readonly scene = new THREE.Scene();
   private readonly controls = new OrbitControls(this.camera, this.canvas);
   private readonly terrain = new Terrain();
-  private readonly ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, GRID - 1, GRID - 1).rotateX(-Math.PI / 2), stone(this.terrain));
-  private readonly focusGround = new THREE.Mesh(this.ground.geometry, stone(this.terrain, true));
+  private readonly terrainGeoHigh = new THREE.PlaneGeometry(1, 1, GRID - 1, GRID - 1).rotateX(-Math.PI / 2);
+  private readonly terrainGeoInteract = new THREE.PlaneGeometry(1, 1, INTERACT_GRID - 1, INTERACT_GRID - 1).rotateX(-Math.PI / 2);
+  private readonly ground = new THREE.Mesh(this.terrainGeoHigh, stone(this.terrain));
+  private readonly focusGround = new THREE.Mesh(this.terrainGeoHigh, stone(this.terrain, true));
+  private usingInteractGeo = false;
+  private labelsHidden = false;
+  private readonly pillNdc = new V2();
   private readonly overlay = new THREE.Group();
   private readonly retired = new THREE.Group();
   private readonly arcs = new THREE.Group();
@@ -2324,6 +2343,7 @@ export class TopographySceneController {
     let structureChanged = false;
     if (layoutChanged || focusChanged) {
       this.layout = layout;
+      this.labelsHidden = false;
       const macro = layout.projects.map(p => p.ridges.filter(r => r.macroVisible));
       const structureKey = JSON.stringify([layout.terrainSize, layout.projects.map((p, i) => [p.project.id, p.summitCrownRadius, macro[i].map(ridgeStructure)])]);
       const reliefKey = JSON.stringify(macro.map(ridges => ridges.map(ridgeRelief)));
@@ -2469,6 +2489,7 @@ export class TopographySceneController {
   private release = () => {
     this.interacting = false;
     if (this.moving) this.scheduleRestore();
+    else this.invalidate();
   };
   private scheduleRestore() {
     window.clearTimeout(this.settleTimer);
@@ -2700,8 +2721,9 @@ export class TopographySceneController {
     const card = project.cards[active - 1];
     const arcMode = hoverOverridesSelected ? "hover" : selectedIdx ? "selected" : hoveredIdx ? "hover" : "none";
     const nextArcKey = card ? `${card.id}|${arcMode}` : "";
-    u.uHasHoverSdf.value = card ? 1 : 0;
-    if (card) f.bakeHover(project, active);
+    const skipHoverBake = (this.interacting || this.moving || Boolean(this.flight)) && active !== selectedIdx;
+    if (card && !skipHoverBake) f.bakeHover(project, active);
+    u.uHasHoverSdf.value = card && (!skipHoverBake || f.hasBakedCard(active)) ? 1 : 0;
     const mix = u.uReliefMix.value;
     if (this.arcKey === nextArcKey && Math.abs(mix - this.lastLineageReliefMix) <= 0.03) return;
     this.arcKey = nextArcKey;
@@ -2813,7 +2835,7 @@ export class TopographySceneController {
       const { x, y, markY } = candidate;
       // Reserve slots across the viewport, even in the middle of a dense fan.
       if (points.some(p => Math.abs(p.x - x) < 54 && Math.abs(p.y - y) < 30)) continue;
-      this.raycaster.setFromCamera(new V2(x * 2 / this.width - 1, 1 - y * 2 / this.height), this.camera);
+      this.raycaster.setFromCamera(this.pillNdc.set(x * 2 / this.width - 1, 1 - y * 2 / this.height), this.camera);
       this.localRay.copy(this.raycaster.ray);
       if (this.terrain.focus!.intersect(this.localRay, u.uReliefMix.value, this.surfaceHit)
         && this.surfaceHit.y > markY + 0.05) continue;
@@ -2885,9 +2907,10 @@ export class TopographySceneController {
       }
     }
     const projects = this.layout.projects;
-    for (const label of u.uLabels.value) label.set(-500, -500);
     const labelAlpha = this.props.landingActive ? 0 : this.lastOverviewLabelAlpha;
-    if (!this.props.landingActive) {
+    if (!this.props.landingActive && labelAlpha > 0.01) {
+      this.labelsHidden = false;
+      let labelCount = 0;
       for (const p of projects) {
         const q = p.summit;
         const v = this.projected.set(q.x, this.terrain.height(q), q.z).project(this.camera);
@@ -2900,7 +2923,16 @@ export class TopographySceneController {
         }
         const y = top - (this.width <= 640 ? 46 : 48);
         const label = this.projection.label(p.project.id, x, y, labelAlpha);
-        if (label && labelAlpha > 0.15) u.uLabels.value[p.slot]?.set(label.x, this.height - label.y);
+        if (label && labelAlpha > 0.15 && labelCount < MAX_LABELS) {
+          u.uLabels.value[labelCount++]?.set(label.x, this.height - label.y);
+        }
+      }
+      u.uLabelCount.value = labelCount;
+    } else {
+      u.uLabelCount.value = 0;
+      if (!this.labelsHidden) {
+        this.labelsHidden = true;
+        for (const p of projects) this.projection.label(p.project.id, -500, -500, 0);
       }
     }
     if (this.focused && this.isFocusReady(this.focused.project.id) && this.pillsDirty && !this.moving && !this.flight) {
@@ -2980,9 +3012,22 @@ export class TopographySceneController {
     } else {
       this.controls.enableDamping = !still;
     }
+    let thresholds = thresholdsIdle;
+    const hadUpload = Boolean(this.uploadingFocus);
+    const prevFocusReady = this.focusReadyProjectId;
     this.advanceFocusUpload();
     this.tryCommitPendingFocus();
-    const thresholds = this.currentThresholds(this.focused);
+    if (this.flight || hadUpload || prevFocusReady !== this.focusReadyProjectId) {
+      thresholds = this.currentThresholds(this.focused);
+    }
+    const interactingRender = this.interacting || this.moving || Boolean(this.flight);
+    u.uInteracting.value = interactingRender ? 1 : 0;
+    if (interactingRender !== this.usingInteractGeo) {
+      this.usingInteractGeo = interactingRender;
+      const geo = interactingRender ? this.terrainGeoInteract : this.terrainGeoHigh;
+      this.ground.geometry = geo;
+      this.focusGround.geometry = geo;
+    }
     const goal = computeMistFocusMix(this.reportedScope, this.span, thresholds, this.isFocusReady());
     u.uFocusMix.value = lerp(u.uFocusMix.value, goal, focusBlend);
     if (Math.abs(goal - u.uFocusMix.value) < 0.002) u.uFocusMix.value = goal;
@@ -3036,6 +3081,8 @@ export class TopographySceneController {
     this.hovered = undefined;
     disposeTree(this.scene);
     disposeTree(this.retired);
+    this.terrainGeoHigh.dispose();
+    this.terrainGeoInteract.dispose();
     this.terrain.dispose();
     this.renderer.renderLists.dispose();
     this.renderer.dispose();

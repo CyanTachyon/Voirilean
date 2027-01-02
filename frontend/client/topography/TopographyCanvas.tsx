@@ -13,14 +13,25 @@ interface PillFrame { points: PinProjection[]; width: number; height: number; }
 
 interface PillBox { id: string; button: HTMLButtonElement; left: number; right: number; top: number; bottom: number; }
 
-function positionPills(buttons: Map<string, HTMLButtonElement>, { points, width, height }: PillFrame) {
+interface SizeCache { w: number; h: number; }
+
+function readCachedSize(cache: Map<string, SizeCache>, id: string, el: HTMLElement): SizeCache {
+  const cached = cache.get(id);
+  if (cached) return cached;
+  const size = { w: el.offsetWidth, h: el.offsetHeight };
+  if (size.w > 0 && size.h > 0) cache.set(id, size);
+  return size;
+}
+
+function positionPills(buttons: Map<string, HTMLButtonElement>, { points, width, height }: PillFrame, sizeCache: Map<string, SizeCache>) {
   const mobile = width <= 640, padX = 22, padY = 16;
-  // Batch all layout reads before any style writes to avoid forced reflow per pill.
+  // Measure only uncached pills before any style writes to avoid forced reflow per pill.
   const measured: { point: PillFrame["points"][number]; id: string; button: HTMLButtonElement; w: number; h: number }[] = [];
   for (const point of points) {
     const id = point.node.id, button = buttons.get(id);
     if (!button) continue;
-    measured.push({ point, id, button, w: button.offsetWidth, h: button.offsetHeight });
+    const size = readCachedSize(sizeCache, id, button);
+    measured.push({ point, id, button, w: size.w, h: size.h });
   }
   const placed: PillBox[] = [];
   const updates: { button: HTMLButtonElement; hidden: boolean; x: number; bottom: number }[] = [];
@@ -117,7 +128,12 @@ export function TopographyCanvas(props: SpatialSceneProps) {
   const [failed, setFailed] = useState(false);
   const [hover, setHover] = useState<ProgressNode>();
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [moving, setMoving] = useState(false);
+  const stageSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const movingRef = useRef(false);
+  const labelSizes = useRef(new Map<string, SizeCache>());
+  const labelHidden = useRef(new Set<string>());
+  const pillSizes = useRef(new Map<string, SizeCache>());
+  const lastPillKeyRef = useRef("");
   const [pillFrame, setPillFrame] = useState<PillFrame>();
   const scaleCue = useRef<HTMLSpanElement>(null);
   const latestRef = useRef({ landingActive, scope, activeProjectId });
@@ -127,14 +143,31 @@ export function TopographyCanvas(props: SpatialSceneProps) {
   const fallbackSnapshot = snapshot && !universeGraphs[snapshot.project.id] ? snapshot : null;
   const layout = useMemo(() => buildTopographyLayout(projects, universeGraphs, fallbackSnapshot, portrait, valleyDepth), [projects, universeGraphs, fallbackSnapshot, portrait, valleyDepth]);
   useLayoutEffect(() => {
-    if (!pillFrame || landingActive || scope !== "project") return;
-    pillBoxes.current = positionPills(pills.current, pillFrame);
+    labelSizes.current.clear();
+    labelHidden.current.clear();
+  }, [layout.projects]);
+  useLayoutEffect(() => {
+    if (landingActive || scope !== "project") {
+      lastPillKeyRef.current = "";
+      pillSizes.current.clear();
+      movingRef.current = false;
+      stage.current?.classList.remove("is-moving");
+      return;
+    }
+    if (!pillFrame) return;
+    pillBoxes.current = positionPills(pills.current, pillFrame, pillSizes.current);
     scene.current?.setLabeled(new Set(pillBoxes.current.map(p => p.id)));
   }, [pillFrame, landingActive, scope]);
   useEffect(() => {
     const el = host.current;
     if (!el) return;
-    const syncSize = () => setStageSize({ w: el.clientWidth, h: el.clientHeight });
+    const syncSize = () => {
+      const next = { w: el.clientWidth, h: el.clientHeight };
+      stageSizeRef.current = next;
+      labelSizes.current.clear();
+      pillSizes.current.clear();
+      setStageSize(next);
+    };
     syncSize();
     const ro = new ResizeObserver(syncSize);
     ro.observe(el);
@@ -149,27 +182,53 @@ export function TopographyCanvas(props: SpatialSceneProps) {
           const container = host.current;
           if (!button || !container) return;
           const visible = alpha > 0.01;
+          if (!visible) {
+            if (labelHidden.current.has(id)) return;
+            labelHidden.current.add(id);
+            button.style.opacity = "0";
+            button.style.visibility = "hidden";
+            button.style.pointerEvents = "none";
+            button.tabIndex = -1;
+            return;
+          }
+          labelHidden.current.delete(id);
           button.style.opacity = alpha.toFixed(3);
-          button.style.visibility = visible ? "visible" : "hidden";
+          button.style.visibility = "visible";
           button.style.pointerEvents = alpha > 0.15 ? "auto" : "none";
           button.tabIndex = alpha > 0.15 ? 0 : -1;
-          if (!visible) return;
-          const cw = container.clientWidth || window.innerWidth;
-          const ch = container.clientHeight || window.innerHeight;
-          const halfW = button.offsetWidth / 2;
+          const cw = stageSizeRef.current.w || window.innerWidth;
+          const ch = stageSizeRef.current.h || window.innerHeight;
+          const size = readCachedSize(labelSizes.current, id, button);
+          const halfW = size.w / 2;
           // Leave the spring visible between the two portrait columns.
           const side = Math.sign(x - cw / 2);
           const gutter = cw <= 640 ? 24 : 12;
           const inset = cw / ch < 0.85 && labels.current.size > 1 ? Math.min(gutter + 12, Math.max(0, halfW + gutter - Math.abs(x - cw / 2))) : 0;
           const adjX = Math.max(halfW + 8, Math.min(cw - halfW - 8, x + side * inset));
-          const halfH = button.offsetHeight / 2;
+          const halfH = size.h / 2;
           const baseline = cw <= 640 ? y - Math.max(0, halfH - 12) : y;
           const adjY = Math.max(72 + halfH, Math.min(ch - 92, baseline));
           button.style.transform = `translate3d(${adjX}px,${adjY}px,0) translate(-50%,-50%)`;
           return { x: adjX, y: adjY };
         },
-        pinPills(points, width, height) { setPillFrame({ points, width, height }); },
-        moving: setMoving,
+        pinPills(points, width, height) {
+          const key = points.map(p => `${p.node.id}:${p.kind}`).join("|");
+          if (key === lastPillKeyRef.current && !latestRef.current.landingActive && latestRef.current.scope === "project") {
+            pillBoxes.current = positionPills(pills.current, { points, width, height }, pillSizes.current);
+            scene.current?.setLabeled(new Set(pillBoxes.current.map(p => p.id)));
+            return;
+          }
+          lastPillKeyRef.current = key;
+          setPillFrame({ points, width, height });
+        },
+        moving(next) {
+          if (movingRef.current === next) return;
+          movingRef.current = next;
+          stage.current?.classList.toggle("is-moving", next);
+          for (const [id, btn] of pills.current) {
+            btn.tabIndex = next || current?.id === id ? -1 : 0;
+          }
+        },
         scale(zoom) {
           const text = zoom < 1.85 ? "山势" : zoom < 3.4 ? "峰脉" : "卡块";
           const el = scaleCue.current;
@@ -243,7 +302,12 @@ export function TopographyCanvas(props: SpatialSceneProps) {
                 className="vl-topo-label"
                 title={p.title}
                 tabIndex={-1}
-                ref={el => { if (el) labels.current.set(p.id, el); else labels.current.delete(p.id); }}
+                ref={el => {
+                  if (el) labels.current.set(p.id, el);
+                  else labels.current.delete(p.id);
+                  labelSizes.current.delete(p.id);
+                  labelHidden.current.delete(p.id);
+                }}
                 onClick={() => scene.current?.flyToProject(p.id)}>
                 <strong>{p.title}</strong>
                 <span className="mono">
@@ -257,10 +321,16 @@ export function TopographyCanvas(props: SpatialSceneProps) {
                 {pillFrame?.points.map(({ node, kind }) => (
                   <button
                     key={node.id}
-                    ref={el => { if (el) pills.current.set(node.id, el); else pills.current.delete(node.id); }}
+                    ref={el => {
+                      if (el) pills.current.set(node.id, el);
+                      else {
+                        pills.current.delete(node.id);
+                        pillSizes.current.delete(node.id);
+                      }
+                    }}
                     type="button"
-                    className={`vl-topo-pin-pill${moving ? " is-faded" : ""}${hover?.id === node.id ? " is-suppressed" : ""}`}
-                    tabIndex={moving || hover?.id === node.id ? -1 : 0}
+                    className={`vl-topo-pin-pill${hover?.id === node.id ? " is-suppressed" : ""}`}
+                    tabIndex={movingRef.current || hover?.id === node.id ? -1 : 0}
                     title={`${node.id} · ${node.title}`}
                     onClick={() => scene.current?.selectCard(node.id)}>
                     <span className={`vl-topo-pin-dot is-${kind}`} aria-hidden="true" />

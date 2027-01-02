@@ -3,8 +3,14 @@ import { ArrowUpRight, X } from "lucide-react";
 import { fetchPanelCardDetail } from "../api";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { durationMs, middleTruncate, setBoundedCache } from "../format";
-import { escapeHtml } from "../highlight";
 import { useMediaQuery } from "../hooks";
+import {
+  COSMOS_SVG_INTERACT_TAIL_MS,
+  CosmosLabelLayer,
+  shouldSyncCosmosLabels,
+  type BodyLabelSpec,
+  type GalaxyLabelSpec,
+} from "./cosmosLabelLayer";
 import { smoothstep } from "../math";
 import { bindOrbitPointerGestures, clampPinchRatio, createDoubleTapDetector } from "../pointerGestures";
 import type { PanelCardDetailResponse, ProgressNode } from "../schema";
@@ -956,10 +962,16 @@ export function CosmosCanvas({
       for (let i = 0; i < src.length; i++) buf[i] = src[i]!;
       return buf;
     };
-    let lastSvgHtml = "";
+    const labelLayer = new CosmosLabelLayer();
+    let draggingCamera = false;
+    let lastCameraInputTs = -Infinity;
+    let wasCameraActive = false;
     let lastSvgTs = 0;
     let lastSvgHoverId: string | null = null;
     let lastSvgSelectedId: string | null = null;
+    let lastSvgHighlightId: string | null = null;
+    let lastSvgPreviewKey = "";
+    let lastSvgViewportKey = "";
     let lastFrozenKey = "";
     let tanHalfFov = TAN_HALF_FOV;
     let rafId = 0;
@@ -1895,19 +1907,44 @@ export function CosmosCanvas({
 
       st.hits = hits;
 
-      // Update lightweight SVG labels & astronomical galaxy callouts imperatively (throttled & deduplicated)
+      // Update lightweight SVG labels & astronomical galaxy callouts via persistent pooled DOM nodes.
+      // Sync 1:1 every frame during drag/pan/zoom/flight/centering; keep 48ms throttle when idle.
       const svg = labelSvgRef.current;
-      const curHoverId = st.hoveredHit?.id || null;
-      const svgDirty =
+      const curHoverId = st.hoveredHit ? `${st.hoveredHit.projectId}:${st.hoveredHit.id}` : null;
+      const pbSvg = previewBoxRef.current;
+      const previewKey = pbSvg ? `${pbSvg.x.toFixed(0)},${pbSvg.y.toFixed(0)},${pbSvg.w.toFixed(0)},${pbSvg.h.toFixed(0)}` : "";
+      const viewportKey = `${cssW}x${cssH}`;
+      const cameraActive =
+        draggingCamera ||
+        Boolean(activeFly) ||
+        pivotRef.current.centering ||
+        now - lastCameraInputTs <= COSMOS_SVG_INTERACT_TAIL_MS;
+      const stateChanged =
         curHoverId !== lastSvgHoverId ||
         st.selectedId !== lastSvgSelectedId ||
-        frozenJustRendered ||
-        now - lastSvgTs >= 48;
-      if (svg && svgDirty) {
+        st.highlightedGalaxyId !== lastSvgHighlightId ||
+        previewKey !== lastSvgPreviewKey ||
+        viewportKey !== lastSvgViewportKey ||
+        (svg !== null && svg !== labelLayer.attachedSvg);
+      if (
+        svg &&
+        shouldSyncCosmosLabels({
+          now,
+          lastSyncTs: lastSvgTs,
+          cameraActive,
+          wasCameraActive,
+          stateChanged,
+          frozenJustRendered,
+        })
+      ) {
         lastSvgHoverId = curHoverId;
         lastSvgSelectedId = st.selectedId;
+        lastSvgHighlightId = st.highlightedGalaxyId;
+        lastSvgPreviewKey = previewKey;
+        lastSvgViewportKey = viewportKey;
         lastSvgTs = now;
-        let html = "";
+        const galaxySpecs: GalaxyLabelSpec[] = [];
+        const bodySpecs: BodyLabelSpec[] = [];
         const compactCallout = cssW < 520;
         const bottomHudClear = compactCallout ? 116 : 98;
         const galaxyHits = hits
@@ -1979,18 +2016,27 @@ export function CosmosCanvas({
           const p = g.project;
           const isHot = h.id === hoveredGalaxyId || h.id === st.highlightedGalaxyId;
           const retR = h.visualR!;
-          const loadingHaloSvg = h.loadingGraph
+          const loadingHalo = h.loadingGraph
             ? (() => {
                 const haloR = Math.min(retR * 0.78, 10 + Math.log10(Math.max(10, p.totalCards)) * 8.5);
-                return `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${haloR.toFixed(1)}" fill="rgba(255,244,224,0.14)" stroke="rgba(255,244,224,0.22)" stroke-width="0.7" /><circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${(haloR * 0.45).toFixed(1)}" fill="rgba(255,250,240,0.28)" />`;
+                return { outerR: haloR.toFixed(1), innerR: (haloR * 0.45).toFixed(1) };
               })()
-            : "";
+            : null;
           const pct = p.totalCards > 0 ? Math.round((100 * p.completedCards) / p.totalCards) : 0;
           const progTxt = `${p.completedCards.toLocaleString()} / ${p.totalCards.toLocaleString()} · ${pct}%`;
           const ringColor = isHot ? "rgba(250,250,250,0.78)" : "rgba(226,232,240,0.14)";
-          html += `<g opacity="${h.labelAlpha.toFixed(2)}">`;
-          html += loadingHaloSvg;
-          html += `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${retR.toFixed(1)}" fill="none" stroke="${ringColor}" stroke-width="${isHot ? 1.3 : 0.8}" stroke-dasharray="${isHot ? "none" : "2.5 5"}" />`;
+          const baseSpec: GalaxyLabelSpec = {
+            id: h.id,
+            opacity: h.labelAlpha.toFixed(2),
+            cx: h.x.toFixed(1),
+            cy: h.y.toFixed(1),
+            retR: retR.toFixed(1),
+            ringColor,
+            ringWidth: isHot ? "1.3" : "0.8",
+            ringDash: isHot ? "none" : "2.5 5",
+            loadingHalo,
+            callout: null,
+          };
           if (compactCallout) {
             const strokeColM = isHot ? "rgba(250,250,250,0.92)" : "rgba(250,250,250,0.34)";
             const hudClearM = bottomHudClear;
@@ -2060,13 +2106,32 @@ export function CosmosCanvas({
               placedGalaxyBoxes.push({ x: fx, y: placedY, w: pillW, h: pillH });
               const underlineY = placedY + 19;
               placedLeaders.push({ x0: sx, y0: sy, x1: lx, y1: ly });
-              html += `<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${lx.toFixed(1)}" y2="${ly.toFixed(1)}" stroke="${strokeColM}" stroke-width="0.85" />`;
-              html += `<line x1="${fx.toFixed(1)}" y1="${underlineY.toFixed(1)}" x2="${(fx + pillW).toFixed(1)}" y2="${underlineY.toFixed(1)}" stroke="${strokeColM}" stroke-width="0.9" />`;
-              html += `<circle cx="${(fx + 5).toFixed(1)}" cy="${(underlineY - 7).toFixed(1)}" r="2.2" fill="${h.statusColor}" />`;
-              html += `<text paint-order="stroke" stroke="#050608" stroke-width="2" x="${(fx + 11).toFixed(1)}" y="${(underlineY - 4).toFixed(1)}" text-anchor="start" fill="${isHot ? "#FFFFFF" : "rgba(250,250,250,0.92)"}" font-size="${pillFs}" font-weight="${isHot ? 600 : 500}">${escapeHtml(titleTxt)}</text>`;
-              html += `<text paint-order="stroke" stroke="#050608" stroke-width="2" x="${(fx + 11).toFixed(1)}" y="${(underlineY + 11).toFixed(1)}" text-anchor="start" fill="${isHot ? "rgba(250,250,250,0.82)" : "rgba(212,212,216,0.68)"}" font-size="${progFsM}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="400">${escapeHtml(progTxt)}</text>`;
+              baseSpec.callout = {
+                mode: "compact",
+                sx: sx.toFixed(1),
+                sy: sy.toFixed(1),
+                lx: lx.toFixed(1),
+                ly: ly.toFixed(1),
+                ux1: fx.toFixed(1),
+                ux2: (fx + pillW).toFixed(1),
+                uy: underlineY.toFixed(1),
+                dotX: (fx + 5).toFixed(1),
+                dotY: (underlineY - 7).toFixed(1),
+                strokeCol: strokeColM,
+                statusColor: h.statusColor,
+                textX: (fx + 11).toFixed(1),
+                titleY: (underlineY - 4).toFixed(1),
+                progY: (underlineY + 11).toFixed(1),
+                titleFill: isHot ? "#FFFFFF" : "rgba(250,250,250,0.92)",
+                titleFs: String(pillFs),
+                titleWeight: isHot ? "600" : "500",
+                progFill: isHot ? "rgba(250,250,250,0.82)" : "rgba(212,212,216,0.68)",
+                progFs: String(progFsM),
+                titleText: titleTxt,
+                progText: progTxt,
+              };
             }
-            html += `</g>`;
+            galaxySpecs.push(baseSpec);
             continue;
           }
           const titleFs = 13;
@@ -2163,12 +2228,26 @@ export function CosmosCanvas({
           placedLeaders.push({ x0, y0, x1, y1 });
 
           const strokeCol = isHot ? "rgba(250,250,250,0.85)" : "rgba(250,250,250,0.34)";
-          const titleEsc = escapeHtml(titleRaw);
-          html += `<polyline points="${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y1.toFixed(1)}" fill="none" stroke="${strokeCol}" stroke-width="0.9" />`;
-          html += `<circle cx="${x0.toFixed(1)}" cy="${y0.toFixed(1)}" r="2.2" fill="${h.statusColor}" />`;
-          html += `<text x="${textX.toFixed(1)}" y="${(y1 - 6).toFixed(1)}" text-anchor="${textAnchor}" fill="${isHot ? "#FFFFFF" : "rgba(250,250,250,0.92)"}" font-size="${titleFs}" font-weight="${isHot ? 600 : 500}">${titleEsc}</text>`;
-          html += `<text x="${textX.toFixed(1)}" y="${(y1 + 13).toFixed(1)}" text-anchor="${textAnchor}" fill="${isHot ? "rgba(250,250,250,0.82)" : "rgba(212,212,216,0.70)"}" font-size="${progFs}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="400">${escapeHtml(progTxt)}</text>`;
-          html += `</g>`;
+          baseSpec.callout = {
+            mode: "desktop",
+            points: `${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y1.toFixed(1)}`,
+            dotX: x0.toFixed(1),
+            dotY: y0.toFixed(1),
+            strokeCol,
+            statusColor: h.statusColor,
+            textAnchor,
+            textX: textX.toFixed(1),
+            titleY: (y1 - 6).toFixed(1),
+            progY: (y1 + 13).toFixed(1),
+            titleFill: isHot ? "#FFFFFF" : "rgba(250,250,250,0.92)",
+            titleFs: String(titleFs),
+            titleWeight: isHot ? "600" : "500",
+            progFill: isHot ? "rgba(250,250,250,0.82)" : "rgba(212,212,216,0.70)",
+            progFs: String(progFs),
+            titleText: titleRaw,
+            progText: progTxt,
+          };
+          galaxySpecs.push(baseSpec);
         }
 
         const bodyLabels = hits
@@ -2210,21 +2289,24 @@ export function CosmosCanvas({
           if (!isHot && placedBoxes.some(box => Math.abs(gy - box.y) < 22 && lx < box.x + box.w && lx + lw > box.x)) continue;
           const gx = lx + 12;
           placedBoxes.push({ x: lx, y: gy, w: lw });
-          const esc = escapeHtml(labelText);
-          if (isHot && !closeHole) {
-            html += `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${Math.max(12, h.hitR).toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="1" stroke-dasharray="3 3" />`;
-          }
-          html += `<g transform="translate(${gx.toFixed(1)},${gy.toFixed(1)})" opacity="${Math.max(0.88, h.labelAlpha).toFixed(2)}">`;
-          html += `<rect x="-12" y="-13" width="${lw.toFixed(1)}" height="18" rx="9" fill="rgba(9,9,11,0.96)" stroke="${isHot ? "rgba(255,255,255,0.52)" : h.tier === 0 ? "rgba(255,255,255,0.34)" : "rgba(255,255,255,0.22)"}" stroke-width="0.85" />`;
-          html += `<circle cx="-4" cy="-4" r="2.6" fill="${h.statusColor}" />`;
-          html += `<text x="4" y="-0.5" fill="${isHot || h.tier === 0 ? "#FFFFFF" : "rgba(250,250,250,0.92)"}" font-size="${isHot ? 11.5 : 10.5}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="${isHot || h.tier === 0 ? 600 : 500}">${esc}</text>`;
-          html += `</g>`;
+          bodySpecs.push({
+            key: `${h.projectId}:${h.id}`,
+            hotRing: isHot && !closeHole ? { cx: h.x.toFixed(1), cy: h.y.toFixed(1), r: Math.max(12, h.hitR).toFixed(1) } : null,
+            gx: gx.toFixed(1),
+            gy: gy.toFixed(1),
+            opacity: Math.max(0.88, h.labelAlpha).toFixed(2),
+            width: lw.toFixed(1),
+            rectStroke: isHot ? "rgba(255,255,255,0.52)" : h.tier === 0 ? "rgba(255,255,255,0.34)" : "rgba(255,255,255,0.22)",
+            statusColor: h.statusColor,
+            textFill: isHot || h.tier === 0 ? "#FFFFFF" : "rgba(250,250,250,0.92)",
+            fontSize: isHot ? "11.5" : "10.5",
+            fontWeight: isHot || h.tier === 0 ? "600" : "500",
+            labelText,
+          });
         }
-        if (html !== lastSvgHtml) {
-          lastSvgHtml = html;
-          svg.innerHTML = html;
-        }
+        labelLayer.sync(svg, galaxySpecs, bodySpecs);
       }
+      wasCameraActive = cameraActive;
     };
 
     const syncLoop = () => {
@@ -2365,6 +2447,7 @@ export function CosmosCanvas({
 
     const applyCameraPan = (dx: number, dy: number) => {
       if (stateRef.current.landingActive) return;
+      lastCameraInputTs = performance.now();
       clearZoomLatch();
       pivotRef.current.centering = false;
       const cam = takeControl();
@@ -2431,6 +2514,7 @@ export function CosmosCanvas({
     };
 
     const applyZoom = (factor: number, clientX?: number, clientY?: number, bhGainScale = 2.6) => {
+      lastCameraInputTs = performance.now();
       const cam = takeControl();
       const distance = Math.max(0.015, Math.min(48000, cam.distance * factor));
       const frame = frameRef.current;
@@ -2473,8 +2557,14 @@ export function CosmosCanvas({
     canvas.addEventListener("pointerleave", clearHover);
     const unbindGestures = bindOrbitPointerGestures(canvas, {
       moveThreshold: 2,
+      onDragStateChange: dragging => {
+        if (stateRef.current.landingActive) return;
+        draggingCamera = dragging;
+        lastCameraInputTs = performance.now();
+      },
       onRotate: (dx, dy) => {
         if (stateRef.current.landingActive) return;
+        lastCameraInputTs = performance.now();
         clearZoomLatch();
         const cam = takeControl();
         cam.yaw -= dx * 0.0052;
@@ -2558,6 +2648,7 @@ export function CosmosCanvas({
       cancelAnimationFrame(rafId);
       rafId = 0;
       unbindGestures();
+      labelLayer.dispose();
       canvas.removeEventListener("pointerleave", clearHover);
       gl.deleteBuffer(quadBuf);
       gl.deleteBuffer(lodBuf);
