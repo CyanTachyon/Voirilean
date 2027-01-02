@@ -12,7 +12,7 @@ const result = await Bun.build({
   entrypoints: [resolve(root, "index.html")],
   outdir: distDir,
   ...browserBuildOptions,
-  sourcemap: "external",
+  sourcemap: process.env.SOURCEMAP === "1" || process.env.NODE_ENV === "development" ? "external" : "none",
   splitting: true,
   naming: { asset: "assets/[name]-[hash].[ext]", chunk: "chunks/[name]-[hash].[ext]", entry: "[name].[ext]" },
 });
@@ -37,19 +37,20 @@ for (const output of result.outputs) {
   for (const [name, bytes] of extracted.fonts) await Bun.write(resolve(distDir, "assets", name), bytes);
   fontCount += extracted.fonts.size;
 
-  // Rewrite HTML-referenced entry CSS to hashed style-<hash>.css and remove raw file;
-  // for any chunk CSS not referenced in HTML, rewrite in-place so dynamic chunk loader paths stay valid.
+  // Rewrite HTML-referenced entry CSS to hashed style-<hash>.css and remove raw file.
   const referencedInHtml = [...htmlTexts.values()].some((t) => t.includes(origBase));
-  if (referencedInHtml) {
-    const name = "style-" + createHash("sha256").update(extracted.css).digest("hex").slice(0, 20) + ".css";
-    await Bun.write(resolve(dirname(output.path), name), extracted.css);
-    styles.set(origBase, name);
-    if (name !== origBase) {
-      rmSync(output.path, { force: true });
-      rmSync(output.path + ".map", { force: true });
-    }
-  } else {
-    await Bun.write(output.path, extracted.css);
+  // Remove unreferenced duplicate lazy CSS chunks emitted by Bun splitting (all rules are already bundled in HTML-referenced style-*.css)
+  if (!referencedInHtml) {
+    rmSync(output.path, { force: true });
+    rmSync(output.path + ".map", { force: true });
+    continue;
+  }
+  const name = "style-" + createHash("sha256").update(extracted.css).digest("hex").slice(0, 20) + ".css";
+  await Bun.write(resolve(dirname(output.path), name), extracted.css);
+  styles.set(origBase, name);
+  if (name !== origBase) {
+    rmSync(output.path, { force: true });
+    rmSync(output.path + ".map", { force: true });
   }
 }
 
