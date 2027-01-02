@@ -401,6 +401,7 @@ export interface JobProgressSseEvent {
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
+  activeStepStartedAt?: number | null;
   steps: JobStepRecord[];
   hasNewLog: boolean;
 }
@@ -510,6 +511,7 @@ export interface OpsJobRow extends JobExecutionFields {
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
+  activeStepStartedAt?: number | null;
   agentRunId?: string | null;
   agentModel?: string | null;
 }

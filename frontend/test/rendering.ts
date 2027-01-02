@@ -44,6 +44,7 @@ import {
 } from "../client/cosmos/cosmosLayout";
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
 import { agentRunElapsedSec, durationInputToMinutes, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
+import { formatCompactElapsed, formatModelShort, inferModelFamily, resolveDispatchCardStatus, resolveExecutionBandTone } from "../client/mission/DispatchCardIcons";
 import type { AgentRunEventDto, ProgressNode, ProjectSummary } from "../client/schema";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -1163,7 +1164,68 @@ assert(projectListSrc.includes("重编译预热") && projectListSrc.includes("bu
 assert(settingsTabSrc.includes("一键重编译校验 + 预热缓存") && settingsTabSrc.includes("强制全量重编"), "ProjectSettingsTab must expose rebuild and clean-rebuild controls");
 assert(missionSrc.includes("if (!j.sessionId) continue;"), "MissionControlView must guard null sessionId for REBUILD jobs");
 
-// 11. Progress percent formatting (Dispatch checks added in PR 3)
+// 11. Verify Dispatch Center CSS border hygiene, DispatchCardIcons helpers & progress percent formatting
+const dispatchCssSrc = readFileSync(resolve(clientDir, "mission/dispatchCenter.css"), "utf8");
+const dispatchJobsCssSrc = readFileSync(resolve(clientDir, "mission/dispatchJobs.css"), "utf8");
+assert(
+  !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(dispatchCssSrc) &&
+    !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(dispatchJobsCssSrc),
+  "dispatchCenter.css and dispatchJobs.css must not use thick (>=2px) directional accent-stripe borders",
+);
+assert(
+  formatCompactElapsed(42) === "42s" &&
+    formatCompactElapsed(3264) === "54m 24s" &&
+    formatCompactElapsed(12785) === "3h 33m" &&
+    formatCompactElapsed(93600) === "1d 2h" &&
+    formatCompactElapsed(null) === "—",
+  "formatCompactElapsed must format seconds, minutes, hours, days, and null cleanly",
+);
+assert(
+  inferModelFamily("anthropic/claude-sonnet-4") === "claude" &&
+    inferModelFamily("gpt-5.3-codex") === "openai" &&
+    inferModelFamily("gemini-3-pro") === "gemini" &&
+    inferModelFamily("deepseek-reasoner") === "deepseek" &&
+    inferModelFamily("kimi-k2") === "kimi" &&
+    inferModelFamily("qwen3-coder") === "qwen" &&
+    inferModelFamily("glm-4.5") === "glm" &&
+    inferModelFamily(null) === "external",
+  "inferModelFamily must classify known model families and fallback to external",
+);
+assert(
+  formatModelShort("anthropic/claude-sonnet-4", "high") === "claude-sonnet-4 · high" &&
+    formatModelShort("gpt-5.3-codex", "off") === "gpt-5.3-codex" &&
+    formatModelShort(null) === "外部工作区",
+  "formatModelShort must strip vendor prefix and hide off reasoning effort",
+);
+const accStatus = resolveDispatchCardStatus(
+  "active",
+  { kind: "ACCEPTANCE", state: "running", phase: "compiling" },
+  { label: "编译主库", pct: 68, countText: "142 / 210 (68%)" },
+);
+const queuedStatus = resolveDispatchCardStatus(
+  "active",
+  { kind: "CHECK", state: "queued", phase: "queued" },
+  { label: "排队等待", pct: 8 },
+);
+const idleStatus = resolveDispatchCardStatus("active", null, null);
+const splitStatus = resolveDispatchCardStatus("active", { kind: "SPLIT_TYPECHECK", state: "queued", phase: "queued" }, null);
+assert(
+  accStatus.tone === "ochre" && accStatus.ringMode === "progress" && accStatus.pct === 68 &&
+    queuedStatus.ringMode === "queued" && queuedStatus.pct === null &&
+    splitStatus.tone === "plum" && splitStatus.ringMode === "queued" &&
+    idleStatus.tone === "jade" && idleStatus.ringMode === "active",
+  "resolveDispatchCardStatus must map acceptance/split/queued/idle claims to accurate ring modes and tones",
+);
+assert(
+  resolveExecutionBandTone({ kind: "ACCEPTANCE", state: "queued", phase: "queued", activeStepLabel: "排队等待" }) === "muted" &&
+    resolveExecutionBandTone({ kind: "CHECK", state: "running", phase: "source_check", activeStepLabel: "源码安全检查" }) === "sage" &&
+    resolveExecutionBandTone({ kind: "CHECK", state: "running", phase: "syncing", activeStepLabel: "同步源码" }) === "sage" &&
+    resolveExecutionBandTone({ kind: "CHECK", state: "running", phase: "seeding", activeStepLabel: "同步构建缓存" }) === "plum" &&
+    resolveExecutionBandTone({ kind: "CHECK", state: "running", phase: "compiling", activeStepLabel: "目标文件编译" }) === "celadon" &&
+    resolveExecutionBandTone({ kind: "ACCEPTANCE", state: "running", phase: "full_build", activeStepLabel: "编译主库与目标契约" }) === "ochre" &&
+    resolveExecutionBandTone({ kind: "ACCEPTANCE", state: "running", phase: "axiom_audit", activeStepLabel: "显式公理审计" }) === "jade",
+  "resolveExecutionBandTone must assign distinct mineral tones to each execution stage",
+);
 assert(computeProgressPercent(0, 5) === 0 && formatProgressPercent(0) === "0%", "0/5 must format as 0%");
 assert(computeProgressPercent(1, 5) === 20 && formatProgressPercent(20) === "20%", "1/5 must format as 20%");
 assert(computeProgressPercent(1, 3) === 33.3 && formatProgressPercent(33.3) === "33.3%", "1/3 must format as 33.3%");
@@ -1174,10 +1236,13 @@ assert(computeProgressPercent(8687, 8687) === 100 && formatProgressPercent(100) 
 // 12. Verify drawer CSS border hygiene & admin TERMINAL rollback-to-GENESIS controls
 const cardDossierSrc = readFileSync(resolve(clientDir, "dossier/CardDossierDrawer.tsx"), "utf8");
 const cardDossierCssSrc = readFileSync(resolve(clientDir, "dossier/cardDossier.css"), "utf8");
+const jobDetailCssSrc = readFileSync(resolve(clientDir, "mission/jobDetail.css"), "utf8");
 assert(
   !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(cardDossierCssSrc) &&
-    !cardDossierCssSrc.includes("border-left-color:"),
-  "cardDossier.css must not use thick (>=2px) directional accent-stripe borders",
+    !cardDossierCssSrc.includes("border-left-color:") &&
+    !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(jobDetailCssSrc) &&
+    !jobDetailCssSrc.includes("border-left-color:"),
+  "cardDossier.css and jobDetail.css must not use thick (>=2px) directional accent-stripe borders",
 );
 const cardsTabSrc = readFileSync(resolve(clientDir, "admin/CardsTab.tsx"), "utf8");
 assert(
@@ -1375,7 +1440,7 @@ assert(
   "formatTokens and stats navigation URL helpers must stay intact",
 );
 
-// 18b. patchJobProgressRow clears stale previous-step counts on step transition
+// 18b. patchJobProgressRow clears stale previous-step counts & updates/preserves activeStepStartedAt cleanly
 const patchedProgress = patchJobProgressRow(
   {
     phase: "seeding",
@@ -1384,15 +1449,27 @@ const patchedProgress = patchJobProgressRow(
     activeStepProgressCurrent: 169,
     activeStepProgressTotal: 169,
     activeStepProgressUnit: "modules",
+    activeStepStartedAt: 1000,
   },
-  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译" },
+  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译", activeStepStartedAt: 1042 },
+);
+const patchedSameStepNoTs = patchJobProgressRow(
+  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译", activeStepProgressCurrent: 1, activeStepProgressTotal: 4, activeStepStartedAt: 1042 },
+  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译", activeStepProgressCurrent: 2, activeStepProgressTotal: 4 },
+);
+const patchedStepClearedTs = patchJobProgressRow(
+  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译", activeStepStartedAt: 1042 },
+  { phase: "axiom_audit", attempt: 1, activeStepLabel: "显式公理审计" },
 );
 assert(
   patchedProgress?.activeStepLabel === "目标文件编译" &&
     patchedProgress.activeStepProgressCurrent === null &&
     patchedProgress.activeStepProgressTotal === null &&
-    patchedProgress.activeStepProgressUnit === null,
-  `patchJobProgressRow must clear stale progress counts on step transition: ${JSON.stringify(patchedProgress)}`,
+    patchedProgress.activeStepProgressUnit === null &&
+    patchedProgress.activeStepStartedAt === 1042 &&
+    patchedSameStepNoTs?.activeStepStartedAt === 1042 &&
+    patchedStepClearedTs?.activeStepStartedAt === null,
+  `patchJobProgressRow must clear stale progress counts on step transition and manage activeStepStartedAt: ${JSON.stringify({ patchedProgress, patchedSameStepNoTs, patchedStepClearedTs })}`,
 );
 
 const cappedSame = appendCappedText("line1\n", "line2\n", 100);

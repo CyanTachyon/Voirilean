@@ -558,6 +558,7 @@ class JobDispatcher(
                 activeStepProgressCurrent = brief?.progressCurrent,
                 activeStepProgressTotal = brief?.progressTotal,
                 activeStepProgressUnit = brief?.progressUnit,
+                activeStepStartedAt = brief?.startedAt,
                 steps = steps,
                 hasNewLog = hasNewLog,
             )

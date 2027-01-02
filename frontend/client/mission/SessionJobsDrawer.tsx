@@ -95,7 +95,7 @@ export function SessionJobList({
 
               <button
                 type="button"
-                className={`vl-btn sm${clickableRow ? " vl-stretched-trigger" : ""}`}
+                className={`vlm-btn vlm-btn-sm${clickableRow ? " vl-stretched-trigger" : ""}`}
                 style={{ flexShrink: 0 }}
                 onClick={() => onOpenJobDetail(j.id)}
               >
@@ -242,7 +242,7 @@ export function SessionJobsDrawer({
         projectId && cardCode ? (
           <button
             type="button"
-            className="vl-btn sm"
+            className="vlm-btn vlm-btn-sm"
             onClick={() => {
               onOpenCardDossier(cardCode, projectId, {
                 tab: "overview",
@@ -302,9 +302,6 @@ export function SessionJobsDrawer({
         <div className="job-attempts-section">
           <div className="job-attempts-section-head">
             <strong>本次会话全部作业（最新在最上）</strong>
-            <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-              点击任意作业查看步骤详情与日志
-            </span>
           </div>
 
           {loading && !detail ? (

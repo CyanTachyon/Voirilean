@@ -4,7 +4,6 @@ import { ArrowUp, Bot, Brain, Check, ChevronRight, Cpu, Eye, MemoryStick, Play, 
 import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
 import { isProjectAdmin } from "../domain";
 import { clockTimeMs, errorMessage, formatSandboxMemMb, formatTokens, liveDuration } from "../format";
-export { formatTokens };
 import { VlCheckbox, VlSelect } from "../FormControls";
 import { useDismissibleLayer, useKeyedAction, useNowSec } from "../hooks";
 import { renderMarkdownMath, sanitizeReadingHtml } from "../math";
@@ -382,8 +381,8 @@ export function StartAgentModal({
       onClose={onClose}
       footer={!loading && profiles.length > 0 ? (
         <>
-          <button type="button" className="vl-btn" onClick={onClose} disabled={submitting}>取消</button>
-          <button type="submit" form="start-agent-form" className="vl-btn primary" disabled={submitting || availSandboxes.length === 0}>
+          <button type="button" className="vlm-btn" onClick={onClose} disabled={submitting}>取消</button>
+          <button type="submit" form="start-agent-form" className="vlm-btn vlm-btn-cta" disabled={submitting || availSandboxes.length === 0}>
             <Bot size={14} /> {submitting ? (isResume ? "续跑中…" : "启动中…") : (isResume ? "确认续跑" : "启动托管 Agent")}
           </button>
         </>
@@ -393,7 +392,7 @@ export function StartAgentModal({
         {loading ? <p className="muted">正在加载厂商账号、模型目录与可用云电脑节点…</p> : profiles.length === 0 ? (
           <div className="vl-dep-box">
             <p className="vl-dep-hint" style={{ margin: 0 }}>尚未配置厂商账号，请先在「个人中心 → 托管 Agent」中添加至少一个厂商 API Key 或 OAuth 订阅。</p>
-            <div className="vl-form-actions"><button type="button" className="vl-btn primary" onClick={() => { onClose(); onOpenAgentProfiles(); }}>前往配置厂商账号</button></div>
+            <div className="vl-form-actions"><button type="button" className="vlm-btn vlm-btn-cta" onClick={() => { onClose(); onOpenAgentProfiles(); }}>前往配置厂商账号</button></div>
           </div>
         ) : (
           <>
@@ -666,7 +665,19 @@ export function AgentRunDrawer({
 
   useEffect(() => {
     setLoadingEarlier(false); setPinnedPopover(null); setRun(null); setError(""); setStopConfirmOpen(false); setResumeConfirmOpen(false);
-    if (!runId) { resetAbortRef.current?.abort(); return; }
+    if (!runId) {
+      resetAbortRef.current?.abort();
+      resetAbortRef.current = null;
+      initializedRef.current = false;
+      nextOffsetRef.current = 0;
+      earliestOffsetRef.current = 0;
+      setEvents([]);
+      setEventsLoaded(false);
+      setHasMoreEarlier(false);
+      setSelectedRound(null);
+      setResumeSandboxes([]);
+      return;
+    }
     const ac = resetAndLoad(null, null);
     return () => { ac.abort(); if (resetAbortRef.current === ac) resetAbortRef.current = null; };
   }, [runId, resetAndLoad]);
@@ -790,9 +801,9 @@ export function AgentRunDrawer({
         )}
         headerActions={isOwner ? (
           isActive ? (
-            <button type="button" className="vl-btn sm danger" style={{ marginRight: 8 }} disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={12} /> 停止运行</button>
+            <button type="button" className="vlm-btn is-danger vlm-btn-sm" style={{ marginRight: 8 }} disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={12} /> 停止运行</button>
           ) : run?.resumable ? (
-            <button type="button" className="vl-btn sm primary" style={{ marginRight: 8 }} disabled={busy} onClick={openResumeModal}><Play size={12} /> 继续运行</button>
+            <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" style={{ marginRight: 8 }} disabled={busy} onClick={openResumeModal}><Play size={12} /> 继续运行</button>
           ) : undefined
         ) : undefined}
         headerExtra={run ? (
@@ -838,7 +849,7 @@ export function AgentRunDrawer({
                 {activeRoundMeta?.cardCode && (
                   <button
                     type="button"
-                    className="vl-btn sm"
+                    className="vlm-btn vlm-btn-sm"
                     style={{ flexShrink: 0 }}
                     title={`打开卡片 ${activeRoundMeta.cardCode} 的完整档案`}
                     onClick={() => onOpenCardDossier(activeRoundMeta.cardCode, activeCardProjectId)}
@@ -856,7 +867,7 @@ export function AgentRunDrawer({
           {error && <p className="vl-error" role="alert" style={{ margin: 0 }}>{error}</p>}
           {hasMoreEarlier && (
             <div style={{ display: "flex", justifyContent: "center" }}>
-              <button type="button" className="vl-btn sm" disabled={loadingEarlier} onClick={() => void loadEarlierEvents()}>{loadingEarlier ? "正在加载更早记录…" : "加载更早记录"}</button>
+              <button type="button" className="vlm-btn vlm-btn-sm" disabled={loadingEarlier} onClick={() => void loadEarlierEvents()}>{loadingEarlier ? "正在加载更早记录…" : "加载更早记录"}</button>
             </div>
           )}
           {chatItems.length === 0 ? (
@@ -936,13 +947,13 @@ export function AgentRunDrawer({
           ) : <div className="agent-sys-pill"><span>终止原因：<code>{run.stopReason}</code></span></div>)}
 
           {!isActive && isOwner && run?.resumable && (
-            <div className="vl-dep-box" style={{ padding: "12px 14px", borderRadius: 14, background: "var(--surface-2)" }}>
+            <div className="vl-dep-box" style={{ padding: "12px 14px", borderRadius: 10, background: "var(--surface-2)" }}>
               <div className="vl-dep-head">
                 <span className="vl-dep-hint">
                   当前运行尚未完成目标（已完成 {run.cardsCompleted}/{run.maxCards}），可原地接续、延续步数与 Token 累计
                   {run.currentSessionId ? <>（将自动接管活跃会话 <code>{run.currentSessionId.slice(0, 8)}</code>）</> : null}
                 </span>
-                <button type="button" className="vl-btn sm primary" disabled={busy} onClick={openResumeModal}><Play size={12} /> 继续运行</button>
+                <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" disabled={busy} onClick={openResumeModal}><Play size={12} /> 继续运行</button>
               </div>
             </div>
           )}
@@ -958,7 +969,6 @@ export function AgentRunDrawer({
                 placeholder="给运行中的 Agent 发送实时引导消息…" aria-label="发送实时引导消息"
               />
               <div className="agent-composer-bar">
-                <span className="agent-composer-hint">Enter 发送 · Shift+Enter 换行 · 将在下一轮注入对话上下文</span>
                 <div className="agent-composer-actions">
                   {run && (
                     <div className={`agent-popover-anchor${pinnedPopover === "ctx" ? " is-open" : ""}`} onClick={e => e.stopPropagation()}>
@@ -986,8 +996,8 @@ export function AgentRunDrawer({
           <p className="vl-dialog-message">确定要立即停止当前运行中的托管 Agent 吗？停止后将中断当前模型调用并回收云电脑沙箱容器。</p>
           <VlCheckbox checked={giveUpOnStop} onChange={setGiveUpOnStop} label="同时放弃当前活跃会话并释放卡片锁（已提交验收的会话不受影响）" />
           <div className="vl-dialog-actions">
-            <button type="button" className="vl-btn" disabled={busy} onClick={() => setStopConfirmOpen(false)}>取消</button>
-            <button type="button" className="vl-btn danger" disabled={busy} onClick={() => void runAction(async () => {
+            <button type="button" className="vlm-btn" disabled={busy} onClick={() => setStopConfirmOpen(false)}>取消</button>
+            <button type="button" className="vlm-btn is-danger" disabled={busy} onClick={() => void runAction(async () => {
               setRun(await apiFetch<AgentRunSummary>(`/api/agent/runs/${encodeURIComponent(runId)}/stop`, { method: "POST", body: JSON.stringify({ giveUpSession: giveUpOnStop }) }));
               setStopConfirmOpen(false);
             })}>{busy ? "停止中…" : "确认停止"}</button>
@@ -1012,8 +1022,8 @@ export function AgentRunDrawer({
             />
           </label>
           <div className="vl-dialog-actions">
-            <button type="button" className="vl-btn" disabled={busy} onClick={() => setResumeConfirmOpen(false)}>取消</button>
-            <button type="button" className="vl-btn primary" disabled={busy} onClick={() => void runAction(async () => {
+            <button type="button" className="vlm-btn" disabled={busy} onClick={() => setResumeConfirmOpen(false)}>取消</button>
+            <button type="button" className="vlm-btn vlm-btn-cta" disabled={busy} onClick={() => void runAction(async () => {
               const updated = await apiFetch<AgentRunSummary>(`/api/agent/runs/${encodeURIComponent(runId)}/resume`, {
                 method: "POST",
                 body: JSON.stringify({ workerNodeId: resumeNodeId || null }),

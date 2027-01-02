@@ -214,6 +214,7 @@ class OperationsQueryService(
                 activeStepProgressCurrent = activeStep?.progressCurrent,
                 activeStepProgressTotal = activeStep?.progressTotal,
                 activeStepProgressUnit = activeStep?.progressUnit,
+                activeStepStartedAt = activeStep?.startedAt,
                 agentRunId = agentRun?.id,
                 agentModel = agentRun?.model,
             )

@@ -155,6 +155,7 @@ interface JobProgressFields {
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
+  activeStepStartedAt?: number | null;
 }
 
 export function patchJobProgressRow<T extends JobProgressFields>(
@@ -165,13 +166,17 @@ export function patchJobProgressRow<T extends JobProgressFields>(
   const nextCur = ev.activeStepProgressCurrent ?? null;
   const nextTot = ev.activeStepProgressTotal ?? null;
   const nextUnit = ev.activeStepProgressUnit ?? null;
+  const nextStartedAt =
+    ev.activeStepStartedAt ??
+    (cur.activeStepLabel === nextLabel && cur.phase === ev.phase ? (cur.activeStepStartedAt ?? null) : null);
   if (
     cur.phase === ev.phase &&
     cur.attempt === ev.attempt &&
     cur.activeStepLabel === nextLabel &&
     cur.activeStepProgressCurrent === nextCur &&
     cur.activeStepProgressTotal === nextTot &&
-    cur.activeStepProgressUnit === nextUnit
+    cur.activeStepProgressUnit === nextUnit &&
+    cur.activeStepStartedAt === nextStartedAt
   ) return null;
   return {
     ...cur,
@@ -181,6 +186,7 @@ export function patchJobProgressRow<T extends JobProgressFields>(
     activeStepProgressCurrent: nextCur,
     activeStepProgressTotal: nextTot,
     activeStepProgressUnit: nextUnit,
+    activeStepStartedAt: nextStartedAt,
   };
 }
 

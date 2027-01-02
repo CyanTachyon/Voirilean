@@ -1,0 +1,124 @@
+/* === Job Detail Drawer (作业详情): Complete Stepper, Log Terminal & View Styles === */
+.jd-drawer { color: var(--vl-m-ink); }
+.jd-drawer .dossier-head { padding: 14px 24px 0; border-bottom: 1px solid var(--vl-m-line); gap: 6px; }
+.jd-drawer.maximized .dossier-head,
+.jd-drawer.maximized .dossier-body { padding-inline: 28px; }
+.jd-drawer .dossier-head-top { align-items: center; gap: 8px 12px; }
+.jd-top-meta { font-size: 12px; color: var(--vl-m-muted); }
+.jd-state { font-weight: 500; color: var(--_t, var(--vl-m-ink-2)); white-space: nowrap; }
+.jd-meta-sep { opacity: 0.35; user-select: none; }
+.jd-meta-kind { font-size: 11.5px; color: var(--vl-m-ink-2); }
+.jd-copy-id { height: auto; padding: 1px 6px; margin-left: -2px; color: var(--vl-m-muted); }
+.jd-card-link,
+.jd-card-static { margin: 0; font-size: 16.5px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.32; color: var(--vl-m-ink); overflow-wrap: break-word; word-break: normal; }
+.jd-card-link { display: inline-flex; align-items: center; gap: 6px; padding: 0; text-align: left; min-width: 0; max-width: 100%; transition: color 140ms ease; }
+.jd-card-link:hover { color: var(--vl-m-celadon); }
+.jd-path-row { font-size: 12px; color: var(--vl-m-muted); overflow-wrap: break-word; word-break: normal; line-height: 1.45; }
+.jd-path-file { color: var(--vl-m-ink-2); font-weight: 500; }
+.jd-tabs { margin-top: 4px; }
+
+/* Open Hairline Body */
+.jd-body { padding: 18px 24px 36px; gap: 0; }
+.jd-timing-hero { padding-bottom: 18px; border-bottom: 1px solid var(--vl-m-line); }
+.jd-timing-top { align-items: baseline; gap: 8px 16px; }
+.jd-duration-main { font-size: 22px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.2; color: var(--vl-m-ink); }
+.jd-duration-main small { margin-left: 8px; font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--vl-m-muted); }
+.jd-meta-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px; padding-top: 12px; border-top: 1px solid var(--vl-m-line); }
+.jd-meta-cell { min-width: 0; gap: 3px; }
+.jd-meta-label { font-size: 11px; font-weight: 500; color: var(--vl-m-muted); line-height: 1.2; }
+.jd-meta-val { font-size: 12px; font-weight: 500; color: var(--vl-m-ink-2); line-height: 1.35; }
+.jd-meta-val .vlm-stamp { height: 18px; padding: 0 5px; font-size: 10.5px; }
+.jd-section-label { font-size: 12px; font-weight: 500; color: var(--vl-m-muted); }
+.jd-drawer .gantt-wrap { gap: 7px; }
+.jd-drawer .gantt-bar { height: 4px; }
+.jd-drawer .gantt-legend { gap: 6px 14px; font-size: 11.5px; color: var(--vl-m-muted); }
+
+/* Failure Notice */
+.jd-failure-notice { margin-top: 16px; padding: 11px 14px; border-radius: 8px; background: var(--vl-m-cinnabar-bg); border: 1px solid rgba(217, 107, 90, 0.28); color: var(--vl-m-cinnabar); }
+.jd-failure-notice strong { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+.jd-failure-text { font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+
+/* De-Boxed Attempts & Vertical Stepper (single canonical definition) */
+.job-detail-panel { min-width: 0; }
+.jd-attempts { padding-top: 18px; }
+.jd-att-tab { height: 26px; padding: 0 9px; border-color: var(--vl-m-line); color: var(--vl-m-muted); }
+.jd-att-tab.is-active { background: var(--vl-m-wash-2); border-color: var(--vl-m-line-strong); color: var(--vl-m-ink); }
+.jd-att-meta { gap: 6px 10px; font-size: 11.5px; color: var(--vl-m-muted); }
+
+.job-stepper { display: flex; flex-direction: column; padding-top: 2px; }
+.job-step-row { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; }
+.job-step-rail-col { display: flex; flex-direction: column; align-items: center; }
+.job-step-node {
+  width: 19px;
+  height: 19px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1.5px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-3);
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+.job-step-node.is-passed { border-color: rgba(79, 168, 147, 0.55); background: var(--vl-m-jade-bg); color: var(--vl-m-jade); }
+[data-theme="light"] .job-step-node.is-passed { border-color: rgba(47, 125, 109, 0.5); }
+.job-step-node.is-running { border-color: var(--vl-m-celadon); background: var(--vl-m-celadon-bg); color: var(--vl-m-celadon); box-shadow: 0 0 0 3px var(--vl-m-celadon-bg); }
+.job-step-node.is-failed { border-color: var(--dot-error); background: var(--danger-bg); color: var(--danger-text); }
+.job-step-node.is-cancelled, .job-step-node.is-skipped { border-style: dashed; border-color: var(--border-strong); color: var(--text-3); }
+.job-step-dot-pending { width: 6px; height: 6px; border-radius: 9999px; background: var(--text-3); opacity: 0.55; }
+.job-step-rail { width: 1px; flex: 1; min-height: 16px; margin: 4px 0; border-radius: 9999px; background: var(--vl-m-line); }
+.job-step-rail.is-passed { background: rgba(79, 168, 147, 0.34); }
+.job-step-rail.is-running { background: rgba(126, 166, 194, 0.42); }
+.job-step-rail.is-failed { background: var(--danger-border); }
+.job-step-content { display: flex; flex-direction: column; gap: 4px; padding: 0 0 15px; min-width: 0; }
+.job-step-row:last-child .job-step-content { padding-bottom: 2px; }
+.job-step-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 10px; }
+.job-step-label { display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; font-weight: 600; color: var(--text-1); }
+.job-step-row.is-passed .job-step-label { font-weight: 500; color: var(--vl-m-ink-2); }
+.job-step-row.is-running .job-step-label { font-weight: 600; color: var(--vl-m-ink); }
+.job-step-row.is-pending .job-step-label, .job-step-row.is-skipped .job-step-label { color: var(--text-3); font-weight: 500; }
+.job-step-index { font-size: 11px; color: var(--text-3); font-weight: 500; }
+.job-step-right { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.job-step-count { color: var(--text-1); font-weight: 500; }
+.job-step-row.is-running .job-step-count { color: var(--vl-m-celadon); }
+.job-step-dur { color: var(--text-3); }
+.job-step-detail { font-size: 11.5px; color: var(--vl-m-muted); white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+.job-step-row.is-failed .job-step-detail { color: var(--danger-text); white-space: normal; word-break: break-word; }
+.job-step-progress-track { position: relative; width: 100%; height: 3px; margin-top: 3px; border-radius: 9999px; background: var(--vl-m-wash-2); overflow: hidden; }
+.job-step-progress-fill { height: 100%; border-radius: 0; transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1); background: var(--vl-m-celadon); }
+.job-step-progress-fill.is-passed { background: var(--dot-completed); }
+.job-step-progress-fill.is-failed { background: var(--dot-error); }
+.job-step-progress-fill.is-cancelled, .job-step-progress-fill.is-skipped { background: var(--dot-blocked); }
+.job-step-progress-fill.is-indeterminate { position: absolute; width: 38%; left: -38%; animation: vl-progress-indeterminate 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+
+/* Streaming Log Terminal Toolbar & Pre */
+.job-drawer-terminal { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.jd-log-toolbar,
+.jd-log-scope { padding: 9px 24px; border-bottom: 1px solid var(--vl-m-line); }
+.jd-log-scope { padding-block: 8px; }
+.mission-terminal-toolbar-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 280px; min-width: 0; }
+.mission-log-search { flex: 1 1 160px; min-width: 140px; max-width: 320px; }
+.mission-terminal-toolbar-right { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.mission-log-status { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.mission-terminal-pre { flex: 1; margin: 0; padding: 14px 24px; overflow: auto; background: var(--code-bg); color: var(--text-1); font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+.log-line-err { color: var(--danger-text); background: var(--danger-bg); display: block; padding: 0 4px; border-radius: 4px; }
+.log-line-warn { color: var(--warn-text); display: block; }
+.log-line-ok { color: var(--ok-text); display: block; }
+
+@media (max-width: 1080px) {
+  .mission-terminal-pre { min-height: 0; }
+}
+@media (max-width: 768px) {
+  .mission-terminal-toolbar-left { flex: 1 1 100%; }
+  .mission-log-search { flex: 1 1 140px; min-width: 120px; max-width: none; }
+  .mission-terminal-toolbar-right { width: 100%; justify-content: flex-start; }
+}
+@media (max-width: 640px) {
+  .jd-drawer .dossier-head { padding: 12px 14px 0; }
+  .jd-body { padding: 14px 14px 28px; }
+  .jd-card-link, .jd-card-static { font-size: 15px; }
+  .jd-duration-main { font-size: 19px; }
+  .jd-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .jd-log-toolbar, .jd-log-scope, .mission-terminal-pre { padding-inline: 14px; }
+}

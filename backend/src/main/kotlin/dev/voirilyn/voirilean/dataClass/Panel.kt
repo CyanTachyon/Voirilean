@@ -136,6 +136,7 @@ data class OpsJobRow(
     val activeStepProgressCurrent: Long? = null,
     val activeStepProgressTotal: Long? = null,
     val activeStepProgressUnit: String? = null,
+    val activeStepStartedAt: Long? = null,
     val agentRunId: String? = null,
     val agentModel: String? = null,
 )
@@ -156,6 +157,7 @@ data class JobProgressSseEvent(
     val activeStepProgressCurrent: Long? = null,
     val activeStepProgressTotal: Long? = null,
     val activeStepProgressUnit: String? = null,
+    val activeStepStartedAt: Long? = null,
     val steps: List<JobStepRecord> = emptyList(),
     val hasNewLog: Boolean = false,
 )
