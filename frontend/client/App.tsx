@@ -52,7 +52,7 @@ import type {
   ProjectSummary,
   UserProfile,
 } from "./schema";
-import { DayNightTransition } from "./spatial/DayNightTransition";
+import "./spatial/dayNightTransition.css";
 import { LandingOverlay } from "./spatial/LandingOverlay";
 import type { SpatialCameraCommand, SpatialSceneProps, SpatialScope, ThemeMode } from "./spatial/SpatialSceneAdapter";
 import { SpatialTelemetryBar } from "./spatial/SpatialTelemetryBar";
@@ -75,8 +75,7 @@ const StatsView = lazy(() => import("./stats/StatsView").then(m => ({ default: m
 const AdminPanel = lazy(() => import("./AdminPanel").then(m => ({ default: m.AdminPanel })));
 
 const THEME_KEY = "voirilean_theme";
-const THEME_TRANSITION_DURATION_MS = 900;
-const THEME_TRANSITION_EASING = "cubic-bezier(0.5, 0, 0.2, 1)";
+const THEME_TRANSITION_DURATION_MS = 480;
 
 const preloadSpatialRealm = (target: ThemeMode) =>
   target === "light"
@@ -142,16 +141,6 @@ interface ReturnToCardState {
   expandedSessionIds: string[];
 }
 
-interface ThemeTransitionState {
-  fromTheme: ThemeMode;
-  toTheme: ThemeMode;
-  originX: number;
-  originY: number;
-  durationMs: number;
-  active: boolean;
-  animation: Animation | null;
-}
-
 export default function App() {
   const initial = useMemo(() => parseInitialLocation(), []);
   const initialInGalaxy = Boolean(
@@ -168,7 +157,7 @@ export default function App() {
   );
 
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
-  const [themeTransition, setThemeTransition] = useState<ThemeTransitionState | null>(null);
+  const [themeTransitioning, setThemeTransitioning] = useState(false);
   const themeTransitionActiveRef = useRef(false);
   const [domain, setDomain] = useState<ViewId>(initial.view);
   const [accountTab, setAccountTab] = useState<AccountTab>(initial.accountTab);
@@ -269,13 +258,14 @@ export default function App() {
   useLayoutEffect(() => {
     const root = document.documentElement;
     const prev = root.getAttribute("data-theme");
-    if (prev && prev !== theme) {
+    const isVt = root.classList.contains("theme-transitioning");
+    if (!isVt && prev && prev !== theme) {
       root.classList.add("theme-switching");
     }
     root.setAttribute("data-theme", theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", theme === "dark" ? "#060709" : "#f8f9fa");
-    if (prev && prev !== theme) {
+    if (!isVt && prev && prev !== theme) {
       void root.offsetHeight;
       const raf = window.requestAnimationFrame(() => root.classList.remove("theme-switching"));
       return () => {
@@ -293,21 +283,30 @@ export default function App() {
       const next: ThemeMode = current === "dark" ? "light" : "dark";
       writeStorage(THEME_KEY, next);
 
-      const applyDomAndState = (overlay: ThemeTransitionState | null) => {
+      const applyDomAndState = () => {
         flushSync(() => {
           setTheme(next);
-          setThemeTransition(overlay);
         });
         root.setAttribute("data-theme", next);
         const meta = document.querySelector('meta[name="theme-color"]');
         if (meta) meta.setAttribute("content", next === "dark" ? "#060709" : "#f8f9fa");
       };
 
+      const cleanupTransition = () => {
+        root.classList.remove("theme-transitioning");
+        root.style.removeProperty("--vt-x");
+        root.style.removeProperty("--vt-y");
+        root.style.removeProperty("--vt-r");
+        root.style.removeProperty("--vt-duration");
+        setThemeTransitioning(false);
+        themeTransitionActiveRef.current = false;
+      };
+
       const reduceMotion =
         typeof window.matchMedia === "function" &&
         window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (!origin || reduceMotion || typeof document.startViewTransition !== "function") {
-        applyDomAndState(null);
+        applyDomAndState();
         return;
       }
 
@@ -321,48 +320,26 @@ export default function App() {
           Math.max(x, window.innerWidth - x),
           Math.max(y, window.innerHeight - y),
         );
+        root.style.setProperty("--vt-x", `${x}px`);
+        root.style.setProperty("--vt-y", `${y}px`);
+        root.style.setProperty("--vt-r", `${Math.ceil(radius)}px`);
+        root.style.setProperty("--vt-duration", `${THEME_TRANSITION_DURATION_MS}ms`);
         root.classList.add("theme-transitioning");
         const transition = document.startViewTransition(async () => {
-          applyDomAndState({
-            fromTheme: current,
-            toTheme: next,
-            originX: x,
-            originY: y,
-            durationMs: THEME_TRANSITION_DURATION_MS,
-            active: false,
-            animation: null,
-          });
-          if (isImmersive3D) await waitForNextFrames(2, 140);
+          applyDomAndState();
+          if (isImmersive3D) await waitForNextFrames(2, 320);
         });
         transition.ready
           .then(() => {
-            const clipAnim = root.animate(
-              {
-                clipPath: [
-                  `circle(0px at ${x}px ${y}px)`,
-                  `circle(${radius}px at ${x}px ${y}px)`,
-                ],
-              },
-              {
-                duration: THEME_TRANSITION_DURATION_MS,
-                easing: THEME_TRANSITION_EASING,
-                pseudoElement: "::view-transition-new(root)",
-              },
-            );
-            setThemeTransition(prev => (prev ? { ...prev, active: true, animation: clipAnim } : null));
+            setThemeTransitioning(true);
           })
           .catch(() => {});
         transition.finished
           .catch(() => {})
-          .finally(() => {
-            setThemeTransition(null);
-            root.classList.remove("theme-transitioning");
-            themeTransitionActiveRef.current = false;
-          });
+          .finally(cleanupTransition);
       } catch {
-        root.classList.remove("theme-transitioning");
-        applyDomAndState(null);
-        themeTransitionActiveRef.current = false;
+        cleanupTransition();
+        applyDomAndState();
       }
     },
     [theme, isSpatialStage, isImmersive3D],
@@ -895,7 +872,7 @@ export default function App() {
       universeGraphs,
       scope: cosmosScope === "galaxy" ? "project" : "universe",
       landingActive: isUniverseOverview && landingActive,
-      suspended: spatialOccluded,
+      suspended: spatialOccluded || themeTransitioning,
       cameraCmd,
       onConsumeCameraCmd: consumeCameraCmd,
       onScopeChange: handleSpatialScopeChange,
@@ -916,6 +893,7 @@ export default function App() {
       isUniverseOverview,
       landingActive,
       spatialOccluded,
+      themeTransitioning,
       cameraCmd,
       consumeCameraCmd,
       handleSpatialScopeChange,
@@ -1590,18 +1568,6 @@ export default function App() {
 
       <DialogHost />
       <ToastHost />
-
-      {/* Signature Day <-> Night Optical Wavefront Transition Overlay */}
-      <DayNightTransition
-        transitioning={Boolean(themeTransition)}
-        active={Boolean(themeTransition?.active)}
-        fromTheme={themeTransition?.fromTheme ?? theme}
-        toTheme={themeTransition?.toTheme ?? theme}
-        originX={themeTransition?.originX}
-        originY={themeTransition?.originY}
-        durationMs={themeTransition?.durationMs ?? THEME_TRANSITION_DURATION_MS}
-        animation={themeTransition?.animation ?? null}
-      />
     </div>
   );
 }

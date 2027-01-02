@@ -992,12 +992,14 @@ export function CosmosCanvas({
     };
     releaseSelectedBodyRef.current = () => releaseBodyPivot(camRef.current);
 
-    const renderFrame = (now: number) => {
-      if (disposed || document.hidden || stateRef.current.suspended) {
+    const renderFrame = (now: number, scheduleNext = true) => {
+      if (disposed || document.hidden || (scheduleNext && stateRef.current.suspended)) {
         rafId = 0;
         return;
       }
-      rafId = requestAnimationFrame(renderFrame);
+      if (scheduleNext) {
+        rafId = requestAnimationFrame(renderFrame);
+      }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastMs) / 1000));
       lastMs = now;
 
@@ -2240,6 +2242,14 @@ export function CosmosCanvas({
     };
     syncLoopRef.current = syncLoop;
     document.addEventListener("visibilitychange", syncLoop);
+    if (canvasSizeRef.current.cssW <= 0 || canvasSizeRef.current.cssH <= 0) {
+      canvasSizeRef.current = {
+        cssW: canvas.clientWidth || window.innerWidth,
+        cssH: canvas.clientHeight || window.innerHeight,
+      };
+    }
+    lastMs = performance.now();
+    renderFrame(lastMs, false);
     syncLoop();
 
     const isDoubleTap = createDoubleTapDetector(450);

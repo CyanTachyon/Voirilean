@@ -21,14 +21,3 @@ export interface SpatialSceneProps {
   onOpenDossier: (cardCode: string, prefetchedDetail?: PanelCardDetailResponse | null) => void;
   onSwitchTo2D: () => void;
 }
-
-export interface DayNightTransitionProps {
-  transitioning: boolean;
-  active: boolean;
-  fromTheme: ThemeMode;
-  toTheme: ThemeMode;
-  originX?: number;
-  originY?: number;
-  durationMs: number;
-  animation?: Animation | null;
-}
