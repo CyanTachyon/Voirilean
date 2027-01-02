@@ -9,12 +9,16 @@ export const browserBuildOptions = {
   ...(isProd ? { define: { "process.env.NODE_ENV": '"production"' } } : {}),
 } satisfies Partial<BuildConfig>;
 
-/** Bun 1.4 embeds font URLs in CSS; emit those bytes as local demand-loaded files. */
+/** Bun 1.4 embeds font URLs in CSS; emit woff2-only local demand-loaded files (stripping redundant woff/ttf fallbacks when woff2 exists). */
 export function externalizeFonts(source: string) {
   const fonts = new Map<string, Uint8Array>();
   const extensions: Record<string,string> = {"font/woff2":"woff2","font/woff":"woff","font/ttf":"ttf",
     "application/font-woff":"woff","application/x-font-ttf":"ttf","application/x-font-truetype":"ttf"};
-  const css = source.replace(/url\((["']?)data:([^;,]+);base64,([A-Za-z0-9+/=]+)\1\)/g,
+  const pruned = source.replace(/@font-face\{[^}]*\}/g, (block) => {
+    if (!block.includes("data:font/woff2;base64,")) return block;
+    return block.replace(/,\s*url\([^)]+\)\s*format\(["']?(?:woff|truetype)["']?\)/g, "");
+  });
+  const css = pruned.replace(/url\((["']?)data:([^;,]+);base64,([A-Za-z0-9+/=]+)\1\)/g,
     (original, _quote, mime: string, data: string) => {
       const extension = extensions[mime];
       if (!extension) return original;

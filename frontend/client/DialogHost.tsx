@@ -1,18 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Modal } from "./Modal";
 
-export interface ConfirmDialogOptions {
-  title: string;
-  message: string;
-  confirmLabel?: string;
-  cancelLabel?: string;
-  danger?: boolean;
-}
+export interface ConfirmDialogOptions { title: string; message: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean; }
 
-export interface PromptDialogOptions extends ConfirmDialogOptions {
-  defaultValue?: string;
-  placeholder?: string;
-}
+export interface PromptDialogOptions extends ConfirmDialogOptions { defaultValue?: string; placeholder?: string; }
 
 type DialogRequest =
   | {
@@ -141,13 +132,13 @@ export function DialogHost() {
         )}
 
         <div className="vl-dialog-actions">
-          <button type="button" className="vl-btn" onClick={handleClose}>
+          <button type="button" className="vlm-btn" onClick={handleClose}>
             {cancelLabel || "取消"}
           </button>
           <button
             ref={confirmBtnRef}
             type="submit"
-            className={`vl-btn ${danger ? "danger" : "primary"}`}
+            className={`vlm-btn ${danger ? "is-danger" : "vlm-btn-cta"}`}
           >
             {confirmLabel || "确定"}
           </button>

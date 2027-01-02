@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Eye, Plus, RefreshCw, Settings } from "lucide-react";
 import { badgeToneClass, buildCacheBadgeMeta, isProjectAdmin, PROJECT_STATUS_LABELS, projectStatusTone } from "../domain";
 import { computeProgressIntPercent } from "../format";
-import { SlidingTabs } from "../FormControls";
+import { TabStrip } from "../FormControls";
 import type { ProjectSummary, UserProfile } from "../schema";
 
 type ProjectStatusFilter = "all" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
@@ -46,30 +46,30 @@ export function ProjectListView({
   const cardPct = (p: ProjectSummary) => computeProgressIntPercent(p.completedCards, p.totalCards);
 
   return (
-    <>
+    <div className="vlm-stack vlm-gap-md">
       {(projects.length > 1 || (canCreateProject && onCreateProject)) && (
-        <div className="vl-drive-toolbar">
+        <div className="gov-toolbar">
           {projects.length > 1 && statusItems.length > 2 ? (
-            <SlidingTabs<ProjectStatusFilter>
-              variant="sm"
+            <TabStrip<ProjectStatusFilter>
+              variant="seg"
               ariaLabel="按项目状态筛选"
               value={statusFilter}
               onChange={setStatusFilter}
               items={statusItems}
             />
           ) : (
-            <span className="muted" style={{ fontSize: 13 }}>项目列表 ({projects.length})</span>
+            <span className="muted" style={{ fontSize: 12.5 }}>项目列表 ({projects.length})</span>
           )}
           {canCreateProject && onCreateProject && (
-            <button type="button" className="vl-btn primary" onClick={onCreateProject}>
-              <Plus size={15} /> 新建项目
+            <button type="button" className="vlm-btn vlm-btn-cta" onClick={onCreateProject}>
+              <Plus size={14} /> 新建项目
             </button>
           )}
         </div>
       )}
       {visibleProjects.length === 0 ? (
-        <div className="vl-card-box">
-          <p className="muted">
+        <div className="vlm-empty">
+          <p className="muted" style={{ margin: 0 }}>
             {projects.length > 0
               ? "当前状态筛选下暂无项目。"
               : canCreateProject
@@ -78,8 +78,8 @@ export function ProjectListView({
           </p>
         </div>
       ) : (
-        <div className="vl-user-table-wrap vl-resp-table-wrap">
-          <table className="vl-user-table vl-resp-table">
+        <div className="gov-table-wrap vl-resp-table-wrap">
+          <table className="vlm-table gov-table vl-resp-table">
             <thead>
               <tr>
                 <th>项目</th>
@@ -98,36 +98,31 @@ export function ProjectListView({
                 return (
                   <tr key={p.id}>
                     <td className="vl-resp-primary" data-label="项目">
-                      <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                        <button
-                          type="button"
-                          className="vl-card-title-btn"
-                          style={{ fontSize: 14, fontWeight: 600 }}
-                          onClick={() => onOpenProject(p)}
-                        >
+                      <div className="vlm-stack" style={{ gap: 2 }}>
+                        <button type="button" className="vl-card-title-btn" style={{ fontSize: 13.5, fontWeight: 600 }} onClick={() => onOpenProject(p)}>
                           {p.title}
                         </button>
-                        <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)", display: "flex", flexWrap: "wrap", gap: "2px 8px" }}>
+                        <div className="vlm-mono vlm-row-wrap" style={{ fontSize: 11.5, color: "var(--vl-m-muted)", gap: "2px 8px" }}>
                           <span>{p.id}</span>
                           {p.moduleRoot && <span>· {p.moduleRoot}</span>}
                         </div>
                       </div>
                     </td>
                     <td data-label="状态">
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                      <div className="vlm-row-wrap vlm-gap-xs">
                         <span className={badgeToneClass(projectStatusTone(p.status))}>{PROJECT_STATUS_LABELS[p.status] || p.status}</span>
-                        {pendingApprovalProjectIds.includes(p.id) && <span className="vl-badge tone-warn">待审批</span>}
-                        {(p.pendingDependencyRequests ?? 0) > 0 && <span className="vl-badge tone-warn">待审依赖 {p.pendingDependencyRequests}</span>}
+                        {pendingApprovalProjectIds.includes(p.id) && <span className="vlm-stamp vlm-tone-ochre">待审批</span>}
+                        {(p.pendingDependencyRequests ?? 0) > 0 && <span className="vlm-stamp vlm-tone-ochre">待审依赖 {p.pendingDependencyRequests}</span>}
                         {!canManage ? (
-                          <span className="vl-badge">只读</span>
+                          <span className="vlm-stamp vlm-tone-muted">只读</span>
                         ) : user?.permission !== "ADMIN" ? (
-                          <span className="vl-badge tone-info">项目管理员</span>
+                          <span className="vlm-stamp vlm-tone-celadon">项目管理员</span>
                         ) : null}
                       </div>
                     </td>
                     <td data-label="有效进度">
-                      <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 132 }}>
-                        <span className="mono" style={{ fontSize: 12 }}>
+                      <div className="vlm-stack" style={{ gap: 5, minWidth: 132 }}>
+                        <span className="vlm-mono" style={{ fontSize: 12 }}>
                           {p.completedCards.toLocaleString()}/{p.totalCards.toLocaleString()} ({pct}%)
                         </span>
                         <div className="vl-progress-track" aria-hidden="true">
@@ -136,7 +131,7 @@ export function ProjectListView({
                       </div>
                     </td>
                     <td data-label="编译缓存与工具链">
-                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+                      <div className="vlm-stack" style={{ alignItems: "flex-start", gap: 4 }}>
                         {cacheMeta && (
                           <span
                             className={badgeToneClass(cacheMeta.tone)}
@@ -151,24 +146,24 @@ export function ProjectListView({
                             {cacheMeta.label}
                           </span>
                         )}
-                        <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+                        <span className="vlm-mono" style={{ fontSize: 11.5, color: "var(--vl-m-muted)" }}>
                           Lean {p.leanToolchain.replace(/^leanprover\/lean4:/, "")} · Rev #{p.headRevisionSeq}
                         </span>
                       </div>
                     </td>
-                    <td data-label="运行与依赖" className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
+                    <td data-label="运行与依赖" className="vlm-mono" style={{ fontSize: 12, color: "var(--vl-m-ink-2)" }}>
                       <div>会话 {p.activeSessions} · 节点 {p.readyWorkers}</div>
-                      {(p.dependencyCount ?? 0) > 0 && <div style={{ fontSize: 11.5, color: "var(--text-3)" }}>上游依赖 {p.dependencyCount}</div>}
+                      {(p.dependencyCount ?? 0) > 0 && <div style={{ fontSize: 11.5, color: "var(--vl-m-muted)" }}>上游依赖 {p.dependencyCount}</div>}
                     </td>
                     <td className="vl-resp-actions" data-label="">
-                      <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-start", gap: 6, flexWrap: "wrap" }}>
-                        <button type="button" className="vl-btn sm" onClick={() => onOpenProject(p)}>
+                      <div className="vlm-row-wrap vlm-gap-sm">
+                        <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => onOpenProject(p)}>
                           {canManage ? <Settings size={12} /> : <Eye size={12} />} {canManage ? "管理配置" : "只读查看"}
                         </button>
                         {canManage && onRebuildProject && (
                           <button
                             type="button"
-                            className="vl-btn sm ghost"
+                            className="vlm-btn vlm-btn-ghost vlm-btn-sm"
                             disabled={rebuildingProjectId === p.id || Boolean(p.buildCache?.activeRebuildJobId)}
                             title="在不修改项目状态与主线的前提下，触发可信节点全量 Lean 编译校验、显式公理审计并预热中央 .olean 缓存"
                             onClick={() => onRebuildProject(p)}
@@ -185,6 +180,6 @@ export function ProjectListView({
           </table>
         </div>
       )}
-    </>
+    </div>
   );
 }

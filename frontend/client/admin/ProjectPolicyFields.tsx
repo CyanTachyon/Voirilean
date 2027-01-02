@@ -63,13 +63,7 @@ export function ProjectPolicyFields({
   };
 
   const checkboxes = CHECKBOX_FIELDS.map(([key, compactLabel, fullLabel]) => (
-    <VlCheckbox
-      key={key}
-      checked={policy[key]}
-      disabled={disabled}
-      onChange={v => onChange({ [key]: v })}
-      label={compact ? compactLabel : fullLabel}
-    />
+    <VlCheckbox key={key} checked={policy[key]} disabled={disabled} onChange={v => onChange({ [key]: v })} label={compact ? compactLabel : fullLabel} />
   ));
 
   return (
@@ -90,7 +84,7 @@ export function ProjectPolicyFields({
           </label>
         ))}
       </div>
-      {compact ? <div className="vl-policy-checks">{checkboxes}</div> : checkboxes}
+      {compact ? <div className="gov-policy-checks">{checkboxes}</div> : checkboxes}
     </>
   );
 }

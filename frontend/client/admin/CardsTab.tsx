@@ -1,13 +1,6 @@
 import { useMemo, useState } from "react";
 import { RotateCcw, Wrench } from "lucide-react";
-import {
-  canRepairCardTarget,
-  canRollbackTerminalToGenesis,
-  CARD_KIND_LABELS,
-  CARD_STATUS_META,
-  CARD_STATUS_NAMES,
-  isCardPendingReview,
-} from "../domain";
+import { canRepairCardTarget, canRollbackTerminalToGenesis, CARD_KIND_LABELS, CARD_STATUS_META, CARD_STATUS_NAMES, isCardPendingReview } from "../domain";
 import { matchesQuery, middleTruncate, middleTruncatePath } from "../format";
 import { PaginationBar, SearchInput, VlSelect } from "../FormControls";
 import { promptCardRollback, useClientPagination, useKeyedAction } from "../hooks";
@@ -63,7 +56,7 @@ export function CardsTab({
     );
 
   return (
-    <div className="vl-card-box">
+    <div className="vlm-stack vlm-gap-lg">
       {!isLoading && (reviewTargets.length > 0 ? (
         <ApprovalReviewPanel
           projectId={projectId}
@@ -74,43 +67,34 @@ export function CardsTab({
           onError={onError}
         />
       ) : (
-        <div className="vl-card" style={{ padding: "10px 14px", marginBottom: 12, display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12.5 }}>
-          <span style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 7, color: "var(--text-2)" }}>
+        <div className="gov-strip">
+          <span className="vlm-row-wrap vlm-gap-sm">
             <span className="vl-dot dot-completed" />
-            <strong style={{ whiteSpace: "nowrap" }}>待人工审批 / 复核</strong>
-            <span className="muted">当前无待人工复核的 TERMINAL / GENESIS 卡片</span>
+            <strong style={{ color: "var(--vl-m-ink)", whiteSpace: "nowrap" }}>待人工审批 / 复核</strong>
+            <span>当前无待人工复核的 TERMINAL / GENESIS 卡片</span>
           </span>
-          <span className="vl-badge tone-muted mono" style={{ flexShrink: 0 }}>0 待审</span>
+          <span className="vlm-stamp vlm-tone-muted vlm-mono">0 待审</span>
         </div>
       ))}
 
-      <div className="vl-drive-toolbar" style={{ flexWrap: "wrap", gap: 10 }}>
+      <div className="gov-toolbar">
         <h3>{isLoading ? "项目任务卡" : `项目任务卡 (${(cards?.length ?? 0).toLocaleString()})`}</h3>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div className="vlm-row-wrap vlm-gap-sm">
           <VlSelect
             size="sm"
             ariaLabel="按状态筛选项目任务卡"
             value={statusFilter}
-            options={[
-              { value: "all", label: "全部状态" },
-              ...(Object.entries(CARD_STATUS_META).map(([value, meta]) => ({ value, label: meta.label }))),
-            ]}
+            options={[{ value: "all", label: "全部状态" }, ...(Object.entries(CARD_STATUS_META).map(([value, meta]) => ({ value, label: meta.label })))]}
             onChange={setStatusFilter}
           />
-          <SearchInput
-            value={query}
-            onChange={setQuery}
-            clearable
-            placeholder="搜索卡号或标题…"
-            style={{ width: 210, maxWidth: "100%" }}
-          />
+          <SearchInput value={query} onChange={setQuery} placeholder="搜索卡号或标题…" style={{ width: 210, maxWidth: "100%" }} />
         </div>
       </div>
       {isLoading ? (
         <div className="vl-loading">正在加载项目任务卡…</div>
       ) : (
-      <div className="vl-user-table-wrap vl-resp-table-wrap">
-        <table className="vl-user-table vl-cards-admin-table vl-resp-table">
+      <div className="gov-table-wrap vl-resp-table-wrap">
+        <table className="vlm-table gov-table gov-table-fixed vl-resp-table">
           <thead>
             <tr>
               <th style={{ width: 220 }}>代号</th>
@@ -135,9 +119,9 @@ export function CardsTab({
                     </code>
                   </td>
                   <td className="vl-resp-stack" data-label="标题" title={n.title}><span className="leaderboard-title-clamp">{n.title}</span></td>
-                  <td data-label="类型"><span className="vl-badge">{CARD_KIND_LABELS[n.cardKind] || n.cardKind}</span></td>
+                  <td data-label="类型"><span className="vlm-stamp">{CARD_KIND_LABELS[n.cardKind] || n.cardKind}</span></td>
                   <td data-label="状态">
-                    <span className="vl-status-pill">
+                    <span className="vlm-stamp">
                       <span className={`vl-dot dot-${n.status}`} />
                       {CARD_STATUS_NAMES[n.status] || n.status}
                     </span>
@@ -146,7 +130,7 @@ export function CardsTab({
                     {n.dependsOn.length === 0 ? "—" : n.dependsOn.length === 1 ? (
                       <code style={{ fontSize: 11.5, whiteSpace: "nowrap" }}>{middleTruncate(n.dependsOn[0]!, 12)}</code>
                     ) : (
-                      <span className="vl-badge mono">{n.dependsOn.length} 项</span>
+                      <span className="vlm-stamp vlm-mono">{n.dependsOn.length} 项</span>
                     )}
                   </td>
                   <td data-label="目标契约" title={targetViewPath || undefined}>
@@ -159,16 +143,16 @@ export function CardsTab({
                   {!readOnly && (
                     <td className="vl-resp-actions" data-label="">
                       {canCreateRepair || canRollbackTerminal ? (
-                        <div style={{ display: "inline-flex", flexWrap: "wrap", gap: 6 }}>
+                        <div className="vlm-row-wrap vlm-gap-sm">
                           {canCreateRepair && (
-                            <button type="button" className="vl-btn sm" style={{ whiteSpace: "nowrap" }} onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
+                            <button type="button" className="vlm-btn vlm-btn-sm" style={{ whiteSpace: "nowrap" }} onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
                               <Wrench size={12} /> 修复 Target
                             </button>
                           )}
                           {canRollbackTerminal && (
                             <button
                               type="button"
-                              className="vl-btn sm danger"
+                              className="vlm-btn is-danger vlm-btn-sm"
                               style={{ whiteSpace: "nowrap" }}
                               disabled={busyRollbackCode === n.code}
                               onClick={() => void handleRollbackToGenesis(n)}
@@ -192,13 +176,7 @@ export function CardsTab({
       </div>
       )}
       {filteredCards.length > CARDS_PAGE_SIZE && (
-        <PaginationBar
-          page={safePage}
-          totalPages={totalPages}
-          total={filteredCards.length}
-          unit="张卡片"
-          onPageChange={setPage}
-        />
+        <PaginationBar page={safePage} totalPages={totalPages} total={filteredCards.length} unit="张卡片" onPageChange={setPage} />
       )}
     </div>
   );

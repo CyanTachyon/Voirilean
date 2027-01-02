@@ -1,8 +1,6 @@
 // Native WebGL2 (#version 300 es) Procedural Shaders for the Voirilean 3D Cosmos Engine
-// 5 Shader Pipelines: Pure Obsidian Skybox (zero fake background stars), Far LOD Real-Card Point Sprites,
-// 84-Step Schwarzschild Geodesic Black Hole, Dual-Quality Planets/Stars/White Hole/Gilded Astrolabe SPEC Planets, Hairline Orbits.
 
-export const GLSL_NOISE = `
+const GLSL_NOISE = `
 float hash31(vec3 p) {
   p = fract(p * 0.1031);
   p += dot(p, p.yzx + 33.33);
@@ -36,34 +34,11 @@ float fbm(vec3 p) {
   }
   return v;
 }
-float fbm3(vec3 p) {
-  float v = 0.0;
-  float a = 0.5;
-  for (int i = 0; i < 3; i++) {
-    v += a * vnoise(p);
-    p = p * 2.07 + vec3(13.7, 29.3, 7.9);
-    a *= 0.5;
-  }
-  return v;
-}
 `;
 
 const GLSL_ACES = `
 vec3 acesToneMap(vec3 x) {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-}
-`;
-
-export const GLSL_SKY = `
-${GLSL_ACES}
-vec3 sampleSky(vec3 rd, float t) {
-  float c1 = 0.88, s1 = 0.47;
-  vec3 g = vec3(rd.x, rd.y * c1 - rd.z * s1, rd.y * s1 + rd.z * c1);
-  float band = exp(-abs(g.y) * 5.2);
-  float n1 = fbm3(g * 2.8 + vec3(1.2, 0.0, 2.4 + t * 0.0005));
-  vec3 col = vec3(0.0025, 0.0030, 0.0045);
-  col += band * n1 * vec3(0.007, 0.009, 0.014);
-  return col;
 }
 `;
 
@@ -84,14 +59,11 @@ uniform vec3 uCamUp;
 uniform vec3 uCamFwd;
 uniform float uAspect;
 uniform float uTanHalfFov;
-uniform float uTime;
 out vec4 fragColor;
-${GLSL_NOISE}
-${GLSL_SKY}
 void main() {
-  vec3 rd = normalize(uCamFwd + vUv.x * uAspect * uTanHalfFov * uCamRight + vUv.y * uTanHalfFov * uCamUp);
-  vec3 col = acesToneMap(sampleSky(rd, uTime));
-  fragColor = vec4(col, 1.0);
+  vec3 ray = normalize(uCamFwd + (uCamRight * vUv.x * uAspect + uCamUp * vUv.y) * uTanHalfFov);
+  float horizon = exp(-6.0 * abs(ray.y));
+  fragColor = vec4(vec3(0.026, 0.030, 0.036) + 0.003 * horizon, 1.0);
 }`;
 
 export const LOD_POINT_VS = `#version 300 es
@@ -100,13 +72,16 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec4 aColSize;
 uniform mat4 uViewProj;
 uniform float uDpr;
+uniform float uPointScale;
+uniform float uCloseUpT;
 out vec3 vCol;
 out float vHalfCss;
 out float vBeacon;
 void main() {
   gl_Position = uViewProj * vec4(aPos, 1.0);
   vBeacon = aColSize.a < 0.0 ? 1.0 : 0.0;
-  float cssSz = clamp(abs(aColSize.a), 3.0, 64.0);
+  float limit = mix(52.0 + 12.0 * vBeacon, 12.0 + 8.0 * vBeacon, uCloseUpT);
+  float cssSz = clamp(abs(aColSize.a) * uPointScale, 2.2, limit);
   gl_PointSize = cssSz * uDpr;
   vCol = aColSize.rgb;
   vHalfCss = cssSz * 0.5;
@@ -117,6 +92,10 @@ precision highp float;
 in vec3 vCol;
 in float vHalfCss;
 in float vBeacon;
+uniform float uPointEnergy;
+uniform float uCloseUpT;
+uniform float uVeilScale;
+uniform float uWhiteHotScale;
 out vec4 fragColor;
 void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0;
@@ -129,6 +108,7 @@ void main() {
 
   float isStar = smoothstep(4.8, 8.0, vHalfCss);
   float coreRad = mix(0.76, mix(1.16, 1.62, vBeacon), isStar);
+  coreRad *= 1.0 - 0.42 * uCloseUpT;
   float core = exp(-(rPx * rPx) / (coreRad * coreRad)) * edge1;
 
   float gleamRate = mix(1.05, 0.46, isStar);
@@ -137,6 +117,7 @@ void main() {
 
   float veilWeight = isStar * (0.095 + 0.065 * vBeacon) + 0.010;
   float veil = exp(-r * 1.80) * edge2 * veilWeight;
+  veil *= uVeilScale * (1.0 - 0.76 * uCloseUpT);
 
   float spikes = 0.0;
   if (vBeacon > 0.5) {
@@ -146,7 +127,9 @@ void main() {
   }
 
   float whiteHot = core * mix(0.38, 0.68, isStar) + spikes * 0.45;
+  whiteHot *= uWhiteHotScale * smoothstep(0.18, 0.6, max(vCol.r, max(vCol.g, vCol.b)));
   vec3 col = vCol * (core * 1.48 + gleam + veil + spikes * 0.85) + vec3(1.0, 0.99, 0.97) * whiteHot;
+  col *= uPointEnergy;
   float a = clamp(core + gleam + veil + spikes, 0.0, 1.0);
   fragColor = vec4(col, a);
 }`;
@@ -178,118 +161,90 @@ uniform float uRadius;
 uniform float uTime;
 out vec4 fragColor;
 ${GLSL_NOISE}
-${GLSL_SKY}
+uniform mat3 uBasis;
+
+// Schwarzschild null geodesic in horizon-radius units. Keep the affine
+// velocity unnormalized so the angular momentum stays constant.
+vec3 gravity(vec3 p, float h2) {
+  float r2 = dot(p, p);
+  return -1.5 * h2 * p / (r2 * r2 * sqrt(r2));
+}
+
+float plasmaAt(vec3 p, float hr, float detail) {
+  float omega = 0.66 / (hr * sqrt(hr));
+  float a = atan(p.z, p.x) + 1.22 * log(hr) - omega * uTime;
+  vec2 tangent = vec2(cos(a), sin(a));
+  float warp = vnoise(vec3(tangent * 3.6, hr * 0.91));
+  vec3 flow = vec3(tangent * 5.1, 6.4 * hr + 3.9 * warp);
+  // Distant images of the disk collapse into only a few pixels near the limb.
+  float broad = 0.49 + 0.30 * (vnoise(vec3(tangent * 9.0, hr * 0.54 + 0.85 * warp)) - 0.5);
+  return mix(broad, fbm(flow), detail);
+}
 
 void main() {
   if (length(vQuad) > 0.995) discard;
-
-  vec3 ro = (uCamPos - uWorldPos) / uRadius;
-  vec3 rd = normalize(vWorldPos - uCamPos);
-
-  float R_bound = 16.5;
-  float b = dot(ro, rd);
-  float c = dot(ro, ro) - R_bound * R_bound;
-  float disc = b * b - c;
-  if (disc < 0.0) discard;
-
-  float tStart = max(0.0, -b - sqrt(disc));
-  vec3 pos = ro + rd * tStart;
+  vec3 ro = transpose(uBasis) * (uCamPos - uWorldPos) / uRadius;
+  vec3 rd = transpose(uBasis) * normalize(vWorldPos - uCamPos);
+  float impact = length(cross(ro, rd));
+  float width = max(length(vec2(dFdx(impact), dFdy(impact))), 0.013);
+  float h2 = impact * impact;
+  float bound = 16.5;
+  if (impact >= bound) discard;
+  // At the photon sphere (r = 1.5), b²/E² = 27/4. The affine
+  // velocity at the finite march boundary gives E² = 1 - b²/bound³.
+  float critical = sqrt(6.75 / (1.0 + 6.75 / (bound * bound * bound)));
+  float edge = (impact - critical) / min(width, 1.0);
+  vec3 pos = ro + rd * max(0.0, -dot(ro, rd) - sqrt(bound * bound - h2));
   vec3 dir = rd;
-
-  vec3 hVec = cross(pos, dir);
-  float h2 = dot(hVec, hVec);
-  float bDist = sqrt(h2);
-
+  vec3 acc = gravity(pos, h2);
   vec3 diskCol = vec3(0.0);
   float T = 1.0;
-  bool hitHorizon = false;
-  float minR = 1e9;
-  float coronaAccum = 0.0;
+  float resolved = 1.0 - smoothstep(0.032, 0.28, width);
+  for (int i = 0; i < 108; ++i) {
+    float r = length(pos);
+    if (r < 1.0 || (r > bound && dot(pos, dir) > 0.0)) break;
+    float thickness = 0.068 + 0.016 * r;
+    float dt = min(1.18, r * mix(0.046, 0.135, smoothstep(1.5, 4.2, r)));
+    dt = min(dt, (0.6 * thickness + 0.52 * abs(pos.y)) / (0.18 + abs(dir.y)));
+    // Resolve the sheet across the ray as well as through its thickness.
+    float crossing = smoothstep(0.04, 0.18, abs(dir.y));
+    float nearPlane = 1.0 - smoothstep(0.75, 2.8, abs(pos.y) / thickness);
+    dt = mix(dt, min(dt, 0.09), crossing * nearPlane);
+    vec3 segment = dt * (dir + 0.5 * dt * acc);
+    vec3 p = pos + 0.5 * segment;
+    pos += segment;
+    vec3 nextAcc = gravity(pos, h2);
+    dir += 0.5 * dt * (acc + nextAcc);
+    acc = nextAcc;
 
-  float diskIn = 1.75;
-  float diskOut = 13.5;
-
-  for (int i = 0; i < 84; i++) {
-    float r2 = dot(pos, pos);
-    float r = sqrt(r2);
-    minR = min(minR, r);
-    if (r < 1.02) { hitHorizon = true; break; }
-    if (r > R_bound + 0.6 && dot(pos, dir) > 0.0) break;
-
-    float dt = clamp(r * 0.11, 0.045, 0.36);
-    float invR5 = 1.0 / (r2 * r2 * r + 1e-5);
-    vec3 acc = -1.5 * h2 * pos * invR5;
-    dir = normalize(dir + acc * dt);
-    pos += dir * dt;
-
-    coronaAccum += exp(-r * 0.42) * dt * 0.022 * T;
-
-    float hr = length(pos.xz);
-    if (hr > diskIn && hr < diskOut) {
-      float halfH = 0.24 + 0.095 * pow(max(0.0, hr - diskIn), 1.08);
-      if (abs(pos.y) < halfH * 2.2) {
-        float ny = abs(pos.y) / halfH;
-        float coreVert = exp(-ny * ny * 3.0);
-        float cloudVert = exp(-ny * 1.32) * 0.50;
-        float vertProfile = coreVert + cloudVert;
-
-        float tRad = clamp((hr - diskIn) / (diskOut - diskIn), 0.0, 1.0);
-        float radProfile = smoothstep(0.0, 0.05, tRad) * pow(1.0 - smoothstep(0.16, 1.0, tRad), 1.32);
-
-        float ang = atan(pos.z, pos.x);
-        float omega = 0.52 / pow(hr, 1.15);
-        float a1 = ang - uTime * omega + 3.8 * log(hr);
-        float a2 = ang * 2.0 - uTime * omega * 1.55 + 6.1 * log(hr);
-        float turb1 = fbm3(vec3(cos(a1) * hr * 0.38, pos.y * 1.7, sin(a1) * hr * 0.38));
-        float turb2 = fbm3(vec3(cos(a2) * hr * 0.68, pos.y * 2.9 - uTime * 0.05, sin(a2) * hr * 0.68));
-        float cloudStruct = smoothstep(0.20, 0.82, turb1 * 0.62 + turb2 * 0.48);
-
-        float darkDust = smoothstep(0.50, 0.82, turb2) * smoothstep(0.18, 0.78, tRad) * smoothstep(0.18, 1.15, ny);
-        float localDens = vertProfile * radProfile * (0.28 + 1.05 * cloudStruct);
-
-        if (localDens > 0.003) {
-          vec3 orbVel = normalize(vec3(-pos.z, 0.0, pos.x));
-          float vMag = clamp(0.52 / sqrt(hr), 0.12, 0.46);
-          float doppler = pow(clamp(1.0 + dot(orbVel, -dir) * vMag, 0.48, 1.72), 2.1);
-
-          float temp = clamp((1.0 - tRad * 0.88) * (1.0 - ny * 0.38) * mix(0.75, 1.28, cloudStruct) * pow(doppler, 0.45), 0.0, 1.6);
-
-          vec3 cDust  = vec3(0.16, 0.04, 0.01);
-          vec3 cDeep  = vec3(0.84, 0.21, 0.03);
-          vec3 cAmber = vec3(1.00, 0.54, 0.12);
-          vec3 cGold  = vec3(1.00, 0.84, 0.52);
-          vec3 cWhite = vec3(1.00, 0.98, 0.94);
-
-          vec3 emitCol = mix(cDust, cDeep, smoothstep(0.05, 0.32, temp));
-          emitCol = mix(emitCol, cAmber, smoothstep(0.28, 0.62, temp));
-          emitCol = mix(emitCol, cGold, smoothstep(0.58, 0.95, temp));
-          emitCol = mix(emitCol, cWhite, smoothstep(0.92, 1.42, temp));
-          emitCol *= (1.0 - darkDust * 0.66);
-
-          float stepSigma = localDens * dt * (1.42 + darkDust * 1.15);
-          float stepTrans = exp(-stepSigma);
-          float emitStrength = (1.60 + 1.35 * coreVert) * doppler;
-
-          diskCol += T * (1.0 - stepTrans) * emitCol * emitStrength;
-          T *= stepTrans;
-          if (T < 0.012) break;
-        }
-      }
-    }
+    float ny = p.y / thickness;
+    if (abs(ny) > 3.25) continue;
+    float hr = length(p.xz);
+    if (hr <= 1.8 || hr >= 13.5) continue;
+    float radial = smoothstep(1.8, 3.0, hr) * (1.0 - smoothstep(3.3, 13.5, hr));
+    float direct = smoothstep(0.72, 0.995, dot(rd, normalize(dir)));
+    float farSide = smoothstep(0.0, 0.85, dot(p, rd) / hr);
+    float detail = resolved * mix(1.0, 0.09 + 0.44 * direct, farSide);
+    // Advect a narrow luminous layer around the local mid-plane crossing.
+    vec3 samplePos = p - dir * (p.y * dir.y / (dir.y * dir.y + 0.017));
+    float plasma = plasmaAt(samplePos, max(1.8, length(samplePos.xz)), detail);
+    // Subpixel higher-order images merge into the analytic photon line.
+    float transmission = mix(1.0, smoothstep(1.5, 4.5, edge), resolved * smoothstep(0.0, 0.5, dot(p, dir)));
+    float density = radial * transmission * exp(-1.65 * ny * ny + 3.55 * (plasma - 0.5));
+    vec3 velocity = vec3(-p.z, 0.0, p.x) / hr;
+    float doppler = clamp(1.0 + dot(velocity, -dir) * 0.56 / sqrt(hr), 0.72, 1.32);
+    float heat = clamp(1.0 - hr / 13.5 + (plasma - 0.46) * 0.85, 0.0, 1.0);
+    vec3 emission = mix(vec3(0.74, 0.53, 0.32), vec3(1.0, 0.95, 0.83), heat);
+    float trans = exp(-density * dt * 1.44);
+    diskCol += T * (1.0 - trans) * emission * (0.32 + 1.77 * heat * heat) * doppler;
+    T *= trans;
+    if (T < 0.005) break;
   }
 
-  float photonRing = hitHorizon ? 0.0 : exp(-pow((minR - 1.52) / 0.075, 2.0)) * 0.95 * T;
-  diskCol += vec3(1.0, 0.91, 0.74) * photonRing;
-  diskCol += vec3(1.0, 0.56, 0.18) * coronaAccum;
-
-  vec3 bgCol = hitHorizon ? vec3(0.0) : sampleSky(normalize(dir), uTime);
-  float diskAlpha = 1.0 - T;
-  vec3 composite = acesToneMap(diskCol + T * bgCol);
-
-  float lensBlend = smoothstep(8.5, 3.2, bDist);
-  float outA = max(hitHorizon ? 1.0 : lensBlend, clamp(diskAlpha * 1.15 + coronaAccum * 1.5, 0.0, 1.0));
-  if (outA < 0.004) discard;
-  fragColor = vec4(composite * outA, outA);
+  float photon = exp(-edge * edge * 1.15);
+  diskCol += vec3(1.0, 0.92, 0.78) * photon * (0.05 + 1.75 * T * T * T);
+  float alpha = max(1.0 - T, 1.0 - smoothstep(0.0, 1.5, edge));
+  fragColor = vec4(diskCol / (1.0 + 0.48 * diskCol), alpha);
 }`;
 
 export const PLANET_FS = `#version 300 es
@@ -309,7 +264,6 @@ uniform int uQuality;
 uniform int uRingStyle;
 out vec4 fragColor;
 ${GLSL_NOISE}
-${GLSL_ACES}
 vec3 rotY(vec3 v, float a) {
   float c = cos(a), s = sin(a);
   return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
@@ -389,7 +343,6 @@ void main() {
     vec3 col = vec3(1.0, 0.99, 0.96) * (core * 2.1 + einstein)
              + vec3(0.84, 0.90, 1.0) * innerHalo
              + vec3(0.98, 0.84, 0.62) * softCloud;
-    col = acesToneMap(col);
     fragColor = vec4(col, clamp(core * 0.90, 0.0, 1.0));
     return;
   }
@@ -408,7 +361,7 @@ void main() {
       if (discQ > 0.0) {
         vec3 N = normalize(ro + rd * (-bQ - sqrt(discQ)));
         float limb = pow(max(dot(N, -rd), 0.0), 0.50);
-        outC = acesToneMap(mix(sCol, vec3(1.0), limb * 0.65) * (0.75 + 0.85 * limb));
+        outC = mix(sCol, vec3(1.0), limb * 0.65) * (0.75 + 0.85 * limb);
         outA = 1.0;
       }
     } else {
@@ -429,7 +382,7 @@ void main() {
         vec3 rim = isSpec
           ? goldSpec * (fres * 0.52 + exp(-abs(N.y) * 14.0) * (0.16 * day + 0.34 * smoothstep(0.08, -0.24, ndl)) * (uStatus == 3 ? 0.14 : 1.0))
           : baseTone * fres * 0.42;
-        outC = acesToneMap(baseTone * (0.035 + 1.07 * day * (0.51 + 0.49 * pow(ndv, 0.53))) + rim);
+        outC = baseTone * (0.035 + 1.07 * day * (0.51 + 0.49 * pow(ndv, 0.53))) + rim;
         outA = 1.0;
       } else if (isSpec) {
         float atmo3 = exp(-max(0.0, dR - 0.98) * 12.0) * (uStatus == 3 ? 0.18 : 0.38);
@@ -501,7 +454,7 @@ void main() {
 
             if (uStatus == 4) {
               float broken = step(0.14, sin(theta * 3.0 + uSeed * 5.0));
-              r1Col = acesToneMap(vec3(0.95, 0.28, 0.16) * (0.55 + 0.55 * ringlets + trackDens * 0.8) * (0.30 + 0.70 * sh));
+              r1Col = vec3(0.95, 0.28, 0.16) * (0.55 + 0.55 * ringlets + trackDens * 0.8) * (0.30 + 0.70 * sh);
               r1Alpha = clamp(dustDens + trackDens * 0.65, 0.0, 0.82) * broken * tierFade;
             } else {
               float dimF = ((uStatus == 3) ? 0.42 : 1.0) * tierFade;
@@ -512,7 +465,7 @@ void main() {
               vec3 cDust = dustTone * (0.48 + 0.52 * ringlets) * sh;
               vec3 cTrack = goldAccent * (0.85 * sh + selfGlow) + vec3(1.0, 0.96, 0.88) * nodes * (uStatus == 3 ? 0.0 : 1.15);
               float tWeight = clamp(trackDens / max(0.001, dustDens + trackDens), 0.0, 1.0);
-              r1Col = acesToneMap(mix(cDust, cTrack, tWeight));
+              r1Col = mix(cDust, cTrack, tWeight);
               r1Alpha = clamp(dustDens * 0.72 + trackDens * 0.82 + nodes * 0.35, 0.0, 0.88) * dimF;
             }
             tR1 = tr;
@@ -548,7 +501,7 @@ void main() {
             float broken2 = (uStatus == 4) ? step(0.18, sin(th2 * 3.0 + uSeed * 2.0)) : 1.0;
             float dim2 = (uStatus == 3) ? 0.32 : 0.78;
             float glow2 = (uStatus == 3) ? 0.08 : (uStatus == 1 ? 0.45 : 0.28);
-            r2Col = acesToneMap(goldAccent * (0.90 * sh2 + glow2) + vec3(1.0, 0.97, 0.90) * bead2 * (uStatus == 3 ? 0.0 : 0.95));
+            r2Col = goldAccent * (0.90 * sh2 + glow2) + vec3(1.0, 0.97, 0.90) * bead2 * (uStatus == 3 ? 0.0 : 0.95);
             r2Alpha = clamp(band2 * degTicks * dim2 + bead2 * band2 * 0.30, 0.0, 0.85) * broken2;
             tR2 = tr2;
           }
@@ -672,7 +625,7 @@ void main() {
       vec3 H = normalize(L_loc + V_loc);
       float spec = pow(max(dot(bumpN, H), 0.0), 42.0) * specAmt * day;
       vec3 atmoScatter = atmoTint * fresnel * sunMask * 0.90;
-      vec3 lit3 = acesToneMap(surfCol + vec3(1.0, 0.96, 0.88) * spec + atmoScatter + emitCol);
+      vec3 lit3 = surfCol + vec3(1.0, 0.96, 0.88) * spec + atmoScatter + emitCol;
       outCol3 = lit3;
       outAlp3 = 1.0;
     }
@@ -792,7 +745,6 @@ void main() {
           : vec3(1.0, 1.0, 1.0);
         lit = mix(sEdge, sCore, clamp(limb * 0.72 + gran * 0.35 + flareN * 0.15, 0.0, 1.0)) * (0.75 + 0.95 * limb);
       }
-      lit = acesToneMap(lit);
     } else {
       float h0 = fbm(pLocal * 4.2 + uSeed * 3.1);
       vec3 bumpN = fbmBumpNormal(pLocal, 4.2, uSeed * 3.1, 0.03, h0, 1.45);
@@ -860,7 +812,7 @@ void main() {
       vec3 H = normalize(L_loc + V_loc);
       float spec = pow(max(dot(bumpN, H), 0.0), 38.0) * specAmt * day;
       vec3 atmoScatter = rimCol * fresnel * sunMask * 0.85;
-      lit = acesToneMap(surfCol + vec3(1.0, 0.97, 0.92) * spec + atmoScatter + emitCol);
+      lit = surfCol + vec3(1.0, 0.97, 0.92) * spec + atmoScatter + emitCol;
     }
 
     finalCol = lit;
@@ -888,9 +840,222 @@ export const LINE_FS = `#version 300 es
 precision highp float;
 in vec4 vCol;
 out vec4 fragColor;
-void main() { fragColor = vCol; }`;
+uniform float uLineEnergy;
+void main() { fragColor = vec4(vCol.rgb, vCol.a * uLineEnergy); }`;
+
+// Each instance spans one annulus. Concentrate vertices at the steep neck.
+const WELL_UNIFORMS = `
+uniform vec4 uGalaxyWells[8];
+precision highp int;
+uniform int uGalaxyWellCount;
+uniform float uMeshRadius;
+uniform float uScale;
+`;
+
+export const BULK_STRATA_VS = `#version 300 es
+precision highp float;
+uniform mat4 uViewProj;
+uniform vec3 uWorldPos;
+${WELL_UNIFORMS}
+out vec2 vPlane;
+out float vDepth;
+void main() {
+  float t = float(gl_InstanceID + gl_VertexID % 2) / 128.0;
+  float a = 6.2831853 * float((gl_VertexID / 2) % 256) / 256.0;
+  float rn = uMeshRadius * t * t;
+  vPlane = rn * vec2(cos(a), sin(a));
+  vec2 xz = vPlane * uScale;
+  float y = -0.34 * uScale / length(vec2(rn / 0.32, 1.0));
+  for (int i = 0; i < uGalaxyWellCount; ++i) {
+    vec4 well = uGalaxyWells[i];
+    vec2 delta = (xz - well.xy) / well.z;
+    float d2 = dot(delta, delta);
+    y -= 0.022 * uScale * well.w * (1.0 - smoothstep(1.0, 4.0, d2)) / (1.0 + d2);
+  }
+  vec3 p = uWorldPos + vec3(xz.x, y, xz.y);
+  gl_Position = uViewProj * vec4(p, 1.0);
+  vDepth = gl_Position.w;
+}`;
+
+export const BULK_STRATA_FS = `#version 300 es
+precision highp float;
+in vec2 vPlane;
+in float vDepth;
+${WELL_UNIFORMS}
+uniform float uTime;
+uniform float uFade;
+uniform float uDistance;
+uniform float uDpr;
+out vec4 fragColor;
+
+float hairline(float phase) {
+  float footprint = max(fwidth(phase), 0.00001);
+  float px = abs(fract(phase + 0.5) - 0.5) / footprint;
+  return (1.0 - smoothstep(0.06, 0.68, px / uDpr)) * (1.0 - smoothstep(0.18, 0.5, footprint));
+}
+float hairlinePeriodic(float phase) {
+  vec2 cs = vec2(cos(6.2831853 * phase), sin(6.2831853 * phase));
+  float footprint = max(length(fwidth(cs)) / 6.2831853, 0.00001);
+  float px = abs(fract(phase + 0.5) - 0.5) / footprint;
+  return (1.0 - smoothstep(0.06, 0.68, px / uDpr)) * (1.0 - smoothstep(0.18, 0.5, footprint));
+}
+void main() {
+  float r = length(vPlane);
+  float a = atan(vPlane.y, vPlane.x);
+  float bend = log(1.0 + 6.0 * r);
+  float level = bend * 4.6 + r * 0.95;
+  vec2 xz = vPlane * uScale;
+  float localBasin = 0.0;
+  float bhThroatClear = 1.0;
+  float localWarm = 0.0;
+  for (int i = 0; i < uGalaxyWellCount; ++i) {
+    vec4 well = uGalaxyWells[i];
+    vec2 delta = (xz - well.xy) / well.z;
+    float d = length(delta);
+    float tidalEnv = 1.0 - smoothstep(1.15, 2.95, d);
+    float massScale = clamp(0.68 + well.w * 2.1, 0.80, 1.18);
+    float wellPot = log(1.0 + 1.45 / (d * d + 0.018)) * tidalEnv * massScale;
+    level -= 0.72 * wellPot;
+    localBasin = max(localBasin, 1.0 - smoothstep(0.65, 1.85, d));
+    bhThroatClear = min(bhThroatClear, smoothstep(0.035, 0.11, d));
+    localWarm = max(localWarm, 1.0 - smoothstep(0.04, 0.55, d));
+  }
+  float localReveal = 1.0 - smoothstep(1800.0, 5200.0, vDepth);
+  float rings = hairline(level) * bhThroatClear;
+  float spiral = a * 0.63662 + 1.15 * log(max(0.004, r)) + 0.010 * uTime;
+  float stream = hairlinePeriodic(spiral) * smoothstep(0.04, 0.18, r) * (1.0 - smoothstep(0.65, 1.45, r)) * (1.0 - localBasin);
+  float drift = 0.64 + 0.36 * cos(6.0 * bend + uTime * 0.32);
+  float macroWarm = 1.0 - smoothstep(0.025, 0.42, r);
+  float warm = clamp(max(macroWarm, localWarm * (0.36 + 0.36 * localReveal)), 0.0, 1.0);
+  vec3 ink = mix(vec3(0.60, 0.66, 0.73), vec3(0.98, 0.86, 0.70), warm);
+  float falloff = 1.0 - smoothstep(0.32, 1.0, r / uMeshRadius);
+  float horizonRef = max(uDistance, uScale * 1.15);
+  float depth = 1.0 - smoothstep(1.15, 3.10, vDepth / horizonRef);
+  float alpha = rings * (0.048 + 0.034 * warm) + stream * drift * 0.022;
+  float spark = 0.56 * exp(-r * r * 58000.0) * (1.0 - smoothstep(0.01, 0.025, r));
+  fragColor = vec4(ink, (min(alpha, 0.098) * falloff * depth + spark) * uFade);
+}`;
+
+export const GALAXY_VOLUME_VS = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aQuad;
+uniform mat4 uViewProj;
+uniform vec3 uWorldPos;
+uniform vec3 uCamPos;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform float uScale;
+uniform mat3 uBasis;
+out vec3 vRay;
+flat out vec3 vEye;
+void main() {
+  vec3 p = uWorldPos + (uCamRight * aQuad.x + uCamUp * aQuad.y) * (uScale * 1.85);
+  vRay = transpose(uBasis) * (p - uCamPos);
+  vEye = transpose(uBasis) * (uCamPos - uWorldPos) / uScale;
+  gl_Position = uViewProj * vec4(p, 1.0);
+}`;
+
+export const GALAXY_VOLUME_FS = `#version 300 es
+precision highp float;
+in vec3 vRay;
+flat in vec3 vEye;
+uniform float uFade;
+uniform float uPattern;
+uniform float uWinding;
+uniform float uArmStart;
+out vec4 fragColor;
+void main() {
+  vec3 ray = normalize(vRay);
+  float mid = -dot(ray, vEye);
+  vec3 closest = vEye + ray * mid;
+  float chord = 1.02 - dot(closest, closest);
+  if (chord <= 0.0) discard;
+  float lo = max(0.0, mid - sqrt(chord));
+  float hi = mid + sqrt(chord);
+  if (abs(ray.y) > 0.0001) {
+    float halfSpan = 0.38 / abs(ray.y);
+    float t = -vEye.y / ray.y;
+    lo = max(lo, t - halfSpan);
+    hi = min(hi, t + halfSpan);
+  }
+  if (hi <= lo) discard;
+  float stepSize = (hi - lo) / 36.0;
+  float dy = stepSize * ray.y;
+  float height = sqrt(0.036 * 0.036 + dy * dy / 6.0);
+  float bulgeLight = 0.0;
+  float diskLight = 0.0;
+  float trans = 1.0;
+  float absRayY = abs(ray.y);
+  float edge = 1.0 - smoothstep(0.04, 0.31, absRayY);
+  float edgeSoft = mix(0.62, 1.0, smoothstep(0.03, 0.24, absRayY));
+  for (int i = 0; i < 36; ++i) {
+    vec3 p = vEye + ray * (lo + (float(i) + 0.5) * stepSize);
+    float r = length(p.xz);
+    float phase = atan(p.z, p.x) - uPattern - uWinding * log(max(r / uArmStart, 1.0));
+    float arm = exp(4.4 * (cos(2.0 * phase) - 1.0)) * smoothstep(0.16, 0.39, r);
+    float disk = exp(-p.y * p.y / (height * height)) * (0.036 / height);
+    float taper = 1.0 - smoothstep(0.56, 1.0, r);
+    disk *= (0.20 + 2.05 * arm) * taper;
+    float bulge = exp(-9.5 * r * r - 51.0 * p.y * p.y);
+    float dust = exp(-6200.0 * p.y * p.y - 1.6 * r * r) * taper;
+    trans *= exp(-edge * dust * 10.0 * stepSize);
+    bulgeLight += trans * stepSize * (0.24 * bulge * taper);
+    diskLight += trans * stepSize * (0.53 * disk);
+  }
+  vec3 col = (vec3(1.0, 0.92, 0.78) * bulgeLight + vec3(0.78, 0.86, 0.96) * diskLight) * edgeSoft;
+  col = col / (1.0 + 1.15 * col);
+  fragColor = vec4(col, (1.0 - trans) * 0.64) * uFade;
+}`;
+
+export const BLOOM_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform highp sampler2D uSource;
+uniform vec2 uStep;
+out vec4 fragColor;
+void main() {
+  vec2 uv = vUv * 0.5 + 0.5;
+  vec3 col = vec3(0.0);
+  if (uStep.x == 0.0 && uStep.y == 0.0) {
+    vec2 d = 1.0 / vec2(textureSize(uSource, 0));
+    for (int i = 0; i < 4; ++i) {
+      vec2 offset = vec2(i % 2, i / 2) * 2.0 - 1.0;
+      vec3 c = texture(uSource, uv + offset * d).rgb;
+      col += max(c - 0.58, 0.0) * 0.25;
+    }
+  } else {
+    col = texture(uSource, uv).rgb * 0.107027;
+    for (int i = -1; i <= 1; i += 2) {
+      vec2 dir = float(i) * uStep;
+      col += texture(uSource, uv + dir * 1.384615).rgb * 0.316216;
+      col += texture(uSource, uv + dir * 3.230769).rgb * 0.070270;
+    }
+  }
+  fragColor = vec4(col, 1.0);
+}`;
+
+export const COMPOSITE_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform highp sampler2D uScene;
+uniform highp sampler2D uBloom;
+out vec4 fragColor;
+${GLSL_ACES}
+void main() {
+  vec2 uv = vUv * 0.5 + 0.5;
+  vec3 hdr = texture(uScene, uv).rgb + texture(uBloom, uv).rgb * 0.22;
+  float vignette = 1.0 - 0.13 * smoothstep(0.26, 1.88, dot(vUv, vUv));
+  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  fragColor = vec4(acesToneMap(hdr * vignette) + (dither - 0.5) / 255.0, 1.0);
+}`;
 
 export const SHADER_SOURCES = {
+  BLOOM_FS,
+  COMPOSITE_FS,
+  BULK_STRATA_VS,
+  BULK_STRATA_FS,
+  GALAXY_VOLUME_VS,
+  GALAXY_VOLUME_FS,
   SKYBOX_VS,
   SKYBOX_FS,
   LOD_POINT_VS,

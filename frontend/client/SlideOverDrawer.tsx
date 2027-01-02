@@ -41,13 +41,7 @@ export function SlideOverDrawer({
   if (!open) return null;
 
   return (
-    <div
-      className="dossier-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={ariaLabel}
-      {...backdropProps}
-    >
+    <div className="dossier-backdrop" role="dialog" aria-modal="true" aria-label={ariaLabel} {...backdropProps}>
       <aside className={`dossier-panel${panelClassName ? ` ${panelClassName}` : ""}${maximized ? " maximized" : ""}`}>
         <header className="dossier-head">
           <div className="dossier-head-top">

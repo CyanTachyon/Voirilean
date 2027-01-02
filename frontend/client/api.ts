@@ -1,17 +1,5 @@
 import { triggerBlobDownload } from "./browser";
-import type {
-  AdminMarkCardStatusResponse,
-  AgentRunsPageResponse,
-  ApiResponse,
-  JobLogSlice,
-  OpsJobRow,
-  PanelCardDetailResponse,
-  PanelSessionDetailResponse,
-  ProjectAdminListResponse,
-  ProjectAdminMemberView,
-  ProjectDocument,
-  Slice,
-} from "./schema";
+import type { AdminMarkCardStatusResponse, AgentRunsPageResponse, ApiResponse, JobLogSlice, OpsJobRow, PanelCardDetailResponse, PanelSessionDetailResponse, ProjectAdminListResponse, ProjectAdminMemberView, ProjectDocument, Slice } from "./schema";
 
 const TOKEN_KEY = "voirilean_jwt";
 
@@ -51,9 +39,7 @@ export class ApiError extends Error {
   }
 }
 
-interface RawRequestOptions extends RequestInit {
-  skipJwtAuth?: boolean;
-}
+interface RawRequestOptions extends RequestInit { skipJwtAuth?: boolean; }
 
 async function rawRequest(url: string, init: RawRequestOptions = {}): Promise<Response> {
   const { skipJwtAuth = false, ...fetchInit } = init;
@@ -147,11 +133,7 @@ export interface DownloadProgress {
   etaSeconds: number | null;
 }
 
-export interface DownloadOptions {
-  signal?: AbortSignal;
-  estimatedTotalBytes?: number | null;
-  onProgress?: (progress: DownloadProgress) => void;
-}
+export interface DownloadOptions { signal?: AbortSignal; estimatedTotalBytes?: number | null; onProgress?: (progress: DownloadProgress) => void; }
 
 function parsePositiveIntHeader(headers: Headers, name: string): number | null {
   const raw = headers.get(name);
@@ -172,11 +154,7 @@ async function downloadZipWithProgress(
   if (auth.type === "uuid") {
     const uuid = auth.userUuid.trim();
     if (!uuid) throw new Error("缺少个人 Work UUID，请刷新后重试");
-    reqInit = {
-      signal: options.signal,
-      headers: { "X-User-UUID": uuid },
-      skipJwtAuth: true,
-    };
+    reqInit = { signal: options.signal, headers: { "X-User-UUID": uuid }, skipJwtAuth: true };
   } else {
     if (!getToken()) throw new Error("请先登录");
     reqInit = { signal: options.signal };
@@ -184,15 +162,7 @@ async function downloadZipWithProgress(
   const { estimatedTotalBytes, onProgress } = options;
   const fallbackEst = estimatedTotalBytes && estimatedTotalBytes > 0 ? estimatedTotalBytes : null;
 
-  onProgress?.({
-    phase: "connecting",
-    loadedBytes: 0,
-    totalBytes: fallbackEst,
-    totalIsExact: false,
-    percent: null,
-    bytesPerSecond: null,
-    etaSeconds: null,
-  });
+  onProgress?.({ phase: "connecting", loadedBytes: 0, totalBytes: fallbackEst, totalIsExact: false, percent: null, bytesPerSecond: null, etaSeconds: null });
 
   const response = await apiFetchRaw(url, reqInit);
   const exactTotal = parsePositiveIntHeader(response.headers, "Content-Length");
@@ -224,15 +194,7 @@ async function downloadZipWithProgress(
       ? (totalBytes - loadedBytes) / bps
       : null;
 
-    onProgress({
-      phase: "downloading",
-      loadedBytes,
-      totalBytes,
-      totalIsExact,
-      percent: computePercent(loadedBytes),
-      bytesPerSecond: bps,
-      etaSeconds: eta,
-    });
+    onProgress({ phase: "downloading", loadedBytes, totalBytes, totalIsExact, percent: computePercent(loadedBytes), bytesPerSecond: bps, etaSeconds: eta });
   };
 
   try {
@@ -255,15 +217,7 @@ async function downloadZipWithProgress(
     throw err;
   }
 
-  onProgress?.({
-    phase: "saving",
-    loadedBytes,
-    totalBytes: loadedBytes,
-    totalIsExact: true,
-    percent: 100,
-    bytesPerSecond: lastBps,
-    etaSeconds: 0,
-  });
+  onProgress?.({ phase: "saving", loadedBytes, totalBytes: loadedBytes, totalIsExact: true, percent: 100, bytesPerSecond: lastBps, etaSeconds: 0 });
 
   const blob = new Blob(chunks, { type: "application/zip" });
   triggerBlobDownload(blob, filename);
@@ -338,36 +292,43 @@ export const addProjectAdmin = (projectId: string, payload: { userId?: number; u
 export const removeProjectAdmin = (projectId: string, userId: number): Promise<ProjectAdminListResponse> =>
   apiFetch<ProjectAdminListResponse>(`/api/admin/projects/${encodeURIComponent(projectId)}/admins/${encodeURIComponent(String(userId))}`, { method: "DELETE" });
 
+function withQuery(path: string, entries: Record<string, string | number | boolean | undefined | null>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(entries)) {
+    if (v != null && v !== "" && v !== false) qs.set(k, String(v));
+  }
+  const q = qs.toString();
+  return q ? `${path}?${q}` : path;
+}
+
 export function fetchOperationsHistory(
-  opts: { begin?: number; count?: number; projectId?: string; lane?: string; state?: string; domino?: string; q?: string } = {},
+  opts: { begin?: number; count?: number; projectId?: string; lane?: "all" | "acceptance" | "typecheck" | "diagnostic"; state?: string; domino?: string; q?: string } = {},
   signal?: AbortSignal,
 ): Promise<Slice<OpsJobRow>> {
-  const qs = new URLSearchParams();
-  if (opts.begin != null && opts.begin > 0) qs.set("begin", String(opts.begin));
-  if (opts.count != null && opts.count > 0) qs.set("count", String(opts.count));
-  if (opts.projectId) qs.set("projectId", opts.projectId);
-  if (opts.lane && opts.lane !== "all") qs.set("lane", opts.lane);
-  if (opts.state && opts.state !== "all") qs.set("state", opts.state);
-  if (opts.domino && opts.domino !== "all") qs.set("domino", opts.domino);
-  if (opts.q?.trim()) qs.set("q", opts.q.trim());
-  const suffix = qs.toString() ? `?${qs}` : "";
-  return apiFetch<Slice<OpsJobRow>>(`/api/operations/history${suffix}`, { cache: "no-store", signal });
+  return apiFetch<Slice<OpsJobRow>>(withQuery("/api/operations/history", {
+    begin: opts.begin && opts.begin > 0 ? opts.begin : undefined,
+    count: opts.count && opts.count > 0 ? opts.count : undefined,
+    projectId: opts.projectId,
+    lane: opts.lane && opts.lane !== "all" ? opts.lane : undefined,
+    state: opts.state && opts.state !== "all" ? opts.state : undefined,
+    domino: opts.domino && opts.domino !== "all" ? opts.domino : undefined,
+    q: opts.q?.trim(),
+  }), { cache: "no-store", signal });
 }
 
 export function fetchAgentRunsPage(
   opts: { begin?: number; count?: number; onlyMine?: boolean; status?: "active" | "finished" | "all"; sort?: "finished" | "started"; projectId?: string; q?: string } = {},
   signal?: AbortSignal,
 ): Promise<AgentRunsPageResponse> {
-  const qs = new URLSearchParams();
-  if (opts.begin != null && opts.begin > 0) qs.set("begin", String(opts.begin));
-  if (opts.count != null && opts.count > 0) qs.set("count", String(opts.count));
-  if (opts.onlyMine) qs.set("onlyMine", "true");
-  if (opts.status && opts.status !== "all") qs.set("status", opts.status);
-  if (opts.sort && opts.sort !== "finished") qs.set("sort", opts.sort);
-  if (opts.projectId) qs.set("projectId", opts.projectId);
-  if (opts.q?.trim()) qs.set("q", opts.q.trim());
-  const suffix = qs.toString() ? `?${qs}` : "";
-  return apiFetch<AgentRunsPageResponse>(`/api/agent/runs${suffix}`, { cache: "no-store", signal });
+  return apiFetch<AgentRunsPageResponse>(withQuery("/api/agent/runs", {
+    begin: opts.begin && opts.begin > 0 ? opts.begin : undefined,
+    count: opts.count && opts.count > 0 ? opts.count : undefined,
+    onlyMine: opts.onlyMine ? "true" : undefined,
+    status: opts.status && opts.status !== "all" ? opts.status : undefined,
+    sort: opts.sort && opts.sort !== "finished" ? opts.sort : undefined,
+    projectId: opts.projectId,
+    q: opts.q?.trim(),
+  }), { cache: "no-store", signal });
 }
 
 export const fetchDocument = (projectId: string, path: string, signal?: AbortSignal): Promise<ProjectDocument> =>

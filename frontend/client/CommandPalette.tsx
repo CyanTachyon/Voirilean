@@ -9,7 +9,7 @@ import type { ProjectSummary, Snapshot } from "./schema";
 interface CommandPaletteProps {
   open: boolean;
   theme: "dark" | "light";
-  inProjectView?: boolean;
+  canAccessGovernance?: boolean;
   loadingModules?: boolean;
   projects: ProjectSummary[];
   snapshot: Snapshot | null;
@@ -22,22 +22,13 @@ interface CommandPaletteProps {
   onOpenCollaborate: () => void;
 }
 
-interface PaletteItem {
-  id: string;
-  group: string;
-  label: string;
-  fullLabel?: string;
-  meta?: string;
-  dotStatus?: string;
-  icon?: ReactNode;
-  run: () => void;
-}
+interface PaletteItem { id: string; group: string; label: string; fullLabel?: string; meta?: string; dotStatus?: string; icon?: ReactNode; run: () => void; }
 
 const DOMAIN_NAV_ACTIONS: readonly { id: DomainId; label: string; icon: ReactNode }[] = [
   { id: "cosmos", label: "前往 宇宙 (3D 星系与项目视图)", icon: <Orbit size={14} /> },
-  { id: "mission", label: "前往 运行台 (实时作业与全宽流式日志)", icon: <Activity size={14} /> },
+  { id: "mission", label: "前往 调度中心 (实时任务调度、可领取队列与托管 Agent)", icon: <Activity size={14} /> },
   { id: "grid", label: "前往 算力网 (四维曲线与统一槽位矩阵)", icon: <Cpu size={14} /> },
-  { id: "people", label: "前往 荣誉榜 (协作者完成统计)", icon: <Users size={14} /> },
+  { id: "people", label: "前往 贡献榜 (协作者完成统计)", icon: <Users size={14} /> },
   { id: "stats", label: "前往 统计 (全平台资产、Token 与通过趋势)", icon: <BarChart3 size={14} /> },
   { id: "governance", label: "前往 治理中心 (项目配置 / 终极审批 / 权限)", icon: <Shield size={14} /> },
 ];
@@ -45,7 +36,7 @@ const DOMAIN_NAV_ACTIONS: readonly { id: DomainId; label: string; icon: ReactNod
 export function CommandPalette({
   open,
   theme,
-  inProjectView = true,
+  canAccessGovernance = false,
   loadingModules = false,
   projects,
   snapshot,
@@ -152,28 +143,30 @@ export function CommandPalette({
       {
         id: "act:collab",
         group: "快捷操作",
-        label: "打开 个人中心 (工作区 / 算力节点 / MCP / 托管 Agent)",
+        label: "打开 设置 (接入教程 / 大模型凭证 / 账号安全)",
         icon: <User size={14} />,
         run: runAndClose(onOpenCollaborate),
       },
       {
         id: "act:theme",
         group: "快捷操作",
-        label: theme === "dark" ? "切换到白昼阅读模式 (Editorial Light)" : "切换到纯黑曜石深色模式 (Obsidian Dark)",
+        label: theme === "dark" ? "切换到浅色模式" : "切换到深色模式",
         icon: theme === "dark" ? <Sun size={14} /> : <Moon size={14} />,
         run: runAndClose(onToggleTheme),
       },
-      ...DOMAIN_NAV_ACTIONS.map(a => ({
-        id: `act:${a.id}`,
-        group: "快捷操作",
-        label: a.label,
-        icon: a.icon,
-        run: runAndClose(() => onNavigateDomain(a.id)),
-      })),
+      ...DOMAIN_NAV_ACTIONS
+        .filter(a => a.id !== "governance" || canAccessGovernance)
+        .map(a => ({
+          id: `act:${a.id}`,
+          group: "快捷操作",
+          label: a.label,
+          icon: a.icon,
+          run: runAndClose(() => onNavigateDomain(a.id)),
+        })),
     ];
     for (const a of actions) if (matchesQuery(q, a.label)) out.push(a);
     return out;
-  }, [query, projects, snapshot, serverModuleIds, searchingModules, theme, onClose, onToggleTheme, onNavigateDomain, onSelectProject, onOpenCard, onOpenLeanModule, onOpenCollaborate]);
+  }, [query, projects, snapshot, serverModuleIds, theme, canAccessGovernance, onClose, onToggleTheme, onNavigateDomain, onSelectProject, onOpenCard, onOpenLeanModule, onOpenCollaborate]);
 
   useEffect(() => { setActiveIdx(0); }, [query]);
   if (!open) return null;
@@ -204,7 +197,7 @@ export function CommandPalette({
             onChange={e => setQuery(e.target.value)}
             placeholder={isMobile ? "搜索项目、卡片或模块…" : "搜索项目星系、卡片代号、Lean 模块或声明、快捷操作…"}
           />
-          <button type="button" className="icon-button cmdk-close-btn" onClick={onClose} aria-label="关闭检索面板" title="关闭 (ESC)"><X size={15} /></button>
+          <button type="button" className="vlm-btn vlm-btn-icon vlm-btn-ghost cmdk-close-btn" onClick={onClose} aria-label="关闭检索面板" title="关闭 (ESC)"><X size={15} /></button>
         </div>
 
         {snapshot?.project && (
@@ -212,7 +205,6 @@ export function CommandPalette({
             <span>
               卡片与 Lean 作用域：<strong style={{ color: "var(--text-2)" }}>{snapshot.project.title}</strong>
             </span>
-            {!inProjectView && <span className="mono">输入项目名可切换</span>}
           </div>
         )}
 

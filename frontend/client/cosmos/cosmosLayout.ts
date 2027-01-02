@@ -1,15 +1,21 @@
 import { compareProjects, isDebrisCard } from "../domain";
+import { GOLDEN_ANGLE } from "../mathCore";
 import type { ProgressNode, ProjectSummary } from "../schema";
+import { buildCardHierarchy, hashStr, type CardHierarchyPlanet, type CardHierarchyStar } from "../spatial/cardHierarchy";
+
+export { SYNTHETIC_TERMINAL_ID } from "../spatial/cardHierarchy";
 
 export type Vec3 = [number, number, number];
 
-export interface UniverseGalaxy {
-  project: ProjectSummary;
-  center: Vec3;
-  radius: number;
-}
+export const UNIVERSE_ORIGIN_POS: Vec3 = [0, 0, 0];
+export const UNIVERSE_REF_BASIN_SCALE = 6800;
+export const UNIVERSE_ORBIT_SPEED = 0.0022;
+export const GALAXY_PATTERN_SPEED = 0.0052;
+export const SPIRAL_WINDING = 3.25;
 
-export type BodyVisualKind = "blackhole" | "whitehole" | "star" | "planet" | "crystal";
+export interface UniverseGalaxy { orbitR: number; orbitY: number; phase: number; tilt: number; project: ProjectSummary; center: Vec3; radius: number; }
+
+type BodyVisualKind = "blackhole" | "whitehole" | "star" | "planet" | "crystal";
 
 export interface CosmosBody {
   id: string;
@@ -22,9 +28,7 @@ export interface CosmosBody {
   tier: number; // 0 = BH/WH, 1 = star or genesis crystal, 2 = planet, 3 = moon
   orbitR: number;
   orbitY?: number; // cylindrical Y height for coherent-rotation 3D Galactic Bulge & Spiral Disc stars
-  hillR: number; // safe outer radius allocated to this body's children (non-overlapping Hill sphere)
   orbitSpeed: number;
-  inc: number;
   phase: number;
   baseR: number;
   archetype: number; // 0=gas, 1=ringed, 2=terran, 3=glacial, 4=volcanic
@@ -60,19 +64,9 @@ export interface CosmosSpread {
 export const CARD_DAG_NODE_W = 196;
 export const CARD_DAG_NODE_H = 62;
 
-export interface DagNodeLayout {
-  node: ProgressNode;
-  x: number;
-  y: number;
-  col: number;
-  row: number;
-}
+export interface DagNodeLayout { node: ProgressNode; x: number; y: number; col: number; row: number; }
 
-export interface DagEdgeLayout {
-  source: string;
-  target: string;
-  waypoints?: { x: number; y: number }[];
-}
+export interface DagEdgeLayout { source: string; target: string; waypoints?: { x: number; y: number }[]; }
 
 export interface DagLayoutResult {
   nodes: DagNodeLayout[];
@@ -80,15 +74,6 @@ export interface DagLayoutResult {
   edges: DagEdgeLayout[];
   width: number;
   height: number;
-}
-
-export function hashStr(s: string): number {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return h >>> 0;
 }
 
 export function statusToShaderCode(status: string): number {
@@ -138,48 +123,66 @@ export function statusPointRgb(
   return t < 0.68 ? [0.92, 0.96, 1.0] : [0.72, 0.87, 1.0];
 }
 
-export function buildUniverseGalaxies(projects: ProjectSummary[]): UniverseGalaxy[] {
-  if (!projects.length) return [];
-  const ordered = [...projects].sort(compareProjects);
-  const goldenAngle = 2.399963229728653;
-  const raw = ordered.map((project, i) => {
-    const h = hashStr(project.id);
-    let center: Vec3 = [0, 0, 0];
-    if (i > 0) {
-      const r = 3800 * Math.sqrt(i);
-      const ang = i * goldenAngle + ((h % 100) / 100) * 0.4;
-      const y = (((h >>> 8) % 200) / 100 - 1) * 420;
-      center = [Math.cos(ang) * r, y, Math.sin(ang) * r];
-    }
-    const radius = Math.min(1850, Math.max(520, 440 + Math.sqrt(Math.max(1, project.totalCards)) * 38));
-    return {
-      project,
-      center,
-      radius,
-    };
-  });
-
-  if (raw.length > 1) {
-    let sx = 0;
-    let sy = 0;
-    let sz = 0;
-    for (const g of raw) {
-      sx += g.center[0];
-      sy += g.center[1];
-      sz += g.center[2];
-    }
-    const cx = sx / raw.length;
-    const cy = sy / raw.length;
-    const cz = sz / raw.length;
-    for (const g of raw) {
-      g.center = [g.center[0] - cx, g.center[1] - cy, g.center[2] - cz];
-    }
-  }
-  return raw;
+// Same normalized throat as BULK_STRATA_VS, independent of camera fit and project count.
+export function evaluateSpacetimeWellY(r: number, basinScale: number): number {
+  const rn = r / basinScale;
+  return -0.34 * basinScale / Math.hypot(rn / 0.32, 1);
 }
 
-export const SYNTHETIC_TERMINAL_ID = "__NASCENT_TERMINAL__";
-const isDebrisNode = isDebrisCard;
+export function evaluateSpacetimeSlopeAngle(r: number, basinScale: number): number {
+  const x = r / basinScale / 0.32;
+  return Math.atan((0.34 / 0.32) * x / Math.pow(1 + x * x, 1.5));
+}
+
+function orbitAngle(phase: number, simTime: number): number {
+  return phase + (simTime * UNIVERSE_ORBIT_SPEED) % (2 * Math.PI);
+}
+
+export function evaluateUniverseGalaxyCenter(
+  galaxy: Pick<UniverseGalaxy, "orbitR" | "orbitY" | "phase">,
+  simTime: number,
+): Vec3 {
+  const angle = orbitAngle(galaxy.phase, simTime);
+  return [galaxy.orbitR * Math.cos(angle), galaxy.orbitY, galaxy.orbitR * Math.sin(angle)];
+}
+
+// Column-major Rodrigues rotation about the line of nodes in the XZ plane.
+export type GalaxyBasis = [Vec3, Vec3, Vec3];
+export function buildGalaxyOrientationBasis(galaxy: UniverseGalaxy, tiltWeight = 1, simTime = 0): GalaxyBasis {
+  const tilt = galaxy.tilt * tiltWeight;
+  if (tilt < 1e-6) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const angle = orbitAngle(galaxy.phase, simTime);
+  const x = -Math.sin(angle), z = Math.cos(angle);
+  const c = Math.cos(tilt), s = Math.sin(tilt), k = 1 - c;
+  return [[c + x * x * k, z * s, x * z * k], [-z * s, c, x * s], [x * z * k, -x * s, c + z * z * k]];
+}
+
+export function transformLocalToGalaxyWorld([x, y, z]: Vec3, center: Vec3, [a, b, c]: GalaxyBasis): Vec3 {
+  return [center[0] + x * a[0] + y * b[0] + z * c[0], center[1] + x * a[1] + y * b[1] + z * c[1], center[2] + x * a[2] + y * b[2] + z * c[2]];
+}
+
+export function buildUniverseGalaxies(projects: ProjectSummary[]): UniverseGalaxy[] {
+  // Shared angular speed preserves every chord. The shortest chord is on
+  // ring zero (3700 * sqrt(2) > 5200), and radial gaps alone exceed 5200.
+  let ring = 0, slot = 0;
+  return [...projects].sort(compareProjects).map(project => {
+    const slots = 4 * (ring + 1);
+    const index = Math.floor(slot / 2) + (slot % 2) * slots / 2;
+    const orbitR = 3700 + 5400 * ring;
+    const orbit = { orbitR, orbitY: evaluateSpacetimeWellY(orbitR, UNIVERSE_REF_BASIN_SCALE), phase: 2.16 - index * 2 * Math.PI / slots + ring * 0.68 };
+    if (++slot === slots) {
+      ring++;
+      slot = 0;
+    }
+    return {
+      project,
+      ...orbit,
+      center: evaluateUniverseGalaxyCenter(orbit, 0),
+      radius: Math.min(1850, Math.max(520, 440 + Math.sqrt(Math.max(1, project.totalCards)) * 38)),
+      tilt: Math.min(Math.PI / 30, 0.38 * Math.abs(evaluateSpacetimeSlopeAngle(orbitR, UNIVERSE_REF_BASIN_SCALE))),
+    };
+  });
+}
 
 /**
  * Deterministic 3-tier Continuous Galactic Bulge & Balanced Logarithmic Spiral synthesizer
@@ -193,13 +196,7 @@ export function buildGalaxyBodies(
   nodes: ProgressNode[],
   edges: { source: string; target: string }[],
 ): CosmosBody[] {
-  const byId = new Map(nodes.map(n => [n.id, n]));
-  const activeTerminal = nodes.find(
-    n => n.cardKind === "TERMINAL" && n.status !== "canceled" && n.status !== "error",
-  );
-  const genesis = nodes.find(n => n.cardKind === "GENESIS");
-
-  const centerId = activeTerminal ? activeTerminal.id : SYNTHETIC_TERMINAL_ID;
+  const { centerId, activeTerminal, genesis, liveStars, genesisHubs } = buildCardHierarchy(nodes, edges);
   const bodies: CosmosBody[] = [];
 
   // 1. Central Supermassive Black Hole (TERMINAL or Nascent Singularity)
@@ -213,9 +210,7 @@ export function buildGalaxyBodies(
     starId: null,
     tier: 0,
     orbitR: 0,
-    hillR: 0,
     orbitSpeed: 0,
-    inc: 0,
     phase: 0,
     baseR: 4.2,
     archetype: 0,
@@ -225,103 +220,6 @@ export function buildGalaxyBodies(
     statusCode: activeTerminal ? statusToShaderCode(activeTerminal.status) : 3,
   };
   bodies.push(blackHoleBody);
-
-  // Build reverse dependency lookup (dependents) as fallback parent for standalone admin-created cards
-  const dependentsOf = new Map<string, string[]>();
-  for (const e of edges) {
-    if (e.source === e.target) continue;
-    const arr = dependentsOf.get(e.source) || [];
-    arr.push(e.target);
-    dependentsOf.set(e.source, arr);
-  }
-
-  // Resolve parent ID for every non-root card: live cards skip rolled-back/canceled ancestors to attach to their nearest live ancestor
-  const findLiveAncestor = (startId: string | null | undefined, selfId: string): string | null => {
-    let curId = startId;
-    const visited = new Set<string>([selfId]);
-    while (curId && byId.has(curId) && !visited.has(curId)) {
-      visited.add(curId);
-      const anc = byId.get(curId)!;
-      if (!isDebrisNode(anc)) return anc.id;
-      curId = anc.parentCardCode;
-    }
-    return null;
-  };
-
-  const rawParent = new Map<string, string>();
-  for (const n of nodes) {
-    if (n.id === centerId || (genesis && n.id === genesis.id) || isDebrisNode(n)) continue;
-    if (n.cardKind === "MILESTONE") {
-      rawParent.set(n.id, centerId);
-      continue;
-    }
-    const liveAnc = findLiveAncestor(n.parentCardCode, n.id);
-    if (liveAnc) {
-      rawParent.set(n.id, liveAnc);
-    } else if (n.cardKind === "SPEC" && genesis) {
-      rawParent.set(n.id, genesis.id);
-    } else if (n.cardKind === "TERMINAL") {
-      rawParent.set(n.id, centerId);
-    } else {
-      const liveDeps = (dependentsOf.get(n.id) || [])
-        .map(id => byId.get(id))
-        .filter((x): x is ProgressNode => x !== undefined && x.id !== n.id && !isDebrisNode(x));
-      rawParent.set(n.id, liveDeps[0] ? liveDeps[0].id : centerId);
-    }
-  }
-
-  // Break any accidental cycles cleanly so tree walk always terminates at centerId or genesis.id
-  const childrenByParent = new Map<string, ProgressNode[]>();
-  for (const n of nodes) {
-    if (n.id === centerId || (genesis && n.id === genesis.id) || isDebrisNode(n)) continue;
-    let p = rawParent.get(n.id) || centerId;
-    const seen = new Set<string>([n.id]);
-    let cur: string | undefined = p;
-    let cyclic = false;
-    while (cur && cur !== centerId && cur !== genesis?.id) {
-      if (seen.has(cur)) {
-        cyclic = true;
-        break;
-      }
-      seen.add(cur);
-      cur = rawParent.get(cur);
-    }
-    if (cyclic) p = centerId;
-    const list = childrenByParent.get(p) || [];
-    list.push(n);
-    childrenByParent.set(p, list);
-  }
-
-  const sortKids = (arr: ProgressNode[]) =>
-    arr.sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
-
-  const getLiveNonSpecKids = (id: string): ProgressNode[] =>
-    (childrenByParent.get(id) || []).filter(k => k.cardKind !== "SPEC");
-
-  const makeSubtreeHeight = (getKids: (id: string) => ProgressNode[]) => {
-    const memo = new Map<string, number>();
-    const fn = (id: string): number => {
-      const cached = memo.get(id);
-      if (cached !== undefined) return cached;
-      let h = 0;
-      for (const k of getKids(id)) h = Math.max(h, 1 + fn(k.id));
-      memo.set(id, h);
-      return h;
-    };
-    return fn;
-  };
-  const liveSubtreeHeight = makeSubtreeHeight(getLiveNonSpecKids);
-  const allSubtreeHeight = makeSubtreeHeight(id => childrenByParent.get(id) || []);
-
-  const countMemo = new Map<string, number>();
-  const subtreeCount = (id: string): number => {
-    const cached = countMemo.get(id);
-    if (cached !== undefined) return cached;
-    let total = 1;
-    for (const k of childrenByParent.get(id) || []) total += subtreeCount(k.id);
-    countMemo.set(id, total);
-    return total;
-  };
 
   const relaxBodies3D = <T extends { x: number; y: number; z: number }>(
     items: T[],
@@ -360,7 +258,7 @@ export function buildGalaxyBodies(
         const minXZ = opts.coreXZ(p);
         const rxz = Math.hypot(p.x, p.z);
         if (rxz < minXZ) {
-          if (rxz < 0.001) { p.x = Math.cos(i * goldenAngle) * minXZ; p.z = Math.sin(i * goldenAngle) * minXZ; }
+          if (rxz < 0.001) { p.x = Math.cos(i * GOLDEN_ANGLE) * minXZ; p.z = Math.sin(i * GOLDEN_ANGLE) * minXZ; }
           else { const sc = minXZ / rxz; p.x *= sc; p.z *= sc; }
           if (opts.coreSetsOverlap) anyOverlap = true;
         }
@@ -374,105 +272,26 @@ export function buildGalaxyBodies(
     }
   };
 
-  interface StarEntry {
-    node: ProgressNode;
-    armIdx: number;
-    hop: number;
-    isCrystal: boolean;
-    subtreeSize: number;
-    planetKids: ProgressNode[];
-  }
-
-  // Expand deep / wide split hubs under centerId into Primary & Companion Sector Stars / SPEC Hubs (strictly max 3 tiers)
-  const centerMainline = [...(childrenByParent.get(centerId) || [])];
-  sortKids(centerMainline);
-
-  const armCount = Math.max(1, centerMainline.length);
-  const starQueue: StarEntry[] = [];
-  const starEntries: StarEntry[] = [];
-
-  centerMainline.forEach((k, idx) => {
-    const entry: StarEntry = {
-      node: k,
-      armIdx: idx,
-      hop: 0,
-      isCrystal: k.cardKind === "SPEC",
-      subtreeSize: subtreeCount(k.id),
-      planetKids: [],
-    };
-    starQueue.push(entry);
-    starEntries.push(entry);
-  });
-
-  while (starQueue.length > 0) {
-    const cur = starQueue.shift()!;
-    const mainlineKids = [...(childrenByParent.get(cur.node.id) || [])];
-    if (!mainlineKids.length) continue;
-    sortKids(mainlineKids);
-
-    let promotedIdx = 0;
-    for (const v of mainlineKids) {
-      const promoteNonSpec = !cur.isCrystal && v.cardKind !== "SPEC";
-      const shouldPromote = promoteNonSpec
-        ? (() => {
-            const hVal = liveSubtreeHeight(v.id);
-            const vLiveKidsCount = getLiveNonSpecKids(v.id).length;
-            return hVal >= 2 || (hVal === 1 && (vLiveKidsCount >= 3 || mainlineKids.length >= 5));
-          })()
-        : (() => {
-            const hAll = allSubtreeHeight(v.id);
-            const vKidsCount = (childrenByParent.get(v.id) || []).length;
-            return hAll >= 2 || (hAll === 1 && (vKidsCount >= 3 || mainlineKids.length >= 5));
-          })();
-
-      if (shouldPromote) {
-        const nextArmIdx =
-          cur.hop <= 1 ? (cur.armIdx + promotedIdx++) % Math.max(1, armCount) : cur.armIdx;
-        const promoted: StarEntry = {
-          node: v,
-          armIdx: nextArmIdx,
-          hop: cur.hop + 1,
-          isCrystal: v.cardKind === "SPEC",
-          subtreeSize: subtreeCount(v.id),
-          planetKids: [],
-        };
-        starQueue.push(promoted);
-        starEntries.push(promoted);
-        continue;
-      }
-      cur.planetKids.push(v);
-    }
-  }
-
   // Place all Tier-1 Stars via Power-Law Stellar Classes + Compact 3D Core Bulge + 2-Arm Grand-Design Whirlpool Spiral
-  const GALAXY_PATTERN_SPEED = 0.0052;
-  const goldenAngle = 2.399963229728653;
 
   // Bottom-up exact geometric footprint synthesizer for any Tier-1 parent's Tier-2 planets & Tier-3 moons
   const buildSubtreeBodies = (
     parent: CosmosBody,
-    directPlanetKids: ProgressNode[],
+    directPlanetKids: CardHierarchyPlanet[],
     isCrystalParent: boolean,
   ): { planets: CosmosBody[]; moons: CosmosBody[]; systemR: number } => {
     const parentExtent = isCrystalParent
       ? bodyVisualExtent(parent.baseR, "crystal", 2, true)
       : parent.baseR * 2.55;
     if (!directPlanetKids.length) {
-      parent.hillR = Math.max(parent.hillR, parentExtent * 1.15);
       return { planets: [], moons: [], systemR: parentExtent };
     }
 
-    const orderedKids = [...directPlanetKids];
-    sortKids(orderedKids);
     const isSg = Boolean(parent.isSupergiant);
 
-    interface PreparedPlanet {
-      body: CosmosBody;
-      moons: CosmosBody[];
-      footprint: number;
-    }
+    interface PreparedPlanet { body: CosmosBody; moons: CosmosBody[]; footprint: number; }
 
-    const prepared: PreparedPlanet[] = orderedKids.map((k, idx) => {
+    const prepared: PreparedPlanet[] = directPlanetKids.map(({ node: k, baseR, moons: mainMoons }, idx) => {
       const h = hashStr(k.id);
       const seed = ((h % 9973) + 1) / 9973;
       const archetype = k.status === "error" ? 4 : [2, 1, 0, 3, 2, 1][h % 6];
@@ -483,40 +302,17 @@ export function buildGalaxyBodies(
           (archetype === 1 || k.status === "error") &&
           k.status !== "blocked");
       const ringStyle: 0 | 1 | 2 = visualKind === "crystal" ? 1 : hasRing ? 1 : 0;
-      const baseR = isCrystalParent
-        ? Math.max(0.08, parent.baseR * (0.18 + (h % 6) * 0.008))
-        : parent.baseR * (0.072 + (h % 8) * 0.005);
-
-      // Collect & flatten any remaining descendants under this Tier-2 body into Tier-3 moons
-      const directMoons = [...(childrenByParent.get(k.id) || [])];
-      const mainMoons: ProgressNode[] = [];
-      if (directMoons.length > 0) {
-        sortKids(directMoons);
-        const walkQueue: ProgressNode[] = [...directMoons];
-        while (walkQueue.length > 0) {
-          const cur = walkQueue.shift()!;
-          mainMoons.push(cur);
-          const deeper = childrenByParent.get(cur.id) || [];
-          if (deeper.length > 0) {
-            const sortedDeeper = [...deeper];
-            sortKids(sortedDeeper);
-            for (const d of sortedDeeper) walkQueue.push(d);
-          }
-        }
-      }
-
       const moonBodies: CosmosBody[] = [];
       const parentClear = (hasRing ? 2.95 : 2.55) * baseR;
       const gapM = Math.max(0.10, baseR * 0.62);
       let prevMoonOrbit = 0;
       let prevMoonVis = 0;
 
-      mainMoons.forEach((m, mIdx) => {
+      mainMoons.forEach(({ node: m, baseR: mBaseR }, mIdx) => {
         const hm = hashStr(m.id);
         const mSeed = ((hm % 9973) + 1) / 9973;
         const mArch = m.status === "error" ? 4 : [3, 0, 2, 3][hm % 4];
         const mKind: BodyVisualKind = m.cardKind === "SPEC" ? "crystal" : "planet";
-        const mBaseR = Math.max(0.025, baseR * (0.20 + (hm % 5) * 0.014));
         const mVis = bodyVisualExtent(mBaseR, mKind, 0, false);
 
         const mOrbitR =
@@ -539,10 +335,8 @@ export function buildGalaxyBodies(
           starId: parent.starId,
           tier: 3,
           orbitR: mOrbitR,
-          hillR: mBaseR * 2.5,
           orbitSpeed: 0.055 / Math.pow(1 + mIdx * 0.35, 0.72),
-          inc: (((hm >> 5) % 100) / 100 - 0.5) * 0.25,
-          phase: mIdx * goldenAngle + ((hm >> 11) % 100) * 0.05,
+          phase: mIdx * GOLDEN_ANGLE + ((hm >> 11) % 100) * 0.05,
           baseR: mBaseR,
           archetype: mArch,
           hasRing: false,
@@ -557,7 +351,6 @@ export function buildGalaxyBodies(
         moonBodies.length > 0
           ? Math.max(ownExtent, prevMoonOrbit + prevMoonVis + gapM * 0.5)
           : ownExtent;
-      const hillR = Math.max(baseR * 5.2, footprint * 1.08);
 
       const planetBody: CosmosBody = {
         id: k.id,
@@ -569,10 +362,8 @@ export function buildGalaxyBodies(
         starId: parent.starId,
         tier: 2,
         orbitR: 0,
-        hillR,
         orbitSpeed: 0.030 / Math.pow(1 + idx * 0.35, 0.72),
-        inc: (((h >> 5) % 100) / 100 - 0.5) * 0.18,
-        phase: idx * goldenAngle + ((h >> 11) % 100) * 0.03,
+        phase: idx * GOLDEN_ANGLE + ((h >> 11) % 100) * 0.03,
         baseR,
         archetype,
         hasRing,
@@ -630,63 +421,17 @@ export function buildGalaxyBodies(
 
     const lastIdx = prepared.length - 1;
     const systemR = Math.max(parentExtent, finalOrbits[lastIdx]! + prepared[lastIdx]!.footprint + gapP);
-    parent.hillR = Math.max(parent.hillR, systemR * 1.06);
     return { planets, moons, systemR };
   };
 
-  const liveStars = [...starEntries].sort(
-    (a, b) => a.hop - b.hop || b.node.priority - a.node.priority || a.node.id.localeCompare(b.node.id),
-  );
-
-  // Identify Supergiant Beacon Stars (top primary chapters + top major deep hubs, capped at 12)
-  const supergiantSet = new Set<string>();
-  const primaryNonCrystal = liveStars
-    .filter(s => s.hop === 0 && !s.isCrystal)
-    .sort((a, b) => b.subtreeSize - a.subtreeSize || b.node.priority - a.node.priority || a.node.id.localeCompare(b.node.id));
-  const primarySuperLimit = Math.min(6, Math.max(3, Math.ceil(centerMainline.length * 0.55)));
-  for (let i = 0; i < Math.min(primarySuperLimit, primaryNonCrystal.length); i++) {
-    supergiantSet.add(primaryNonCrystal[i]!.node.id);
-  }
-  const deepMajors = liveStars
-    .filter(s => s.hop >= 1 && !s.isCrystal && s.subtreeSize >= 28 && !supergiantSet.has(s.node.id))
-    .sort((a, b) => b.subtreeSize - a.subtreeSize || a.node.id.localeCompare(b.node.id));
-  const usedDeepRoots = new Set<string>();
-  for (const dm of deepMajors) {
-    if (supergiantSet.size >= 12) break;
-    const rootKey = dm.node.id.slice(0, 3);
-    if (usedDeepRoots.has(rootKey)) continue;
-    usedDeepRoots.add(rootKey);
-    supergiantSet.add(dm.node.id);
-  }
-  if (supergiantSet.size < 9) {
-    for (const dm of deepMajors) {
-      if (supergiantSet.size >= 11) break;
-      supergiantSet.add(dm.node.id);
-    }
-  }
-
   // Pre-build Tier-1 stars/crystals and their exact bottom-up Tier-2/Tier-3 systems so 3D repulsion uses true footprints
-  interface PrebuiltStar {
-    entry: StarEntry;
-    body: CosmosBody;
-    planets: CosmosBody[];
-    moons: CosmosBody[];
-    systemR: number;
-    clearR: number;
-  }
+  interface PrebuiltStar { entry: CardHierarchyStar; body: CosmosBody; planets: CosmosBody[]; moons: CosmosBody[]; systemR: number; clearR: number; }
 
   const prebuiltStars = new Map<string, PrebuiltStar>();
   for (const s of liveStars) {
     const h = hashStr(s.node.id);
     const seed = ((h % 9973) + 1) / 9973;
-    const isSupergiant = !s.isCrystal && supergiantSet.has(s.node.id);
-    const baseR = s.isCrystal
-      ? 1.05 + Math.min(0.65, Math.log10(Math.max(1, s.subtreeSize)) * 0.40) + (h % 9) * 0.03
-      : isSupergiant
-        ? 5.4 + Math.min(2.2, Math.log10(Math.max(10, s.subtreeSize)) * 0.9)
-        : s.hop <= 2 || s.subtreeSize >= 18
-          ? 3.3 + (h % 8) * 0.09
-          : 2.05 + (h % 7) * 0.07;
+    const { isSupergiant, baseR } = s;
     const body: CosmosBody = {
       id: s.node.id,
       node: s.node,
@@ -698,9 +443,7 @@ export function buildGalaxyBodies(
       tier: 1,
       orbitR: 0,
       orbitY: 0,
-      hillR: isSupergiant ? 38 : 26,
       orbitSpeed: GALAXY_PATTERN_SPEED,
-      inc: 0,
       phase: 0,
       baseR,
       archetype: s.node.status === "error" ? 4 : 0,
@@ -727,7 +470,6 @@ export function buildGalaxyBodies(
     });
   }
 
-  const SPIRAL_WINDING = 3.25;
   let spiralArmMinR = 185;
   let spiralDiscMaxR = 520;
   const N = liveStars.length;
@@ -738,24 +480,18 @@ export function buildGalaxyBodies(
       const pre = prebuiltStars.get(entry.node.id)!;
       const h = hashStr(entry.node.id);
       const r = 128 + idx * 38;
-      const theta = idx * goldenAngle;
+      const theta = idx * GOLDEN_ANGLE;
       const y = (((h >>> 5) % 200) / 100 - 1.0) * 18;
-      placedLive.push({
-        pre,
-        x: Math.cos(theta) * r,
-        y,
-        z: Math.sin(theta) * r,
-        clearR: pre.clearR,
-      });
+      placedLive.push({ pre, x: Math.cos(theta) * r, y, z: Math.sin(theta) * r, clearR: pre.clearR });
     });
   } else {
     const targetBulge = Math.min(Math.max(8, Math.round(N * 0.26)), 72);
-    const bulgeStars: StarEntry[] = [];
-    const rawArmStars: StarEntry[] = [];
+    const bulgeStars: CardHierarchyStar[] = [];
+    const rawArmStars: CardHierarchyStar[] = [];
     let bulgeSgCount = 0;
     for (let i = 0; i < N; i++) {
       const st = liveStars[i]!;
-      const isSg = supergiantSet.has(st.node.id);
+      const isSg = st.isSupergiant;
       if (isSg && bulgeSgCount >= 2) {
         rawArmStars.push(st);
       } else if (bulgeStars.length < targetBulge) {
@@ -773,25 +509,14 @@ export function buildGalaxyBodies(
       const h = hashStr(entry.node.id);
       const u = (idx + 0.5) / Math.max(1, bulgeStars.length);
       const r = 110 + (bulgeMaxR - 110) * Math.pow(u, 0.68);
-      const theta = idx * goldenAngle + (((h % 100) / 100) - 0.5) * 0.24;
+      const theta = idx * GOLDEN_ANGLE + (((h % 100) / 100) - 0.5) * 0.24;
       const y = ((((h >>> 5) % 200) / 100) - 1.0) * (56 * (1 - 0.55 * u));
-      placedLive.push({
-        pre,
-        x: Math.cos(theta) * r,
-        y,
-        z: Math.sin(theta) * r,
-        clearR: pre.clearR,
-      });
+      placedLive.push({ pre, x: Math.cos(theta) * r, y, z: Math.sin(theta) * r, clearR: pre.clearR });
     }
 
     // 2-Arm Grand-Design Whirlpool Spiral (180° centrosymmetric -> full-wrap arms, feathered trailing spurs & wide dark inter-arm lanes)
-    rawArmStars.sort(
-      (a, b) =>
-        a.armIdx - b.armIdx ||
-        a.hop - b.hop ||
-        a.node.id.localeCompare(b.node.id),
-    );
-    const arms: [StarEntry[], StarEntry[]] = [[], []];
+    rawArmStars.sort((a, b) => a.armIdx - b.armIdx || a.hop - b.hop || a.node.id.localeCompare(b.node.id));
+    const arms: [CardHierarchyStar[], CardHierarchyStar[]] = [[], []];
     rawArmStars.forEach((entry, idx) => {
       arms[Math.floor(idx / 2) % 2]!.push(entry);
     });
@@ -804,25 +529,17 @@ export function buildGalaxyBodies(
     for (let a = 0; a < 2; a++) {
       const bucket = arms[a]!;
       const armSg = bucket
-        .filter(e => supergiantSet.has(e.node.id))
+        .filter(e => e.isSupergiant)
         .sort((x, y) => y.subtreeSize - x.subtreeSize || x.node.id.localeCompare(y.node.id));
       const armReg = bucket
-        .filter(e => !supergiantSet.has(e.node.id))
-        .sort(
-          (x, y) =>
-            x.hop - y.hop ||
-            y.subtreeSize - x.subtreeSize ||
-            x.node.id.localeCompare(y.node.id),
-        );
+        .filter(e => !e.isSupergiant)
+        .sort((x, y) => x.hop - y.hop || y.subtreeSize - x.subtreeSize || x.node.id.localeCompare(y.node.id));
 
       // Distribute Supergiant beacons evenly along spiral spine stations (s in [0.14, 0.76])
-      const orderedBucket: StarEntry[] = [];
-      const sgSlots = new Map<number, StarEntry[]>();
+      const orderedBucket: CardHierarchyStar[] = [];
+      const sgSlots = new Map<number, CardHierarchyStar[]>();
       for (let k = 0; k < armSg.length; k++) {
-        const targetIdx = Math.min(
-          armReg.length,
-          Math.round(((k + 0.7) / Math.max(1, armSg.length + 0.4)) * armReg.length * 0.82),
-        );
+        const targetIdx = Math.min(armReg.length, Math.round(((k + 0.7) / Math.max(1, armSg.length + 0.4)) * armReg.length * 0.82));
         const list = sgSlots.get(targetIdx) || [];
         list.push(armSg[k]!);
         sgSlots.set(targetIdx, list);
@@ -843,7 +560,7 @@ export function buildGalaxyBodies(
         const s = (j + 0.5) / M;
         const rBase = armMinR + (discMaxR - armMinR) * Math.pow(s, 1.06);
         const twist = SPIRAL_WINDING * Math.log(Math.max(1.001, rBase / armMinR));
-        const isSg = supergiantSet.has(entry.node.id);
+        const isSg = entry.isSupergiant;
         const bell = ((h % 100) + ((h >>> 7) % 100)) / 100 - 1.0;
         const isSpur = !isSg && j % 4 === 3;
         const angSpread = isSg ? 0.08 : 0.19 + 0.07 * s;
@@ -852,13 +569,7 @@ export function buildGalaxyBodies(
         const r = Math.max(112, rBase + radJitter);
         const theta = a * Math.PI + twist + bell * angSpread + spurOffset;
         const y = ((((h >>> 5) % 200) / 100) - 1.0) * (24 * (1 - 0.62 * s));
-        placedLive.push({
-          pre,
-          x: Math.cos(theta) * r,
-          y,
-          z: Math.sin(theta) * r,
-          clearR: pre.clearR,
-        });
+        placedLive.push({ pre, x: Math.cos(theta) * r, y, z: Math.sin(theta) * r, clearR: pre.clearR });
       }
     }
   }
@@ -895,68 +606,12 @@ export function buildGalaxyBodies(
   // 2. Co-Rotating Spiral-Tip White Hole Fountainhead (GENESIS) with collision-free 3D SPEC Sanctum Constellation
   const genesisChildBodies: CosmosBody[] = [];
   if (genesis) {
-    interface GenEntry {
-      node: ProgressNode;
-      hop: number;
-      subtreeSize: number;
-      planetKids: ProgressNode[];
-    }
-    const genDirect = [...(childrenByParent.get(genesis.id) || [])];
-    sortKids(genDirect);
-    const genQueue: GenEntry[] = [];
-    const genEntries: GenEntry[] = [];
-    for (const k of genDirect) {
-      const entry: GenEntry = {
-        node: k,
-        hop: 0,
-        subtreeSize: subtreeCount(k.id),
-        planetKids: [],
-      };
-      genQueue.push(entry);
-      genEntries.push(entry);
-    }
+    interface PlacedGen { body: CosmosBody; planets: CosmosBody[]; moons: CosmosBody[]; systemR: number; x: number; y: number; z: number; }
 
-    while (genQueue.length > 0) {
-      const cur = genQueue.shift()!;
-      const kids = [...(childrenByParent.get(cur.node.id) || [])];
-      if (!kids.length) continue;
-      sortKids(kids);
-      for (const v of kids) {
-        const hAll = allSubtreeHeight(v.id);
-        const vKidsCount = (childrenByParent.get(v.id) || []).length;
-        if (hAll >= 2 || (hAll === 1 && (vKidsCount >= 3 || kids.length >= 5))) {
-          const promoted: GenEntry = {
-            node: v,
-            hop: cur.hop + 1,
-            subtreeSize: subtreeCount(v.id),
-            planetKids: [],
-          };
-          genQueue.push(promoted);
-          genEntries.push(promoted);
-        } else {
-          cur.planetKids.push(v);
-        }
-      }
-    }
-
-    interface PlacedGen {
-      body: CosmosBody;
-      planets: CosmosBody[];
-      moons: CosmosBody[];
-      systemR: number;
-      x: number;
-      y: number;
-      z: number;
-    }
-
-    const placedGen: PlacedGen[] = genEntries.map((entry, idx) => {
-      const k = entry.node;
+    const placedGen: PlacedGen[] = genesisHubs.map((entry, idx) => {
+      const { node: k, baseR } = entry;
       const h = hashStr(k.id);
       const seed = ((h % 9973) + 1) / 9973;
-      const baseR =
-        0.88 +
-        Math.min(0.55, Math.log10(Math.max(1, entry.subtreeSize)) * 0.35) +
-        (h % 7) * 0.03;
       const body: CosmosBody = {
         id: k.id,
         node: k,
@@ -968,9 +623,7 @@ export function buildGalaxyBodies(
         tier: 1,
         orbitR: 0,
         orbitY: 0,
-        hillR: 8.5,
         orbitSpeed: 0.012,
-        inc: 0,
         phase: 0,
         baseR,
         archetype: k.status === "error" ? 4 : 0,
@@ -982,17 +635,9 @@ export function buildGalaxyBodies(
       };
       const sub = buildSubtreeBodies(body, entry.planetKids, true);
       const initR = Math.max(20, 4.6 * 3.2 + sub.systemR + 4.0) + Math.sqrt(idx) * 14.0;
-      const theta = idx * goldenAngle + ((h >>> 11) % 100) * 0.02;
+      const theta = idx * GOLDEN_ANGLE + ((h >>> 11) % 100) * 0.02;
       const initY = ((((h >>> 5) % 200) / 100) - 1.0) * (10.0 + Math.sqrt(idx) * 4.5);
-      return {
-        body,
-        planets: sub.planets,
-        moons: sub.moons,
-        systemR: sub.systemR,
-        x: Math.cos(theta) * initR,
-        y: initY,
-        z: Math.sin(theta) * initR,
-      };
+      return { body, planets: sub.planets, moons: sub.moons, systemR: sub.systemR, x: Math.cos(theta) * initR, y: initY, z: Math.sin(theta) * initR };
     });
 
     // Deterministic 3D repulsion relaxation inside the co-rotating GENESIS SPEC constellation
@@ -1047,9 +692,7 @@ export function buildGalaxyBodies(
       tier: 0,
       orbitR: armTipR,
       orbitY: 16,
-      hillR: Math.max(96, maxGenConstellationR * 1.08),
       orbitSpeed: GALAXY_PATTERN_SPEED,
-      inc: 0,
       phase: armTipAng,
       baseR: 4.6,
       archetype: 0,
@@ -1112,13 +755,7 @@ export function evaluateWorldPositions(
     const ang = b.phase + simTime * b.orbitSpeed;
     const ox = Math.cos(ang) * effR;
     const oz = Math.sin(ang) * effR;
-    if (b.orbitY !== undefined) {
-      pos.set(b.id, [pPos[0] + ox, pPos[1] + b.orbitY, pPos[2] + oz]);
-    } else {
-      const oy = Math.sin(ang) * Math.sin(b.inc) * effR;
-      const ozTilted = oz * Math.cos(b.inc);
-      pos.set(b.id, [pPos[0] + ox, pPos[1] + oy, pPos[2] + ozTilted]);
-    }
+    pos.set(b.id, [pPos[0] + ox, pPos[1] + (b.orbitY ?? 0), pPos[2] + oz]);
   }
   return pos;
 }
@@ -1133,7 +770,7 @@ export function buildCardDagLayout(
   showDebris: boolean,
 ): DagLayoutResult {
   const padX = 64, padY = 64, COMP_GAP_X = 152, COMP_GAP_Y = 128;
-  const filtered = nodes.filter(n => showDebris || (n.status !== "canceled" && !(n.status === "error" && n.splitRolledBack)));
+  const filtered = nodes.filter(n => showDebris || !isDebrisCard(n));
   if (!filtered.length) return { nodes: [], byId: new Map(), edges: [], width: 760, height: 420 };
 
   const byNode = new Map(filtered.map(n => [n.id, n]));

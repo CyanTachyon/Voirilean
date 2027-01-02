@@ -1,10 +1,7 @@
 export interface ApiResponse<T> { code: number; subStatus: number; message: string; data: T; }
 export interface Slice<T> { totalSize: number; begin: number; count: number; list: T[]; }
 
-export interface UserMcpProfile {
-  mcpUrl: string;
-  secretUrl: string;
-}
+export interface UserMcpProfile { mcpUrl: string; secretUrl: string; }
 
 export interface UserProfile {
   id: number;
@@ -50,12 +47,7 @@ export interface McpServerConfig {
   timeoutSeconds: number;
 }
 
-export interface TestMcpServerResponse {
-  ok: boolean;
-  latencyMs: number;
-  tools: Array<{ name: string; description?: string }>;
-  error?: string | null;
-}
+export interface TestMcpServerResponse { ok: boolean; latencyMs: number; tools: Array<{ name: string; description?: string }>; error?: string | null; }
 
 export interface AdminSystemSettings {
   auth: { inviteCodeEnabled: boolean; inviteCode: string; inviteCodes: string[]; tokenValidityDays: number; publicDashboardRead: boolean; allowSelfRegister: boolean };
@@ -95,11 +87,7 @@ export interface ProjectPolicyConfig {
   requireCardNotes: boolean;
 }
 
-export interface ProjectDependencyBrief {
-  dependsOnProjectId: string;
-  dependsOnModuleRoot: string;
-  pinnedLeanRevisionSeq: number;
-}
+export interface ProjectDependencyBrief { dependsOnProjectId: string; dependsOnModuleRoot: string; pinnedLeanRevisionSeq: number; }
 
 export interface ProjectDependencyView {
   dependsOnProjectId: string;
@@ -155,11 +143,7 @@ export interface ProjectDependenciesResponse {
   requests: ProjectDependencyRequestView[];
 }
 
-export interface SnapshotProject {
-  id: string;
-  title: string;
-  pendingDependencyRequests?: number;
-}
+export interface SnapshotProject { id: string; title: string; pendingDependencyRequests?: number; }
 
 export interface ProjectCodeStats {
   leanFiles: number;
@@ -222,18 +206,9 @@ export interface ProjectSummary {
   createdAt?: string;
 }
 
-export interface ProjectAdminMemberView {
-  userId: number;
-  username: string;
-  displayName: string;
-  grantedByUsername?: string | null;
-  createdAt?: string | null;
-}
+export interface ProjectAdminMemberView { userId: number; username: string; displayName: string; grantedByUsername?: string | null; createdAt?: string | null; }
 
-export interface ProjectAdminListResponse {
-  admins: ProjectAdminMemberView[];
-  globalAdmins: ProjectAdminMemberView[];
-}
+export interface ProjectAdminListResponse { admins: ProjectAdminMemberView[]; globalAdmins: ProjectAdminMemberView[]; }
 
 export interface ProjectListResponse { projects: ProjectSummary[]; }
 export interface DocsFileEntry { path: string; name: string; type: "FILE" | "DIRECTORY"; size: number; }
@@ -247,13 +222,7 @@ export type NodeStatus =
 export type CardKind = "GENESIS" | "TERMINAL" | "MILESTONE" | "SPEC" | "PROOF" | "MAINTENANCE";
 export type JobKind = "LEAN" | "CHECK" | "ACCEPTANCE" | "REBUILD" | "SPLIT_TYPECHECK" | "TERMINAL_TYPECHECK" | "REFUTATION_CHECK";
 
-export interface LeanDeclaration {
-  name: string;
-  shortName: string;
-  kind: string;
-  signature: string;
-  line: number;
-}
+export interface LeanDeclaration { name: string; shortName: string; kind: string; signature: string; line: number; }
 
 export interface LeanModule {
   id: string;
@@ -289,12 +258,7 @@ export interface CardApprovalContext {
   genesisReview?: string | null;
 }
 
-export interface PanelCardRef {
-  code: string;
-  title: string;
-  kind: CardKind;
-  status: NodeStatus;
-}
+export interface PanelCardRef { code: string; title: string; kind: CardKind; status: NodeStatus; }
 
 export interface CardGiveUpStats {
   totalSessions: number;
@@ -376,11 +340,7 @@ export interface JobAttemptRecord extends JobExecutionFields {
   steps: JobStepRecord[];
 }
 
-export interface PanelJobDetailResponse {
-  job: OpsJobRow;
-  targetPaths: string[];
-  attempts: JobAttemptRecord[];
-}
+export interface PanelJobDetailResponse { job: OpsJobRow; targetPaths: string[]; attempts: JobAttemptRecord[]; }
 
 export interface JobLogSlice {
   jobId: string;
@@ -401,6 +361,7 @@ export interface JobProgressSseEvent {
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
+  activeStepStartedAt?: number | null;
   steps: JobStepRecord[];
   hasNewLog: boolean;
 }
@@ -432,12 +393,7 @@ export interface PanelCardDetailResponse {
   feedbacks: CardFeedbackView[];
 }
 
-export interface AdminMarkCardStatusResponse {
-  id: string;
-  code: string;
-  status: string;
-  affectedCardCodes: string[];
-}
+export interface AdminMarkCardStatusResponse { id: string; code: string; status: string; affectedCardCodes: string[]; }
 
 export interface ProgressNode {
   id: string;
@@ -485,15 +441,7 @@ export interface Snapshot {
   codeStats: ProjectCodeStats;
 }
 
-export interface ProjectDocument {
-  path: string;
-  kind: "lean" | "tex" | "markdown" | "json";
-  content: string;
-}
-
-export interface ModuleSearchResponse {
-  ids: string[];
-}
+export interface ProjectDocument { path: string; kind: "lean" | "tex" | "markdown" | "json"; content: string; }
 
 export interface OpsJobRow extends JobExecutionFields {
   id: string;
@@ -514,6 +462,7 @@ export interface OpsJobRow extends JobExecutionFields {
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
+  activeStepStartedAt?: number | null;
   agentRunId?: string | null;
   agentModel?: string | null;
 }
@@ -538,29 +487,15 @@ export interface OperationsSnapshot {
   claims: ActiveClaimRow[];
   readyCards: ReadyCardRow[];
   finishedJobsCount: number;
+  recentSessionOutcomes?: Record<string, string>;
+  recentJobOutcomes?: Record<string, string>;
 }
 
-export interface MonitorPoint {
-  t?: number | null;
-  cpu?: number | null;
-  memory?: number | null;
-  disk?: number | null;
-  rx?: number | null;
-  tx?: number | null;
-}
-export interface MonitorNetworkTotals {
-  rxBytes: number;
-  txBytes: number;
-}
+export interface MonitorPoint { t?: number | null; cpu?: number | null; memory?: number | null; disk?: number | null; rx?: number | null; tx?: number | null; }
+export interface MonitorNetworkTotals { rxBytes: number; txBytes: number; }
 export interface MonitorCapacity { cpus: number; memoryTotal: number; memoryAvailable: number; diskUsed: number; diskTotal: number; }
 
-export interface MonitorActiveJob {
-  id: string;
-  projectId: string;
-  cardCode: string;
-  kind: JobKind;
-  phase: string;
-}
+export interface MonitorActiveJob { id: string; projectId: string; cardCode: string; kind: JobKind; phase: string; }
 
 export interface WorkerCapacityConfig {
   memoryFraction: number;
@@ -711,10 +646,7 @@ export interface ComputeLeaderboardEntry {
   sandboxDurationMs: number;
   totalDurationMs: number;
 }
-export interface ComputeLeaderboardResponse {
-  generatedAt: string;
-  entries: ComputeLeaderboardEntry[];
-}
+export interface ComputeLeaderboardResponse { generatedAt: string; entries: ComputeLeaderboardEntry[]; }
 
 export interface GitRemoteConfig {
   name: string;
@@ -727,18 +659,8 @@ export interface GitRemoteConfig {
   forcePush: boolean;
   enabled: boolean;
 }
-export interface ProjectGitConfig {
-  enabled: boolean;
-  branch: string;
-  systemUserName: string;
-  systemUserEmail: string;
-  remotes: GitRemoteConfig[];
-}
-export interface GitRemotePushState {
-  lastPushedCommitSha?: string | null;
-  lastPushedAt?: string | null;
-  lastError?: string | null;
-}
+export interface ProjectGitConfig { enabled: boolean; branch: string; systemUserName: string; systemUserEmail: string; remotes: GitRemoteConfig[]; }
+export interface GitRemotePushState { lastPushedCommitSha?: string | null; lastPushedAt?: string | null; lastError?: string | null; }
 export interface ProjectGitState {
   lastCommittedRevisionSeq: number;
   lastCommitSha?: string | null;
@@ -746,22 +668,12 @@ export interface ProjectGitState {
   lastCommitError?: string | null;
   remoteStates: Record<string, GitRemotePushState>;
 }
-export interface ProjectGitView {
-  config: ProjectGitConfig;
-  state: ProjectGitState;
-}
+export interface ProjectGitView { config: ProjectGitConfig; state: ProjectGitState; }
 
 export type LlmAuthType = "API_KEY" | "OAUTH";
 export type AgentRunStatus = "QUEUED" | "STARTING" | "RUNNING" | "WAITING" | "COMPLETED" | "STOPPED" | "FAILED";
 
-export interface CatalogModelInfo {
-  id: string;
-  name: string;
-  reasoning: boolean;
-  vision: boolean;
-  contextWindow: number;
-  thinkingLevels: string[];
-}
+export interface CatalogModelInfo { id: string; name: string; reasoning: boolean; vision: boolean; contextWindow: number; thinkingLevels: string[]; }
 
 export interface CatalogProviderView {
   id: string;
@@ -790,13 +702,7 @@ export interface OAuthFlowStatusView {
   profile?: UserLlmProfileView | null;
 }
 
-export interface AgentSandboxSnapshot {
-  enabled: boolean;
-  backend: string;
-  maxSlots: number;
-  activeSandboxIds: string[];
-  imageReady: boolean;
-}
+export interface AgentSandboxSnapshot { enabled: boolean; backend: string; maxSlots: number; activeSandboxIds: string[]; imageReady: boolean; }
 
 export interface UserLlmProfileView {
   id: string;
@@ -810,12 +716,7 @@ export interface UserLlmProfileView {
   updatedAt: string;
 }
 
-export interface TestLlmProfileResponse {
-  ok: boolean;
-  latencyMs: number;
-  replyPreview?: string | null;
-  error?: string | null;
-}
+export interface TestLlmProfileResponse { ok: boolean; latencyMs: number; replyPreview?: string | null; error?: string | null; }
 
 export interface AgentSandboxNodeView {
   id: string;

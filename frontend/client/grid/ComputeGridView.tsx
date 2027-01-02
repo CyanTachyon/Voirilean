@@ -1,34 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
-import {
-  Cpu,
-  Download,
-  DownloadCloud,
-  Eye,
-  EyeOff,
-  Monitor,
-  RefreshCw,
-  Settings2,
-  Trash2,
-  User,
-} from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { ArrowUpRight, Check, ChevronDown, Cpu, DownloadCloud, Eye, EyeOff, Monitor, RefreshCw, Settings2, Trash2, User } from "lucide-react";
 import { apiFetch } from "../api";
 import { confirmDialog } from "../DialogHost";
-import { toast } from "../ToastHost";
 import { JOB_PHASE_LABELS, jobKindShortLabel } from "../domain";
-import { clockTime, errorMessage, formatBytes, formatSandboxMemMb } from "../format";
-import { SkeletonLines, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
-import { useKeyedAction } from "../hooks";
+import { clockTime, compactSpan, formatBytes, formatSandboxMemMb } from "../format";
+import { SkeletonLines, VlCheckbox, VlSelect } from "../FormControls";
+import { useKeyedAction, usePopoverDismiss } from "../hooks";
 import { Modal } from "../Modal";
 import { replaceQueryParams } from "../navigation";
-import type {
-  MonitorNode,
-  MonitorPoint,
-  MonitorSnapshot,
-  ProjectSummary,
-  UserProfile,
-  WorkerCapacityConfig,
-} from "../schema";
+import type { MonitorNode, MonitorPoint, MonitorSnapshot, ProjectSummary, UserProfile, WorkerCapacityConfig } from "../schema";
 import { useSseResource } from "../useSseEvents";
+import "./computeGrid.css";
 
 const GRID_EVENTS = ["jobs_changed", "workers_changed"] as const;
 
@@ -49,23 +31,111 @@ interface ComputeGridViewProps {
 }
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const compactSpan = (sec: number): string => {
-  const s = Math.max(60, Math.round(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${Math.max(1, m)}m`;
-};
+
+function formatLeanEnvTag(raw: string): string {
+  const idx = raw.lastIndexOf(":");
+  return idx > 0 && idx < raw.length - 1 ? raw.slice(idx + 1) : raw;
+}
+
+function GridStatBar({ label, extra, value, unit, barPct, barCls }: {
+  label: string; extra?: React.ReactNode; value: number; unit: string; barPct: number; barCls: string;
+}) {
+  return (
+    <div className="vlm-stack grid-stat-item">
+      <span className="vlm-row vlm-gap-sm grid-stat-k">{label}{extra}</span>
+      <span className="vlm-kpi-val vlm-mono grid-stat-v">{value}<span className="grid-stat-unit">{unit}</span></span>
+      <span className="grid-stat-bar" aria-hidden="true"><i className={barCls} style={{ width: `${barPct}%` }} /></span>
+    </div>
+  );
+}
+
+function LeanEnvControl({ nodeName, readyEnvs, preparingEnvs, failedEnvs, envVersions }: {
+  nodeName: string; readyEnvs: string[]; preparingEnvs: string[]; failedEnvs: Record<string, string>; envVersions: Record<string, string>;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  usePopoverDismiss(open, rootRef, () => setOpen(false));
+
+  const failedEntries = Object.entries(failedEnvs);
+  const total = readyEnvs.length + preparingEnvs.length + failedEntries.length;
+  if (total === 0) return null;
+
+  const tone = failedEntries.length > 0 ? "cinnabar" : preparingEnvs.length > 0 ? "ochre" : "jade";
+  const summaryParts: string[] = [];
+  if (readyEnvs.length > 0 && preparingEnvs.length === 0 && failedEntries.length === 0) {
+    summaryParts.push(`${readyEnvs.length} 个环境`);
+  } else {
+    if (readyEnvs.length > 0) summaryParts.push(`${readyEnvs.length} 就绪`);
+    if (preparingEnvs.length > 0) summaryParts.push(`${preparingEnvs.length} 预热`);
+    if (failedEntries.length > 0) summaryParts.push(`${failedEntries.length} 失败`);
+  }
+  const summaryText = summaryParts.join(" · ");
+
+  const items: Array<{ key: string; status: "ready" | "preparing" | "failed"; label: string; full: string; reason?: string }> = [
+    ...failedEntries.map(([env, reason]) => ({ key: `f-${env}`, status: "failed" as const, label: formatLeanEnvTag(envVersions[env] || env), full: envVersions[env] || env, reason })),
+    ...preparingEnvs.map(env => ({ key: `p-${env}`, status: "preparing" as const, label: formatLeanEnvTag(envVersions[env] || env), full: envVersions[env] || env })),
+    ...readyEnvs.map(env => ({ key: `r-${env}`, status: "ready" as const, label: formatLeanEnvTag(envVersions[env] || env), full: envVersions[env] || env })),
+  ];
+
+  const statusMeta = {
+    ready: { text: "已就绪", toneClass: "vlm-tone-jade" },
+    preparing: { text: "预热中", toneClass: "vlm-tone-ochre" },
+    failed: { text: "失败", toneClass: "vlm-tone-cinnabar" },
+  };
+
+  return (
+    <div ref={rootRef} className="grid-env-ctrl">
+      <button
+        type="button"
+        className={`vlm-row grid-env-trigger${open ? " is-open" : ""}`}
+        aria-expanded={open}
+        aria-haspopup="true"
+        aria-label={`查看 ${nodeName} 已配置的 ${total} 个 Lean 编译环境`}
+        title={items.map(item => `${item.full}（${statusMeta[item.status].text}）`).join("\n")}
+        onClick={() => setOpen(v => !v)}
+      >
+        <i className={`vlm-dot grid-env-dot is-${tone}`} aria-hidden="true" />
+        <span className="vlm-num">{summaryText}</span>
+        <ChevronDown size={12} className="grid-env-chev" aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div className="vlm-popover grid-env-popover" role="region" aria-label={`${nodeName} Lean 编译环境列表`}>
+          <div className="vlm-row-between grid-env-pop-head">
+            <span>Lean 编译环境</span>
+            <span className="vlm-num">{total}</span>
+          </div>
+          <ul className="grid-env-pop-list">
+            {items.map(item => {
+              const meta = statusMeta[item.status];
+              return (
+                <li key={item.key} className="grid-env-pop-item">
+                  <div className="vlm-row-between grid-env-pop-row">
+                    <span className={`vlm-row vlm-mono grid-env-pop-ver ${meta.toneClass}`}>
+                      <i className="vlm-dot" aria-hidden="true" />
+                      <strong>{item.label}</strong>
+                    </span>
+                    <span className={`grid-env-pop-state ${meta.toneClass}`}>{meta.text}</span>
+                  </div>
+                  {item.full !== item.label && (
+                    <div className="vlm-mono grid-env-pop-full" title={item.full}>{item.full}</div>
+                  )}
+                  {item.reason && (
+                    <div className="grid-env-pop-reason">{item.reason}</div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function buildPolyline(
-  points: MonitorPoint[],
-  key: "cpu" | "memory" | "disk" | "rx" | "tx",
-  start: number,
-  end: number,
-  bucket: number,
-  w: number,
-  plotTop: number,
-  plotBottom: number,
-  ymax: number,
+  points: MonitorPoint[], key: "cpu" | "memory" | "disk" | "rx" | "tx",
+  start: number, end: number, bucket: number, w: number, plotTop: number, plotBottom: number, ymax: number,
 ): { line: string; area: string } {
   const safeMax = Math.max(1e-3, ymax);
   const span = Math.max(1, end - start);
@@ -115,39 +185,18 @@ function buildPolyline(
 }
 
 function MetricCurveCard({
-  title,
-  valueLabel,
-  subLabel,
-  points,
-  primaryKey,
-  secondaryKey,
-  primaryColor,
-  secondaryColor,
-  ymax,
-  start,
-  end,
-  bucket,
-  formatVal,
+  title, valueLabel, currentValue, subLabel, points, primaryKey, secondaryKey,
+  primaryColor, secondaryColor, hotThreshold, ymax, start, end, bucket, formatVal,
 }: {
-  title: string;
-  valueLabel: string;
-  subLabel?: string;
-  points: MonitorPoint[];
-  primaryKey: "cpu" | "memory" | "disk" | "rx";
-  secondaryKey?: "tx";
-  primaryColor: string;
-  secondaryColor?: string;
-  ymax: number;
-  start: number;
-  end: number;
-  bucket: number;
-  formatVal: (v: number | null | undefined) => string;
+  title: string; valueLabel: string; currentValue?: number | null; subLabel?: string; points: MonitorPoint[];
+  primaryKey: "cpu" | "memory" | "disk" | "rx"; secondaryKey?: "tx"; primaryColor: string; secondaryColor?: string;
+  hotThreshold?: number; ymax: number; start: number; end: number; bucket: number; formatVal: (v: number | null | undefined) => string;
 }) {
   const [hoverPt, setHoverPt] = useState<MonitorPoint | null>(null);
   const w = 240;
-  const h = 54;
+  const h = 52;
   const plotTop = 3;
-  const plotBottom = 51;
+  const plotBottom = 49;
 
   const { effStart, effEnd, sampledSpanSec, autoFitted } = useMemo(() => {
     const valid = points.filter(
@@ -210,12 +259,17 @@ function MetricCurveCard({
   const hasData = Boolean(p1.line || p2?.line);
   const maxLabel = !secondaryKey && ymax === 100 ? "100%" : formatVal(ymax);
   const midY = (plotTop + plotBottom) * 0.5;
+  const shownVal = hoverPt ? hoverPt[primaryKey] : currentValue;
+  const isHot = Boolean(hotThreshold != null && !secondaryKey && isNum(shownVal) && shownVal >= hotThreshold);
 
   return (
-    <div className="grid-metric-card">
-      <div className="grid-metric-head">
-        <span style={{ color: "var(--text-3)" }}>{title}</span>
-        <span className="mono" style={{ fontWeight: 600, fontSize: secondaryKey ? 11 : 12, whiteSpace: "nowrap" }}>
+    <div
+      className="vlm-stack grid-tele-col"
+      title={`采样区间 ${clockTime(effStart, false)}–${clockTime(effEnd, false)}`}
+    >
+      <div className="vlm-row-between grid-tele-head">
+        <span className="grid-tele-label">{title}</span>
+        <span className={`vlm-mono vlm-trunc grid-tele-val${secondaryKey ? " is-net" : ""}${isHot ? " is-hot" : ""}`}>
           {hoverPt
             ? secondaryKey
               ? `↓${formatVal(hoverPt[primaryKey])} ↑${formatVal(hoverPt[secondaryKey])}`
@@ -226,7 +280,7 @@ function MetricCurveCard({
 
       <div className={`grid-metric-plot${hasData ? "" : " is-empty"}`}>
         {hasData && (
-          <div className="grid-metric-yaxis mono" aria-hidden="true">
+          <div className="grid-metric-yaxis vlm-mono" aria-hidden="true">
             <span>{maxLabel}</span>
             <span>0</span>
           </div>
@@ -241,70 +295,68 @@ function MetricCurveCard({
           aria-label={`${title} 实时曲线`}
         >
           {!hasData ? (
-            <text x={w * 0.5} y={h * 0.5 + 3} textAnchor="middle" fill="var(--text-3)" fontSize={10} style={{ pointerEvents: "none" }}>
+            <text x={w * 0.5} y={h * 0.5 + 3} textAnchor="middle" fill="var(--grid-muted)" fontSize={10} style={{ pointerEvents: "none" }}>
               暂无采样数据
             </text>
           ) : (
             <>
-              <line x1={0} y1={plotTop} x2={w} y2={plotTop} stroke="var(--border)" strokeDasharray="2 3" strokeWidth={0.65} />
-              <line x1={0} y1={midY} x2={w} y2={midY} stroke="var(--border)" strokeDasharray="3 3" strokeWidth={0.75} />
-              <line x1={0} y1={plotBottom} x2={w} y2={plotBottom} stroke="var(--border)" strokeWidth={0.75} />
-              {p1.area && <path d={p1.area} fill={primaryColor} opacity={0.11} />}
-              {p1.line && <path d={p1.line} fill="none" stroke={primaryColor} strokeWidth={1.75} vectorEffect="non-scaling-stroke" />}
+              <line x1={0} y1={plotTop} x2={w} y2={plotTop} stroke="var(--grid-line)" strokeDasharray="2 3" strokeWidth={0.75} />
+              <line x1={0} y1={midY} x2={w} y2={midY} stroke="var(--grid-line)" strokeDasharray="3 3" strokeWidth={0.75} />
+              <line x1={0} y1={plotBottom} x2={w} y2={plotBottom} stroke="var(--grid-line-strong)" strokeWidth={0.85} />
+              {p1.area && <path d={p1.area} fill={primaryColor} opacity={0.10} />}
+              {p1.line && <path d={p1.line} fill="none" stroke={primaryColor} strokeWidth={1.7} vectorEffect="non-scaling-stroke" />}
               {p2?.line && (
                 <path
                   d={p2.line}
                   fill="none"
-                  stroke={secondaryColor || "var(--chart-tx)"}
-                  strokeWidth={1.5}
+                  stroke={secondaryColor || "var(--grid-tx)"}
+                  strokeWidth={1.4}
                   strokeDasharray="4 3"
                   vectorEffect="non-scaling-stroke"
                 />
               )}
               {hoverX != null && (
-                <line x1={hoverX} y1={plotTop} x2={hoverX} y2={plotBottom} stroke="var(--text-2)" strokeWidth={1} strokeDasharray="2 2" />
+                <line x1={hoverX} y1={plotTop} x2={hoverX} y2={plotBottom} stroke="var(--grid-ink-2)" strokeWidth={1} strokeDasharray="2 2" />
               )}
             </>
           )}
         </svg>
       </div>
 
-      <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)", display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "2px 8px" }}>
-        <span style={{ whiteSpace: "nowrap" }}>
-          {hoverPt
-            ? clockTime(hoverPt.t, false)
-            : autoFitted && sampledSpanSec
-              ? `${subLabel ? `${subLabel} · ` : ""}近 ${compactSpan(sampledSpanSec)} 采样`
-              : subLabel || "实时采样"}
-        </span>
-        {secondaryKey ? (
-          <span style={{ whiteSpace: "nowrap" }} title={`采样区间 ${clockTime(effStart, false)}–${clockTime(effEnd, false)}`}>实线 RX · 虚线 TX</span>
-        ) : (
-          <span style={{ whiteSpace: "nowrap" }} title={`可用采样 ${clockTime(effStart, false)}–${clockTime(effEnd, false)}`}>
-            {clockTime(effStart, false)}–{clockTime(effEnd, false)}
-          </span>
-        )}
+      <div className="vlm-row-wrap vlm-row-between vlm-mono grid-tele-foot">
+        <span>{hoverPt ? clockTime(hoverPt.t, false) : subLabel || "实时采样"}</span>
+        {hoverPt ? (
+          subLabel ? <span>{subLabel}</span> : null
+        ) : secondaryKey ? (
+          <span>实线 RX · 虚线 TX</span>
+        ) : autoFitted && sampledSpanSec ? (
+          <span>近 {compactSpan(sampledSpanSec)} 采样</span>
+        ) : null}
       </div>
     </div>
+  );
+}
+
+function SlotTicks({ busy, total, tone, ochreCount = 0 }: { busy: number; total: number; tone: "cel" | "jade"; ochreCount?: number; }) {
+  if (total <= 0) return null;
+  const maxTicks = 12, tickCount = Math.min(total, maxTicks), scale = total > maxTicks ? maxTicks / total : 1;
+  const filledTotal = Math.min(tickCount, total > maxTicks ? Math.round(busy * scale) : busy);
+  const ochreTicks = tone === "cel" ? Math.min(filledTotal, total > maxTicks ? Math.round(ochreCount * scale) : ochreCount) : 0;
+  return (
+    <span className="vlm-row grid-ticks" aria-hidden="true">
+      {Array.from({ length: tickCount }, (_, i) => (
+        <i key={i} className={`grid-tick${i < ochreTicks ? " is-busy-ochre" : i < filledTotal ? (tone === "cel" ? " is-busy-cel" : " is-busy-jade") : ""}`} />
+      ))}
+    </span>
   );
 }
 
 type CapacityDraft = Record<keyof WorkerCapacityConfig, string>;
 
 type NodeConfigDraft = {
-  nodeName: string;
-  configuredSlots: string;
-  enabled: boolean;
-  trusted: boolean;
-  allowDiagnostic: boolean;
-  allowTypecheck: boolean;
-  allowAcceptance: boolean;
-  preferRemoteForDiagnostic: boolean;
-  allowAgentSandbox: boolean;
-  agentSandboxSlots: string;
-  agentSandboxMemoryMb: string;
-  agentSandboxCpuCores: string;
-  agentSandboxPidsLimit: string;
+  nodeName: string; configuredSlots: string; enabled: boolean; trusted: boolean;
+  allowDiagnostic: boolean; allowTypecheck: boolean; allowAcceptance: boolean; preferRemoteForDiagnostic: boolean;
+  allowAgentSandbox: boolean; agentSandboxSlots: string; agentSandboxMemoryMb: string; agentSandboxCpuCores: string; agentSandboxPidsLimit: string;
   capacity: CapacityDraft;
 };
 
@@ -313,24 +365,21 @@ const GIB = 1024 * MIB;
 const NODE_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const CAPACITY_FIELDS: readonly {
-  key: keyof WorkerCapacityConfig;
-  label: string;
-  unit: number;
-  min: number;
-  max?: number;
-  int: boolean;
-  err: string;
+  key: keyof WorkerCapacityConfig; label: string; unitLabel: string; group: "resource" | "cache";
+  unit: number; min: number; max?: number; int: boolean; err: string;
 }[] = [
-  { key: "memoryFraction", label: "内存分配比例 (0–1)", unit: 1, min: 0.01, max: 1, int: false, err: "内存分配比例必须在 (0, 1] 之间" },
-  { key: "hostMemoryFloorBytes", label: "宿主机最低保留内存 (MiB)", unit: MIB, min: 0, int: false, err: "宿主机最低保留内存不能小于 0" },
-  { key: "maxCpuCores", label: "单作业最大 CPU 核数 (0=不限)", unit: 1, min: 0, int: true, err: "单作业最大 CPU 核数必须为 >= 0 的整数" },
-  { key: "maxJobSeconds", label: "单作业本地最长秒数", unit: 1, min: 1, int: true, err: "单作业本地最长秒数必须为 >= 1 的整数" },
-  { key: "diagnosticCacheMaxBytes", label: "诊断暖缓存上限 (GiB)", unit: GIB, min: 0, int: false, err: "诊断暖缓存上限不能小于 0" },
-  { key: "verifiedSeedMaxBytes", label: "验收种子上限 (GiB)", unit: GIB, min: 0, int: false, err: "验收种子上限不能小于 0" },
-  { key: "blobCacheMaxBytes", label: "本地 Blob 缓存上限 (GiB)", unit: GIB, min: 0, int: false, err: "本地 Blob 缓存上限不能小于 0" },
-  { key: "dependencyCacheMaxBytes", label: "项目依赖缓存上限 (GiB)", unit: GIB, min: 0, int: false, err: "项目依赖缓存上限不能小于 0" },
-  { key: "remoteCacheSyncMinGapModules", label: "远程产物同步缺口阈值 K (0=关闭)", unit: 1, min: 0, int: true, err: "远程产物同步缺口阈值必须为 >= 0 的整数" },
+  { key: "memoryFraction", label: "内存上限比例", unitLabel: "0–1", group: "resource", unit: 1, min: 0.01, max: 1, int: false, err: "内存分配比例必须在 (0, 1] 之间" },
+  { key: "hostMemoryFloorBytes", label: "宿主机保留内存", unitLabel: "MiB", group: "resource", unit: MIB, min: 0, int: false, err: "宿主机最低保留内存不能小于 0" },
+  { key: "maxCpuCores", label: "总核数上限", unitLabel: "核", group: "resource", unit: 1, min: 0, int: true, err: "总核数上限必须为 >= 0 的整数" },
+  { key: "maxJobSeconds", label: "单作业最长耗时", unitLabel: "秒", group: "resource", unit: 1, min: 1, int: true, err: "单作业本地最长秒数必须为 >= 1 的整数" },
+  { key: "diagnosticCacheMaxBytes", label: "诊断暖缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "诊断暖缓存上限不能小于 0" },
+  { key: "verifiedSeedMaxBytes", label: "验收种子缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "验收种子上限不能小于 0" },
+  { key: "blobCacheMaxBytes", label: "本地 Blob 缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "本地 Blob 缓存上限不能小于 0" },
+  { key: "dependencyCacheMaxBytes", label: "项目依赖缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "项目依赖缓存上限不能小于 0" },
+  { key: "remoteCacheSyncMinGapModules", label: "同步缺口阈值 K (0关)", unitLabel: "模块", group: "cache", unit: 1, min: 0, int: true, err: "远程产物同步缺口阈值必须为 >= 0 的整数" },
 ];
+
+const CAPACITY_GROUPS = [{ id: "resource" as const, title: "资源与作业限额" }, { id: "cache" as const, title: "本地缓存与同步策略" }];
 
 const formatCapacityDraft = (cfg: WorkerCapacityConfig): CapacityDraft => {
   const out = {} as CapacityDraft;
@@ -342,10 +391,10 @@ const formatCapacityDraft = (cfg: WorkerCapacityConfig): CapacityDraft => {
 };
 
 const SANDBOX_NUM_FIELDS = [
-  { key: "agentSandboxSlots", label: "并发沙箱槽位 (1–32)", min: 1, max: 32, int: true, err: "并发沙箱槽位必须为 1–32 的整数" },
-  { key: "agentSandboxMemoryMb", label: "单容器内存上限 (MiB)", min: 256, max: 32768, int: true, err: "单容器内存上限必须为 256–32768 MiB 的整数" },
-  { key: "agentSandboxCpuCores", label: "单容器 CPU 上限 (核)", min: 0.25, max: 32, int: false, err: "单容器 CPU 上限必须在 0.25–32 核之间" },
-  { key: "agentSandboxPidsLimit", label: "单容器进程上限 (pids)", min: 64, max: 4096, int: true, err: "单容器进程上限必须为 64–4096 的整数" },
+  { key: "agentSandboxSlots", label: "并发容器槽位", unitLabel: "个", min: 1, max: 32, int: true, err: "并发沙箱槽位必须为 1–32 的整数" },
+  { key: "agentSandboxMemoryMb", label: "单容器内存", unitLabel: "MiB", min: 256, max: 32768, int: true, err: "单容器内存上限必须为 256–32768 MiB 的整数" },
+  { key: "agentSandboxCpuCores", label: "单容器 CPU", unitLabel: "核", min: 0.25, max: 32, int: false, err: "单容器 CPU 上限必须在 0.25–32 核之间" },
+  { key: "agentSandboxPidsLimit", label: "进程数上限", unitLabel: "pids", min: 64, max: 4096, int: true, err: "单容器进程上限必须为 64–4096 的整数" },
 ] as const;
 
 export function ComputeGridView({
@@ -365,6 +414,7 @@ export function ComputeGridView({
   }, [onlyMine]);
   const [managingNodeId, setManagingNodeId] = useState<string | null>(null);
   const [draft, setDraft] = useState<NodeConfigDraft | null>(null);
+  const [advOpen, setAdvOpen] = useState(false);
   const [modalError, setModalError] = useState("");
   const { busyKey: busyId, run: runKeyedWorker } = useKeyedAction();
 
@@ -374,21 +424,15 @@ export function ComputeGridView({
     return `/api/monitor?${qs}`;
   }, [range, projectFilter]);
 
+  // Telemetry heartbeats are not pushed via SSE; refresh monitoring curves every 15s while visible.
   const { data: monitor, error: monitorError, refresh: refreshGrid } = useSseResource<MonitorSnapshot>({
     url: monitorUrl,
     events: GRID_EVENTS,
     authVersion,
     sseDebounceMs: 1500,
+    pollMs: 15_000,
     errorMessage: "无法加载算力网遥测数据。",
   });
-
-  // Telemetry heartbeats are not pushed via SSE; refresh monitoring curves every 15s while visible.
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void refreshGrid(false);
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [refreshGrid]);
 
   const isLeanEnabled = (n: MonitorNode) =>
     n.enabled && (n.allowDiagnostic || (n.trusted && (n.allowTypecheck || n.allowAcceptance)));
@@ -402,9 +446,7 @@ export function ComputeGridView({
     const rank = (n: MonitorNode) =>
       n.online && (isLeanEnabled(n) || isSandboxReady(n)) ? 0
         : n.online ? 1 : 2;
-    return [...filtered].sort(
-      (a, b) => Number(b.isBuiltinCentral) - Number(a.isBuiltinCentral) || rank(a) - rank(b) || a.nodeName.localeCompare(b.nodeName),
-    );
+    return [...filtered].sort((a, b) => Number(b.isBuiltinCentral) - Number(a.isBuiltinCentral) || rank(a) - rank(b) || a.nodeName.localeCompare(b.nodeName));
   }, [monitor?.nodes, onlyMine, user]);
 
   const managingNode = useMemo(
@@ -415,6 +457,7 @@ export function ComputeGridView({
   const openConfigModal = (node: MonitorNode) => {
     setManagingNodeId(node.id);
     setModalError("");
+    setAdvOpen(false);
     setDraft({
       nodeName: node.nodeName,
       configuredSlots: String(node.configuredSlots),
@@ -478,6 +521,7 @@ export function ComputeGridView({
           (f.int && !Number.isInteger(v)) ||
           (f.key === "memoryFraction" ? v <= 0 || v > 1 : v < f.min || (f.max != null && v > f.max));
         if (bad) {
+          setAdvOpen(true);
           setModalError(f.err);
           return;
         }
@@ -552,10 +596,7 @@ export function ComputeGridView({
     );
   };
 
-  const origCapDraft = useMemo(
-    () => (managingNode ? formatCapacityDraft(managingNode.capacityConfig) : null),
-    [managingNode],
-  );
+  const origCapDraft = useMemo(() => (managingNode ? formatCapacityDraft(managingNode.capacityConfig) : null), [managingNode]);
   const isDraftDirty = Boolean(
     managingNode &&
       draft &&
@@ -589,6 +630,10 @@ export function ComputeGridView({
   const sandboxSlotsTotal = displayNodes
     .filter(n => n.online && isSandboxReady(n))
     .reduce((s, n) => s + n.agentSandboxSlots, 0);
+  const onlinePct = displayNodes.length > 0 ? Math.min(100, (onlineCount / displayNodes.length) * 100) : 0;
+  const leanPct = leanSlotsTotal > 0 ? Math.min(100, (leanBusyTotal / leanSlotsTotal) * 100) : 0;
+  const sandboxPct = sandboxSlotsTotal > 0 ? Math.min(100, (sandboxBusyTotal / sandboxSlotsTotal) * 100) : 0;
+  const hasQueued = Boolean(monitor && (monitor.queuedAcceptanceCount > 0 || monitor.queuedDiagnosticCount > 0));
   const isLoopbackIp = (ip: string) => ip === "localhost" || ip === "::1" || ip.startsWith("127.");
   const maskIp = (ip: string) => {
     if (isLoopbackIp(ip)) return ip;
@@ -598,103 +643,115 @@ export function ComputeGridView({
   };
 
   return (
-    <section className="vl-main-workspace" aria-label="算力网监控与节点控制">
-      <div className="vl-subview-header">
-        <div className="vl-subview-title" style={{ minWidth: 0 }}>
-          <div
-            className="eyebrow"
-            style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}
-          >
-            {!monitor && !monitorError ? (
-              "算力集群 · 正在加载节点状态…"
-            ) : (
-              <>
-                算力集群 · 在线 {onlineCount} / 共 {displayNodes.length} 台 · Lean 编译槽 {leanBusyTotal}/{leanSlotsTotal} · Agent 沙箱 {sandboxBusyTotal}/{sandboxSlotsTotal}
-                {offlineCount > 0 ? ` · ${offlineCount} 台离线` : ""}
-                {monitor && (monitor.queuedAcceptanceCount > 0 || monitor.queuedDiagnosticCount > 0)
-                  ? ` · 排队 ${monitor.queuedAcceptanceCount}/${monitor.queuedDiagnosticCount}`
-                  : ""}
-              </>
-            )}
-          </div>
-          <h1>算力网</h1>
+    <section className="vl-main-workspace vlm-page grid-workspace" aria-label="算力网监控与节点控制">
+      {/* Layer 0: Box-free Editorial Masthead */}
+      <header className="vlm-row-wrap vlm-row-between grid-masthead">
+        <div className="vlm-row-wrap grid-masthead-title">
+          <h1 className="vlm-masthead-title">算力网</h1>
+          <span className="grid-masthead-sub vlm-mono">
+            {!monitor && !monitorError
+              ? "COMPUTE GRID · 正在加载节点状态…"
+              : `COMPUTE GRID · 采样 ${clockTime(startSec, false)}–${clockTime(nowSec, false)}`}
+          </span>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 10px" }}>
-          <SlidingTabs<MonitorRange>
-            variant="seg"
-            role="group"
-            ariaLabel="监控采样时间窗"
-            value={range}
-            onChange={setRange}
-            items={(["1h", "6h", "24h", "3d"] as const).map(r => ({
-              value: r,
-              label: RANGE_META[r].label,
-            }))}
-          />
+        <div className="vlm-row vlm-shrink-0">
+          {user && (
+            <button type="button" className="vlm-btn vlm-btn-cta grid-cta-btn" title="前往个人中心「算力节点」页签配置并下载一键部署包" onClick={onOpenWorkerBundle}>
+              下载节点 →
+            </button>
+          )}
+        </div>
+      </header>
 
+      {/* Layer 0: Open Hairline Cluster Ledger & Borderless Inline Controls */}
+      <div className="vlm-row-wrap vlm-row-between grid-ledger">
+        <div className="vlm-row-wrap grid-ledger-stats">
+          {!monitor && !monitorError ? (
+            [0, 1, 2].map(i => (
+              <div key={i} className="vlm-stack grid-stat-item">
+                <span className="vl-inline-skel" style={{ width: 56, height: 11 }} />
+                <span className="vl-inline-skel" style={{ width: 74, height: 19, marginTop: 2 }} />
+              </div>
+            ))
+          ) : (
+            <>
+              <GridStatBar label="在线节点" extra={offlineCount > 0 ? <span className="grid-stat-warn vlm-mono">{offlineCount} 离线</span> : undefined} value={onlineCount} unit={`/ ${displayNodes.length} 台`} barPct={onlinePct} barCls="is-jade" />
+              <GridStatBar
+                label="Lean 编译槽" value={leanBusyTotal} unit={`/ ${leanSlotsTotal} 槽`} barPct={leanPct} barCls="is-celadon"
+                extra={hasQueued && monitor ? <span className="vlm-stamp vlm-tone-ochre vlm-mono grid-stamp" title={`当前排队：正式验收 ${monitor.queuedAcceptanceCount} / 普通诊断 ${monitor.queuedDiagnosticCount}`}>排队 {monitor.queuedAcceptanceCount + monitor.queuedDiagnosticCount}</span> : undefined}
+              />
+              <GridStatBar label="Agent 沙箱" value={sandboxBusyTotal} unit={`/ ${sandboxSlotsTotal} 槽`} barPct={sandboxPct} barCls="is-jade" />
+            </>
+          )}
+        </div>
+
+        <div className="vlm-row-wrap grid-ledger-controls">
           {user && projects.length > 0 && (
-            <VlSelect
-              size="sm"
-              ariaLabel="按项目对照节点工具链环境"
-              value={projectFilter}
-              options={[
-                { value: "", label: "工具链对照：全部" },
-                ...projects.map(p => ({ value: p.id, label: `工具链：${p.id}` })),
-              ]}
-              onChange={setProjectFilter}
-            />
+            <>
+              <VlSelect
+                className="grid-inline-select"
+                size="sm"
+                ariaLabel="按项目对照节点工具链环境"
+                value={projectFilter}
+                options={[
+                  { value: "", label: "工具链对照：全部" },
+                  ...projects.map(p => ({ value: p.id, label: `工具链：${p.id}` })),
+                ]}
+                onChange={setProjectFilter}
+              />
+              <span className="vlm-masthead-sep grid-ctrl-sep" aria-hidden="true" />
+            </>
           )}
 
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "nowrap" }}>
-            {user && (
+          {user && (
+            <>
               <VlCheckbox checked={onlyMine} onChange={setOnlyMine} label="仅我的节点" />
-            )}
+              <span className="vlm-masthead-sep grid-ctrl-sep" aria-hidden="true" />
+            </>
+          )}
 
-            {user && (
+          <div className="vlm-utabs grid-range-tabs" role="group" aria-label="监控采样时间窗">
+            {(["1h", "6h", "24h", "3d"] as const).map(r => (
               <button
+                key={r}
                 type="button"
-                className="vl-btn sm primary"
-                title="前往个人中心「算力节点」页签配置并下载一键部署包"
-                onClick={onOpenWorkerBundle}
+                className={`vlm-utab vlm-mono grid-range-tab${range === r ? " is-active" : ""}`}
+                aria-pressed={range === r}
+                onClick={() => setRange(r)}
               >
-                <Download size={13} /> 下载节点 →
+                {RANGE_META[r].label}
               </button>
-            )}
-
-            <button
-              type="button"
-              className="icon-button"
-              onClick={() => void refreshGrid(true)}
-              title="立即刷新"
-              aria-label="立即刷新"
-            >
-              <RefreshCw size={15} />
-            </button>
+            ))}
           </div>
         </div>
       </div>
 
       {monitorError && (
-        <div className="vl-error" style={{ marginBottom: 14, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+        <div className="vl-error" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <span>{monitorError}</span>
-          <button type="button" className="vl-btn sm" onClick={() => void refreshGrid(true)}>
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void refreshGrid(true)}>
             <RefreshCw size={12} /> 重试
           </button>
         </div>
       )}
 
+      {/* Layer 1: Single-Layer Hairline-Divided Node Panels */}
       {!monitor ? (
-        <div className="grid-node-list" role="status" aria-label="正在加载算力集群遥测">
+        <div className="vlm-stack grid-node-list" role="status" aria-label="正在加载算力集群遥测">
           {[1, 2].map(i => (
-            <div key={i} className="vl-card" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                <span className="vl-inline-skel" style={{ width: 180, height: 16 }} />
-                <span className="vl-inline-skel" style={{ width: 92, height: 24 }} />
+            <div key={i} className="vlm-card vlm-stack grid-node-card">
+              <div className="vlm-row-wrap vlm-row-between grid-node-head">
+                <SkeletonLines widths={[[180, 16], [280, 11]]} gap={8} />
+                <span className="vl-inline-skel" style={{ width: 168, height: 28 }} />
               </div>
-              <div className="grid-metrics-4">
+              <div className="grid-lanes">
+                <SkeletonLines className="vlm-stack grid-lane" widths={[[130, 12], ["64%", 16]]} gap={8} />
+                <SkeletonLines className="vlm-stack grid-lane" widths={[[130, 12], ["58%", 16]]} gap={8} />
+              </div>
+              <div className="grid-tele-grid">
                 {[1, 2, 3, 4].map(k => (
-                  <SkeletonLines key={k} className="grid-metric-card" widths={[[64, 12], ["100%", 52]]} />
+                  <SkeletonLines key={k} className="vlm-stack grid-tele-col" widths={[[72, 12], ["100%", 48], [96, 10]]} gap={7} />
                 ))}
               </div>
             </div>
@@ -703,10 +760,11 @@ export function ComputeGridView({
       ) : displayNodes.length === 0 ? (
         <div className="vl-loading">{onlyMine ? "暂无归属于您的算力节点。" : "暂无已注册算力节点。"}</div>
       ) : (
-        <div className="grid-node-list">
+        <div className="vlm-stack grid-node-list">
           {displayNodes.map((node: MonitorNode) => {
             const isManaging = managingNodeId === node.id;
             const idleSlots = Math.max(0, node.configuredSlots - node.activeJobs.length);
+            const acceptCount = node.activeJobs.filter(j => j.kind === "ACCEPTANCE").length;
 
             const memUsed = Math.max(0, node.capacity.memoryTotal - node.capacity.memoryAvailable);
             const memDetail =
@@ -717,78 +775,95 @@ export function ComputeGridView({
               node.capacity.diskTotal > 0
                 ? `${formatBytes(node.capacity.diskUsed, true)} / ${formatBytes(node.capacity.diskTotal, true)}`
                 : "—";
-            const netMax = Math.max(
-              1024 * 64,
-              ...node.history.flatMap(p => [isNum(p.rx) ? p.rx : 0, isNum(p.tx) ? p.tx : 0]),
-            );
+            const netMax = Math.max(1024 * 64, ...node.history.flatMap(p => [isNum(p.rx) ? p.rx : 0, isNum(p.tx) ? p.tx : 0]));
             const netLabel =
               isNum(node.current.rx) || isNum(node.current.tx)
                 ? `↓${formatBytes(node.current.rx ?? 0, true)}/s ↑${formatBytes(node.current.tx ?? 0, true)}/s`
                 : "—";
-            const netSub = node.networkTotals
-              ? `${RANGE_META[range].label} 累计 ↓${formatBytes(node.networkTotals.rxBytes, true)} ↑${formatBytes(node.networkTotals.txBytes, true)}`
-              : "等待网络采样";
+            const netSub = !node.online
+              ? "节点离线 · 最后历史采样"
+              : node.networkTotals
+                ? `${RANGE_META[range].label}累计 ↓${formatBytes(node.networkTotals.rxBytes, true)} ↑${formatBytes(node.networkTotals.txBytes, true)}`
+                : "等待网络采样";
 
-            const statusDot = node.online ? "dot-online" : "dot-offline";
             const leanActive = isLeanEnabled(node);
+            const activeSandboxes = node.sandbox?.activeSandboxIds ?? [];
+            const sandboxIdleSlots = Math.max(0, node.agentSandboxSlots - activeSandboxes.length);
+            const hasDocker = node.sandbox?.backend === "DOCKER";
+            const quotaTip = `单容器配额：${formatSandboxMemMb(node.agentSandboxMemoryMb)} / ${node.agentSandboxCpuCores} 核 / ${node.agentSandboxPidsLimit} pids`;
+
             const roleParts = [
               ...(node.enabled ? [node.allowDiagnostic && "Lean 诊断", node.trusted && node.allowTypecheck && "拆卡预检", node.trusted && node.allowAcceptance && "正式验收"] : []),
               node.allowAgentSandbox && "Agent 沙箱",
             ].filter(Boolean);
             const roleLabels = roleParts.length > 0 ? roleParts.join(" / ") : "仅挂机";
 
+            const hasEnvs =
+              node.readyEnvs.length > 0 ||
+              node.preparingEnvs.length > 0 ||
+              Object.keys(node.failedEnvs).length > 0;
+
+            const leanDisabled = !leanActive && node.activeJobs.length === 0;
+            const sandboxDisabled = !node.allowAgentSandbox && activeSandboxes.length === 0;
+            const showLanes = !leanDisabled || !sandboxDisabled;
+
             return (
-              <article key={node.id} className="grid-node-card">
-                {/* Node Header */}
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 5, minWidth: 0 }}>
-                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-                      <span className={`vl-dot lg ${statusDot}`} title={node.online ? "节点在线" : "节点离线"} />
-                      <strong style={{ fontSize: 15.5, letterSpacing: "-0.015em" }}>{node.nodeName}</strong>
-                      {node.isBuiltinCentral && <span className="vl-badge">中央内置</span>}
-                      {node.trusted && !node.isBuiltinCentral && <span className="vl-badge tone-ok">受信任</span>}
+              <article
+                key={node.id}
+                className={`vlm-card vlm-stack grid-node-card${!node.online ? " is-offline" : ""}`}
+              >
+                {/* Band 1: Node Identity & Actions */}
+                <div className="vlm-row-wrap vlm-row-between grid-node-head">
+                  <div className="vlm-stack grid-node-identity">
+                    <div className="vlm-row-wrap">
+                      <span
+                        className={`vlm-dot grid-status-dot ${node.online ? "vlm-tone-jade" : "vlm-tone-cinnabar"}`}
+                        title={node.online ? "节点在线" : "节点离线"}
+                      />
+                      <strong className="grid-node-name">{node.nodeName}</strong>
+                      {node.isBuiltinCentral && <span className="vlm-stamp vlm-tone-muted grid-stamp">中央内置</span>}
+                      {node.trusted && !node.isBuiltinCentral && <span className="vlm-stamp vlm-tone-jade grid-stamp">受信任</span>}
                       {projectFilter && (
-                        <span className="vl-status-pill">
-                          <span className={`vl-dot ${node.runtimeMatched ? "dot-completed" : "dot-pending"}`} />
+                        <span className={`vlm-stamp grid-stamp ${node.runtimeMatched ? "vlm-tone-jade" : "vlm-tone-ochre"}`}>
                           {node.runtimeMatched ? "目标项目就绪" : "缺少项目工具链"}
                         </span>
                       )}
                     </div>
-                    <div className="mono" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 10px", fontSize: 12, color: "var(--text-3)" }}>
-                      <span>角色：{roleLabels}</span>
+
+                    <div className="vlm-row-wrap vlm-mono grid-node-meta">
+                      <span className="grid-node-roles">角色：{roleLabels}</span>
                       {node.osPlatform && (
-                        <span style={{ whiteSpace: "nowrap" }} title="操作系统与架构">
-                          <Monitor size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+                        <span className="vlm-row vlm-gap-xs grid-meta-item" title="操作系统与架构">
+                          <Monitor size={12} />
                           {node.osPlatform}
                         </span>
                       )}
                       {!node.isBuiltinCentral && (node.ownerDisplayName || node.ownerUsername) && (
                         <span
-                          style={{ whiteSpace: "nowrap" }}
+                          className="vlm-row vlm-gap-xs grid-meta-item"
                           title={
                             node.ownerUsername
                               ? `所属用户：${node.ownerDisplayName || node.ownerUsername} (@${node.ownerUsername})`
                               : "所属用户"
                           }
                         >
-                          <User size={12} style={{ verticalAlign: -2, marginRight: 3 }} />
+                          <User size={12} />
                           {node.ownerDisplayName || node.ownerUsername}
                         </span>
                       )}
-                      <span style={{ whiteSpace: "nowrap" }}>
-                        <Cpu size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+                      <span className="vlm-row vlm-gap-xs grid-meta-item">
+                        <Cpu size={12} />
                         {node.capacity.cpus || "—"} 核
                       </span>
                       {node.ip && (
                         isLoopbackIp(node.ip) ? (
-                          <span className="mono" style={{ color: "var(--text-3)", fontSize: 12, whiteSpace: "nowrap", flexShrink: 0 }} title="本地回环地址">
+                          <span className="vlm-row vlm-gap-xs grid-meta-item" title="本地回环地址">
                             {node.ip}
                           </span>
                         ) : (
                           <button
                             type="button"
-                            className="vl-link-btn mono"
-                            style={{ display: "inline-flex", alignItems: "center", gap: 4, textDecoration: "none", color: "var(--text-3)", fontSize: 12, whiteSpace: "nowrap", flexShrink: 0 }}
+                            className="vlm-row vlm-gap-xs vlm-mono grid-ip-btn"
                             onClick={() => setShowIps(v => !v)}
                             title={showIps ? "点击隐藏节点 IP" : "点击显示完整节点 IP"}
                           >
@@ -801,31 +876,15 @@ export function ComputeGridView({
                   </div>
 
                   {(node.canEditSlots || node.canEditRoles) && (
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <button
-                        type="button"
-                        className="vl-btn sm"
-                        disabled={busyId === node.id || !node.online}
-                        onClick={() => void provisionWorker(node)}
-                        title="触发 Lean 工具链与 Mathlib 缓存预热"
-                      >
+                    <div className="vlm-row vlm-gap-sm vlm-shrink-0">
+                      <button type="button" className="vlm-btn grid-action-btn" disabled={busyId === node.id || !node.online} onClick={() => void provisionWorker(node)} title="触发 Lean 工具链与 Mathlib 缓存预热">
                         <DownloadCloud size={13} /> 同步环境
                       </button>
-                      <button
-                        type="button"
-                        className={`vl-btn sm ${isManaging ? "primary" : ""}`}
-                        onClick={() => openConfigModal(node)}
-                      >
+                      <button type="button" className={`vlm-btn grid-action-btn${isManaging ? " is-active" : ""}`} onClick={() => openConfigModal(node)}>
                         <Settings2 size={13} /> 节点配置
                       </button>
                       {!node.online && !node.isBuiltinCentral && node.canEditSlots && (
-                        <button
-                          type="button"
-                          className="icon-button"
-                          disabled={busyId === node.id}
-                          onClick={() => void removeWorker(node)}
-                          title="删除离线节点"
-                        >
+                        <button type="button" className="vlm-btn vlm-btn-icon is-danger grid-action-btn" disabled={busyId === node.id} onClick={() => void removeWorker(node)} title="删除离线节点" aria-label="删除离线节点">
                           <Trash2 size={14} />
                         </button>
                       )}
@@ -833,184 +892,177 @@ export function ComputeGridView({
                   )}
                 </div>
 
-                {/* Toolchain Ready / Failed Badges */}
-                {(node.readyEnvs.length > 0 || node.preparingEnvs.length > 0 || Object.keys(node.failedEnvs).length > 0) && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {node.readyEnvs.map(env => (
-                      <span key={env} className="vl-badge">
-                        <span className="vl-dot dot-completed" />
-                        {node.envVersions[env] || env.slice(0, 10)}
-                      </span>
-                    ))}
-                    {node.preparingEnvs.map(env => (
-                      <span key={env} className="vl-badge">
-                        <span className="vl-dot dot-pending" />
-                        预热中 {node.envVersions[env] || env.slice(0, 8)}
-                      </span>
-                    ))}
-                    {Object.entries(node.failedEnvs).map(([env, reason]) => (
-                      <span key={env} className="vl-badge" title={reason} style={{ color: "var(--danger-text)", borderColor: "var(--danger-border)" }}>
-                        <span className="vl-dot dot-error" />
-                        失败 {node.envVersions[env] || env.slice(0, 8)}
-                      </span>
-                    ))}
+                {/* Band 2: Chip-Free Hairline Scheduling Lanes (hide row when both disabled; blank cell when one disabled) */}
+                {showLanes && (
+                  <div className="grid-lanes">
+                    {leanDisabled ? (
+                      <div className="vlm-stack grid-lane is-empty" aria-hidden="true" />
+                    ) : (
+                      <div className="vlm-stack grid-lane" aria-label={`${node.nodeName} Lean 编译并发槽位`}>
+                        <div className="vlm-row-wrap vlm-row-between grid-lane-top">
+                          <div className="vlm-row-wrap grid-lane-heading">
+                            <span className="grid-lane-title" title="Lean 编译与正式验收并发槽位（独立于云电脑沙箱槽位）">
+                              Lean 编译槽
+                            </span>
+                            {hasEnvs && (
+                              <LeanEnvControl
+                                nodeName={node.nodeName}
+                                readyEnvs={node.readyEnvs}
+                                preparingEnvs={node.preparingEnvs}
+                                failedEnvs={node.failedEnvs}
+                                envVersions={node.envVersions}
+                              />
+                            )}
+                          </div>
+
+                          <div className="vlm-row vlm-shrink-0 vlm-mono grid-lane-stat">
+                            {!node.online ? (
+                              <span className="is-offline">离线</span>
+                            ) : (
+                              <>
+                                <SlotTicks busy={node.activeJobs.length} total={node.configuredSlots} tone="cel" ochreCount={acceptCount} />
+                                <span>{node.activeJobs.length}/{node.configuredSlots}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="vlm-stack vlm-gap-sm">
+                          {node.activeJobs.map((job, jobIdx) => {
+                            const phaseKey = job.phase.toLowerCase();
+                            const phaseText = JOB_PHASE_LABELS[phaseKey] || job.phase;
+                            const kindShort = jobKindShortLabel(job.kind);
+                            const jobLabel = job.cardCode ? `${job.projectId}:${job.cardCode}` : job.id.slice(0, 8);
+                            return (
+                              <button
+                                key={job.id}
+                                type="button"
+                                className={`vlm-row-between grid-job-row${job.kind === "ACCEPTANCE" ? " is-ochre" : ""}`}
+                                style={jobIdx > 0 ? ({ "--grid-surge-delay": `${jobIdx * -0.65}s` } as CSSProperties) : undefined}
+                                title={`${jobLabel} · ${job.kind} (${phaseText}) · 点击查看步骤详情与日志`}
+                                onClick={() => onOpenJobDetail(job.id)}
+                              >
+                                <span className="vlm-row grid-job-main">
+                                  <span className="grid-job-kind">{kindShort}</span>
+                                  <span className="vlm-trunc vlm-mono grid-job-code">{jobLabel}</span>
+                                </span>
+                                <span className="vlm-row vlm-shrink-0 grid-job-go">
+                                  <span>{phaseText}</span>
+                                  <ArrowUpRight size={12} />
+                                </span>
+                              </button>
+                            );
+                          })}
+
+                          {!node.online && node.activeJobs.length === 0 ? (
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                              <span className="is-offline">节点离线，暂停编译派发</span>
+                            </div>
+                          ) : idleSlots > 0 ? (
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                              <span title={`${idleSlots} 个空闲 Lean 编译槽位`}>
+                                {node.activeJobs.length > 0 ? `余 ${idleSlots} 槽空闲待命` : `${idleSlots} 个编译槽全部空闲`}
+                              </span>
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    )}
+
+                    {sandboxDisabled ? (
+                      <div className="vlm-stack grid-lane is-empty" aria-hidden="true" />
+                    ) : (
+                      <div className="vlm-stack grid-lane" aria-label={`${node.nodeName} Agent 沙箱容器并发槽位`}>
+                        <div className="vlm-row-wrap vlm-row-between grid-lane-top">
+                          <div className="vlm-row-wrap grid-lane-heading">
+                            <span
+                              className="grid-lane-title"
+                              title={`托管 Agent 云电脑沙箱并发槽位 · ${quotaTip}`}
+                            >
+                              Agent 沙箱容器
+                            </span>
+                            {hasDocker && (
+                              <span className="grid-lane-spec vlm-mono" title={quotaTip}>
+                                {formatSandboxMemMb(node.agentSandboxMemoryMb)} · {node.agentSandboxCpuCores} 核
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="vlm-row vlm-shrink-0 vlm-mono grid-lane-stat">
+                            {!node.online ? (
+                              <span className="is-offline">离线</span>
+                            ) : !hasDocker ? (
+                              <span className="is-fail">无可用 Docker</span>
+                            ) : (
+                              <>
+                                <SlotTicks busy={activeSandboxes.length} total={node.agentSandboxSlots} tone="jade" />
+                                <span>{activeSandboxes.length}/{node.agentSandboxSlots}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="vlm-stack vlm-gap-sm">
+                          {!node.online && activeSandboxes.length === 0 ? (
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                              <span className="is-offline">节点离线</span>
+                            </div>
+                          ) : !hasDocker ? (
+                            <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                              <span className="is-fail">已开启沙箱，但未检测到可用 Docker</span>
+                            </div>
+                          ) : (
+                            <>
+                              {activeSandboxes.map((sid, sbIdx) => (
+                                <div
+                                  key={sid}
+                                  className="vlm-row-between grid-job-row is-sandbox"
+                                  style={sbIdx > 0 ? ({ "--grid-surge-delay": `${sbIdx * -0.65}s` } as CSSProperties) : undefined}
+                                  title={`运行中的 Agent 沙箱容器 ${sid} · ${quotaTip}`}
+                                >
+                                  <span className="vlm-row grid-job-main">
+                                    <span className="grid-job-kind">运行中</span>
+                                    <span className="vlm-trunc vlm-mono grid-job-code">{sid.slice(0, 12)}</span>
+                                  </span>
+                                  <span className="vlm-row vlm-shrink-0 vlm-mono grid-job-go">{formatSandboxMemMb(node.agentSandboxMemoryMb)}</span>
+                                </div>
+                              ))}
+                              {!node.sandbox?.imageReady && (
+                                <div className="vlm-row-wrap vlm-row-between grid-lane-note is-prep">正在构建云电脑沙箱镜像…</div>
+                              )}
+                              {sandboxIdleSlots > 0 && (
+                                <div className="vlm-row-wrap vlm-row-between grid-lane-note">
+                                  <span title={`${sandboxIdleSlots} 个空闲 Agent 沙箱容器槽位 · ${quotaTip}`}>
+                                    {activeSandboxes.length > 0
+                                      ? `余 ${sandboxIdleSlots} 个沙箱槽空闲`
+                                      : `${sandboxIdleSlots} 个沙箱槽全部空闲`}
+                                  </span>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Concurrency slot capsules: Lean compile slots & Agent sandbox containers */}
-                <div className="slot-matrix-stack">
-                  <div className="slot-matrix" aria-label={`${node.nodeName} Lean 编译并发槽位`}>
-                    <span
-                      className="slot-matrix-label mono"
-                      title="Lean 编译与正式验收并发槽位（独立于云电脑沙箱槽位）"
-                    >
-                      Lean 编译槽
-                    </span>
-                    {node.activeJobs.map(job => {
-                      const dotCls = job.kind === "ACCEPTANCE" ? "dot-pending" : "dot-active";
-                      const phaseText = JOB_PHASE_LABELS[job.phase.toLowerCase()] || job.phase;
-                      const kindShort = jobKindShortLabel(job.kind);
-                      const jobLabel = job.cardCode ? `${job.projectId}:${job.cardCode}` : job.id.slice(0, 8);
-                      return (
-                        <button
-                          key={job.id}
-                          type="button"
-                          className="slot-capsule busy"
-                          title={`${jobLabel} · ${job.kind} (${phaseText}) · 点击查看步骤详情与日志`}
-                          onClick={() => onOpenJobDetail(job.id)}
-                        >
-                          <span className={`vl-dot ${dotCls}`} />
-                          <span>{kindShort}</span>
-                          <span className="slot-capsule-name">{jobLabel}</span>
-                        </button>
-                      );
-                    })}
-                    {!node.online && node.activeJobs.length === 0 ? (
-                      <span className="slot-capsule" title="节点已离线">
-                        <span className="vl-dot dot-offline" />
-                        <span>离线</span>
-                      </span>
-                    ) : !leanActive && node.activeJobs.length === 0 ? (
-                      <span className="slot-capsule" title="当前节点未启用 Lean 编译调度">
-                        <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
-                        <span>未启用</span>
-                      </span>
-                    ) : idleSlots > 0 ? (
-                      <span
-                        className="slot-capsule"
-                        title={`${idleSlots} 个空闲 Lean 编译槽位`}
-                      >
-                        <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
-                        <span>{idleSlots > 1 ? `空闲 ×${idleSlots}` : "空闲"}</span>
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {(() => {
-                    const activeSandboxes = node.sandbox?.activeSandboxIds ?? [];
-                    const sandboxIdleSlots = Math.max(0, node.agentSandboxSlots - activeSandboxes.length);
-                    const hasDocker = node.sandbox?.backend === "DOCKER";
-                    const quotaTip = `单容器配额：${formatSandboxMemMb(node.agentSandboxMemoryMb)} / ${node.agentSandboxCpuCores} 核 / ${node.agentSandboxPidsLimit} pids`;
-                    return (
-                      <div className="slot-matrix" aria-label={`${node.nodeName} Agent 沙箱容器并发槽位`}>
-                        <span
-                          className="slot-matrix-label mono"
-                          title={`托管 Agent 云电脑沙箱并发槽位 · ${quotaTip}`}
-                        >
-                          Agent 沙箱容器
-                        </span>
-                        {!node.online && activeSandboxes.length === 0 ? (
-                          <span className="slot-capsule" title="节点已离线">
-                            <span className="vl-dot dot-offline" />
-                            <span>离线</span>
-                          </span>
-                        ) : !node.allowAgentSandbox ? (
-                          <span
-                            className="slot-capsule"
-                            title={hasDocker ? "节点已安装 Docker，可在节点配置中一键开启云电脑沙箱" : "未启用托管 Agent 云电脑沙箱，且本节点未检测到可用 Docker"}
-                          >
-                            <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
-                            <span>{hasDocker ? "未启用 · Docker 可用" : "未启用 · 无 Docker"}</span>
-                          </span>
-                        ) : !hasDocker ? (
-                          <span
-                            className="slot-capsule"
-                            style={{ color: "var(--danger-text)", borderColor: "var(--danger-border)" }}
-                            title="已开启云电脑沙箱，但本节点未检测到可用 Docker"
-                          >
-                            <span className="vl-dot dot-error" />
-                            <span>无可用 Docker</span>
-                          </span>
-                        ) : (
-                          <>
-                            {activeSandboxes.map(sid => (
-                              <span
-                                key={sid}
-                                className="slot-capsule busy"
-                                title={`运行中的 Agent 沙箱容器 ${sid} · ${quotaTip}`}
-                              >
-                                <span className="vl-dot dot-active" />
-                                <span>运行中</span>
-                                <span className="slot-capsule-name">{sid.slice(0, 12)}</span>
-                              </span>
-                            ))}
-                            {!node.sandbox?.imageReady && (
-                              <span className="slot-capsule" title="正在构建托管 Agent 云电脑沙箱镜像">
-                                <span className="vl-dot dot-pending" />
-                                <span>镜像构建中</span>
-                              </span>
-                            )}
-                            {sandboxIdleSlots > 0 && (
-                              <span
-                                className="slot-capsule"
-                                title={`${sandboxIdleSlots} 个空闲 Agent 沙箱容器槽位 · ${quotaTip}`}
-                              >
-                                <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
-                                <span>{sandboxIdleSlots > 1 ? `空闲 ×${sandboxIdleSlots}` : "空闲"}</span>
-                              </span>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {/* 4-Dimension Independent Telemetry Curves: CPU / Memory / Disk / Network RX+TX */}
-                <div className="grid-metrics-4">
+                {/* Band 3: Direct 4-Column Hairline Telemetry Ledger */}
+                <div className="grid-tele-grid">
                   {([
-                    ["CPU", "cpu", "#3B82F6", `${node.capacity.cpus || "—"} 逻辑核`],
-                    ["内存", "memory", "#F59E0B", memDetail],
-                    ["磁盘", "disk", "#10B981", diskDetail],
+                    ["CPU", "cpu", "var(--grid-celadon)", `${node.capacity.cpus || "—"} 逻辑核`],
+                    ["内存", "memory", "var(--grid-ochre)", memDetail],
+                    ["磁盘", "disk", "var(--grid-jade)", diskDetail],
                   ] as const).map(([title, key, color, sub]) => (
                     <MetricCurveCard
-                      key={key}
-                      title={title}
-                      valueLabel={isNum(node.current[key]) ? `${node.current[key]!.toFixed(1)}%` : "—"}
-                      subLabel={sub}
-                      points={node.history}
-                      primaryKey={key}
-                      primaryColor={color}
-                      ymax={100}
-                      start={startSec}
-                      end={nowSec}
-                      bucket={bucketSec}
-                      formatVal={v => (isNum(v) ? `${v.toFixed(1)}%` : "—")}
+                      key={key} title={title} valueLabel={isNum(node.current[key]) ? `${node.current[key]!.toFixed(1)}%` : "—"}
+                      currentValue={node.current[key]} subLabel={sub} points={node.history} primaryKey={key} primaryColor={color}
+                      hotThreshold={85} ymax={100} start={startSec} end={nowSec} bucket={bucketSec} formatVal={v => (isNum(v) ? `${v.toFixed(1)}%` : "—")}
                     />
                   ))}
                   <MetricCurveCard
-                    title="网络收发"
-                    valueLabel={netLabel}
-                    subLabel={netSub}
-                    points={node.history}
-                    primaryKey="rx"
-                    secondaryKey="tx"
-                    primaryColor="#3B82F6"
-                    secondaryColor="var(--chart-tx)"
-                    ymax={netMax}
-                    start={startSec}
-                    end={nowSec}
-                    bucket={bucketSec}
+                    title="网络收发" valueLabel={netLabel} subLabel={netSub} points={node.history} primaryKey="rx" secondaryKey="tx"
+                    primaryColor="var(--grid-celadon)" secondaryColor="var(--grid-tx)" ymax={netMax} start={startSec} end={nowSec} bucket={bucketSec}
                     formatVal={v => (isNum(v) ? `${formatBytes(v, true)}/s` : "—")}
                   />
                 </div>
@@ -1022,135 +1074,174 @@ export function ComputeGridView({
 
       <Modal
         open={Boolean(managingNode && draft)}
-        wide
-        title={managingNode ? `节点配置 · ${managingNode.nodeName}` : "节点配置"}
+        title="节点配置"
         ariaLabel="节点配置"
+        modalClassName="grid-cfg-modal"
         onClose={closeConfigModal}
         footer={managingNode && draft ? (
           <>
-            <button type="button" className="vl-btn" onClick={closeConfigModal} disabled={busyId === managingNode.id}>取消</button>
-            <button type="submit" form="node-config-form" className="vl-btn primary" disabled={busyId === managingNode.id || !isDraftDirty}>
-              {busyId === managingNode.id ? "保存中…" : "保存配置"}
-            </button>
+            <span className="grid-cfg-foot-hint">保存后即时下发，离线重连生效</span>
+            <div className="vlm-row vlm-gap-sm">
+              <button type="button" className="vlm-btn" onClick={closeConfigModal} disabled={busyId === managingNode.id}>取消</button>
+              <button type="submit" form="node-config-form" className="vlm-btn vlm-btn-cta" disabled={busyId === managingNode.id || !isDraftDirty}>
+                {busyId === managingNode.id ? "保存中…" : "保存配置"}
+              </button>
+            </div>
           </>
         ) : undefined}
       >
-        {managingNode && draft && (
-          <form id="node-config-form" className="vl-form" onSubmit={handleSaveNodeConfig}>
-            {!managingNode.isBuiltinCentral && managingNode.canEditSlots && (
-              <div className="vl-dep-box">
-                <label>
-                  <span>节点名称</span>
-                  <input
-                    type="text"
-                    maxLength={64}
-                    disabled={busyId === managingNode.id}
-                    value={draft.nodeName}
-                    onChange={e => setDraft(d => (d ? { ...d, nodeName: e.target.value } : d))}
-                  />
-                  <span className="vl-dep-hint">仅支持 1~64 位字母、数字、下划线、点或连字符，同账号下唯一；支持在线或离线修改，不影响节点连接与运行中的作业。</span>
-                </label>
-              </div>
-            )}
-            <div className="vl-dep-box">
-              <div className="vl-dep-head">
-                <VlCheckbox
-                  checked={draft.enabled}
-                  disabled={!managingNode.canEditRoles || busyId === managingNode.id}
-                  onChange={v => setDraft(d => (d ? { ...d, enabled: v } : d))}
-                  label="启用 Lean 编译调度"
-                />
-                <span className="muted mono" style={{ fontSize: 12 }}>
+        {managingNode && draft && (() => {
+          const busy = busyId === managingNode.id;
+          const memPctStr = draft.capacity.memoryFraction.trim();
+          const memPctRaw = Number(memPctStr);
+          const memPctText = memPctStr !== "" && Number.isFinite(memPctRaw) ? `${Math.round(memPctRaw * 100)}%` : "—";
+          const cacheSumGib = (["diagnosticCacheMaxBytes", "verifiedSeedMaxBytes", "blobCacheMaxBytes", "dependencyCacheMaxBytes"] as const)
+            .reduce((sum, key) => {
+              const v = Number(draft.capacity[key]);
+              return sum + (Number.isFinite(v) && v >= 0 ? v : 0);
+            }, 0);
+          const cacheSumText = Number.isInteger(cacheSumGib) ? String(cacheSumGib) : cacheSumGib.toFixed(1);
+          const advSummary = `内存 ${memPctText} · 保留 ${draft.capacity.hostMemoryFloorBytes || "0"} MiB · 缓存合计 ${cacheSumText} GiB · K=${draft.capacity.remoteCacheSyncMinGapModules || "0"}`;
+          const roleItems = [
+            { key: "trusted" as const, title: "受信任节点", sub: "允许授权预检与验收", needTrust: false },
+            { key: "allowDiagnostic" as const, title: "诊断检查", sub: "LEAN · CHECK", needTrust: false },
+            { key: "allowTypecheck" as const, title: "拆卡与终检", sub: "SPLIT · TERMINAL", needTrust: true },
+            { key: "allowAcceptance" as const, title: "正式验收", sub: "ACCEPTANCE · REBUILD", needTrust: true },
+            ...(managingNode.isBuiltinCentral
+              ? [{ key: "preferRemoteForDiagnostic" as const, title: "诊断优先远程", sub: "优先派发远程节点", needTrust: false }]
+              : []),
+          ];
+          const sandboxReady = managingNode.sandbox?.backend === "DOCKER" && managingNode.sandbox.imageReady;
+          const sandboxBuilding = managingNode.sandbox?.backend === "DOCKER" && !managingNode.sandbox.imageReady;
+          return (
+            <form id="node-config-form" className="grid-cfg-form" onSubmit={handleSaveNodeConfig}>
+              <div className="grid-cfg-banner">
+                <div className="vlm-row vlm-gap-sm">
+                  <span className={`vlm-dot ${managingNode.online ? "is-jade" : "is-muted"}`} aria-hidden="true" />
+                  <code className="vlm-mono grid-cfg-raw-id">{managingNode.nodeName}</code>
+                  {managingNode.isBuiltinCentral && <span className="vlm-stamp is-celadon grid-stamp">内置中央</span>}
+                </div>
+                <span className="vlm-mono grid-cfg-hw">
                   {managingNode.capacity.cpus || "—"} 核 · {managingNode.osPlatform || "未知系统"}
                 </span>
               </div>
-              {(draft.enabled || !managingNode.canEditRoles) && (
-                <>
-                  <label>
-                    <span>Lean 作业并发槽位</span>
-                    <input
-                      type="number"
-                      min={1}
-                      disabled={!managingNode.canEditSlots || busyId === managingNode.id}
-                      value={draft.configuredSlots}
-                      onChange={e => setDraft(d => (d ? { ...d, configuredSlots: e.target.value } : d))}
-                    />
-                    <span className="vl-dep-hint">并发 Lean 诊断与验收作业数上限（单槽内存按总内存均分）。</span>
-                  </label>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
-                    {([
-                      ["trusted", "受信任节点（允许授权拆卡预检与正式验收）", false],
-                      ["allowDiagnostic", "承担 Lean 诊断任务 (LEAN / CHECK)", false],
-                      ["allowTypecheck", "承担拆卡、终检与证伪预检 (SPLIT / TERMINAL / REFUTATION)", true],
-                      ["allowAcceptance", "承担正式验收与全量重编译 (ACCEPTANCE / REBUILD)", true],
-                      ...(managingNode.isBuiltinCentral ? [["preferRemoteForDiagnostic", "普通诊断优先派发至远程算力节点", false] as const] : []),
-                    ] as const).map(([key, label, needTrust]) => (
-                      <VlCheckbox key={key} checked={draft[key]} disabled={!managingNode.canEditRoles || busyId === managingNode.id || (needTrust && !draft.trusted)} onChange={v => setDraft(d => (d ? { ...d, [key]: v, ...(key === "trusted" && !v ? { allowTypecheck: false, allowAcceptance: false } : {}) } : d))} label={label} />
-                    ))}
+
+              {!managingNode.isBuiltinCentral && managingNode.canEditSlots && (
+                <div className="grid-cfg-sec">
+                  <div className="grid-cfg-sec-head">
+                    <div>
+                      <div className="grid-cfg-sec-title">节点名称</div>
+                      <div className="grid-cfg-sec-sub">仅支持 1~64 位字母、数字、下划线、点或连字符，同账号下唯一；支持在线或离线修改，不影响节点连接与运行中的作业</div>
+                    </div>
                   </div>
-                </>
+                  <input type="text" aria-label="节点名称" className="grid-cfg-input" maxLength={64} placeholder={managingNode.nodeName} disabled={busy} value={draft.nodeName} onChange={e => setDraft(d => (d ? { ...d, nodeName: e.target.value } : d))} />
+                </div>
               )}
-            </div>
 
-            {managingNode.canEditRoles && (
-              <div className="vl-dep-box">
-                <div className="vl-dep-head">
-                  <VlCheckbox checked={draft.allowAgentSandbox} disabled={busyId === managingNode.id} onChange={v => setDraft(d => (d ? { ...d, allowAgentSandbox: v } : d))} label="启用托管 Agent 云电脑沙箱 (Docker)" />
-                  {managingNode.sandbox?.backend === "DOCKER" ? (
-                    <span className={`vl-badge ${managingNode.sandbox.imageReady ? "tone-ok" : "tone-warn"}`}>{managingNode.sandbox.imageReady ? "Docker 就绪" : "镜像构建中"}</span>
-                  ) : <span className="vl-badge tone-danger">未检测到 Docker</span>}
-                </div>
-                {draft.allowAgentSandbox && (
-                  <>
-                    {[SANDBOX_NUM_FIELDS.slice(0, 2), SANDBOX_NUM_FIELDS.slice(2, 4)].map((pair, idx) => (
-                      <div key={idx} className="vl-stat-row">
-                        {pair.map(f => (
-                          <label key={f.key}>
-                            <span>{f.label}</span>
-                            <input type="number" min={f.min} max={f.max} step={f.int ? 1 : "any"} disabled={busyId === managingNode.id} value={draft[f.key]} onChange={e => setDraft(d => (d ? { ...d, [f.key]: e.target.value } : d))} />
-                          </label>
-                        ))}
+                  <div className="grid-cfg-sec">
+                    <div className="grid-cfg-sec-head">
+                      <div>
+                        <div className="grid-cfg-sec-title">Lean 编译调度</div>
+                        <div className="grid-cfg-sec-sub">控制此节点是否承接诊断、预检与正式验收作业</div>
                       </div>
-                    ))}
-                    <p className="vl-dep-hint" style={{ margin: 0 }}>保存后配置即时下发至节点，后续新建的云电脑沙箱容器立即按新配额生效。</p>
-                  </>
-                )}
-              </div>
-            )}
-
-            {managingNode.canEditSlots && (
-              <div className="vl-dep-box">
-                <div className="vl-dep-head">
-                  <strong>算力配额与本地缓存</strong>
-                  <span className="muted mono" style={{ fontSize: 12 }}>数据库集中管理 · 离线可配</span>
-                </div>
-                {Array.from({ length: Math.ceil(CAPACITY_FIELDS.length / 2) }, (_, idx) => CAPACITY_FIELDS.slice(idx * 2, idx * 2 + 2)).map((pair, idx) => (
-                  <div key={idx} className="vl-stat-row">
-                    {pair.map(f => (
-                      <label key={f.key}>
-                        <span>{f.label}</span>
-                        <input
-                          type="number"
-                          min={f.min}
-                          max={f.max}
-                          step={f.int ? 1 : "any"}
-                          disabled={busyId === managingNode.id}
-                          value={draft.capacity[f.key]}
-                          onChange={e =>
-                            setDraft(d => (d ? { ...d, capacity: { ...d.capacity, [f.key]: e.target.value } } : d))
-                          }
-                        />
-                      </label>
-                    ))}
+                      <button type="button" role="switch" aria-checked={draft.enabled} aria-label="启用 Lean 编译调度" className={`grid-cfg-switch${draft.enabled ? " is-on" : ""}`} disabled={!managingNode.canEditRoles || busy} onClick={() => setDraft(d => (d ? { ...d, enabled: !d.enabled } : d))} />
+                    </div>
+                    {(draft.enabled || !managingNode.canEditRoles) && (
+                      <div className="grid-cfg-sub">
+                        <div className="grid-cfg-kv">
+                          <span className="grid-cfg-kv-label">作业并发槽位<small>单槽内存均分</small></span>
+                          <div className="grid-cfg-unit">
+                            <input type="number" min={1} aria-label="Lean 作业并发槽位" disabled={!managingNode.canEditSlots || busy} value={draft.configuredSlots} onChange={e => setDraft(d => (d ? { ...d, configuredSlots: e.target.value } : d))} />
+                            <span>槽</span>
+                          </div>
+                        </div>
+                        <div className="grid-cfg-roles">
+                          {roleItems.map(item => {
+                            const checked = draft[item.key];
+                            const disabled = !managingNode.canEditRoles || busy || (item.needTrust && !draft.trusted);
+                            return (
+                              <button
+                                key={item.key} type="button" role="checkbox" aria-checked={checked} disabled={disabled}
+                                className={`grid-cfg-role${checked ? " is-on" : ""}`}
+                                onClick={() => setDraft(d => (d ? { ...d, [item.key]: !d[item.key], ...(item.key === "trusted" && d.trusted ? { allowTypecheck: false, allowAcceptance: false } : {}) } : d))}>
+                                <span className="grid-cfg-chk" aria-hidden="true">{checked && <Check size={10} strokeWidth={2.75} />}</span>
+                                <span className="grid-cfg-role-txt"><b>{item.title}</b><small className="vlm-mono">{item.sub}</small></span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                ))}
-                <p className="vl-dep-hint" style={{ margin: 0 }}>保存后即时下发至在线节点（离线节点在下次重连时自动生效），立即作用于后续作业与本地缓存淘汰。</p>
-              </div>
-            )}
 
-            {modalError && <p className="vl-error" role="alert">{modalError}</p>}
-          </form>
-        )}
+                  {managingNode.canEditRoles && (
+                    <div className="grid-cfg-sec">
+                      <div className="grid-cfg-sec-head">
+                        <div>
+                          <div className="vlm-row vlm-gap-sm" style={{ flexWrap: "wrap" }}>
+                            <span className="grid-cfg-sec-title">托管 Agent 云电脑沙箱</span>
+                            <span className={`vlm-stamp grid-stamp ${sandboxReady ? "is-jade" : sandboxBuilding ? "is-ochre" : "is-cinnabar"}`}>
+                              {sandboxReady ? "Docker 就绪" : sandboxBuilding ? "镜像构建中" : "未检测到 Docker"}
+                            </span>
+                          </div>
+                          <div className="grid-cfg-sec-sub">
+                            {draft.allowAgentSandbox ? "新建沙箱容器立即按下方配额生效" : "开启后可配置容器槽位与 CPU/内存配额"}
+                          </div>
+                        </div>
+                        <button type="button" role="switch" aria-checked={draft.allowAgentSandbox} aria-label="启用托管 Agent 云电脑沙箱" className={`grid-cfg-switch is-jade${draft.allowAgentSandbox ? " is-on" : ""}`} disabled={busy} onClick={() => setDraft(d => (d ? { ...d, allowAgentSandbox: !d.allowAgentSandbox } : d))} />
+                      </div>
+                      {draft.allowAgentSandbox && (
+                        <div className="grid-cfg-kv-grid grid-cfg-sub">
+                          {SANDBOX_NUM_FIELDS.map(f => (
+                            <label key={f.key} className="grid-cfg-kv">
+                              <span className="grid-cfg-kv-label">{f.label}</span>
+                              <div className="grid-cfg-unit">
+                                <input type="number" min={f.min} max={f.max} step={f.int ? 1 : "any"} disabled={busy} value={draft[f.key]} onChange={e => setDraft(d => (d ? { ...d, [f.key]: e.target.value } : d))} />
+                                <span>{f.unitLabel}</span>
+                              </div>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {managingNode.canEditSlots && (
+                    <div className="grid-cfg-sec">
+                      <button type="button" className="grid-cfg-fold" aria-expanded={advOpen} onClick={() => setAdvOpen(o => !o)}>
+                        <div className="vlm-stack vlm-gap-xs" style={{ textAlign: "left" }}>
+                          <span className="grid-cfg-sec-title">算力配额与本地缓存</span>
+                          <span className="grid-cfg-sec-sub vlm-mono">{advSummary}</span>
+                        </div>
+                        <span className={`grid-cfg-fold-act${advOpen ? " is-open" : ""}`}>{advOpen ? "收起" : "展开调整"}<ChevronDown size={14} strokeWidth={1.9} /></span>
+                      </button>
+                      {advOpen && (
+                        <div className="grid-cfg-adv">
+                          {CAPACITY_GROUPS.map(grp => (
+                            <div key={grp.id} className="grid-cfg-adv-group">
+                              <div className="grid-cfg-adv-title">{grp.title}</div>
+                              <div className="grid-cfg-kv-grid">
+                                {CAPACITY_FIELDS.filter(f => f.group === grp.id).map(f => (
+                                  <label key={f.key} className="grid-cfg-kv">
+                                    <span className="grid-cfg-kv-label">{f.label}</span>
+                                    <div className="grid-cfg-unit">
+                                      <input type="number" min={f.min} max={f.max} step={f.int ? 1 : "any"} disabled={busy} value={draft.capacity[f.key]} onChange={e => setDraft(d => (d ? { ...d, capacity: { ...d.capacity, [f.key]: e.target.value } } : d))} />
+                                      <span>{f.unitLabel}</span>
+                                    </div>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+              {modalError && <p className="vl-error" role="alert" style={{ marginTop: 10 }}>{modalError}</p>}
+            </form>
+          );
+        })()}
       </Modal>
     </section>
   );

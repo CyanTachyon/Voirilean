@@ -3,12 +3,13 @@ import { ArrowLeft, FileText, FolderKanban, GitBranch, GitCommitHorizontal, Laye
 import { apiFetch } from "./api";
 import { badgeToneClass, buildCacheBadgeMeta, isProjectAdmin, PROJECT_STATUS_LABELS, projectStatusTone } from "./domain";
 import { errorMessage, formatBytes } from "./format";
-import { SlidingTabs } from "./FormControls";
+import { TabStrip } from "./FormControls";
 import { replaceQueryParams } from "./navigation";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import { ProjectOverviewEditor } from "./ProjectOverviewEditor";
 import { toast } from "./ToastHost";
 import type { ProjectCardItem, ProjectSummary, RebuildProjectResponse, UserProfile } from "./schema";
+import "./admin/governance.css";
 import { CardsTab } from "./admin/CardsTab";
 import { CreateCardModal } from "./admin/CreateCardModal";
 import { CreateProjectModal } from "./admin/CreateProjectModal";
@@ -32,8 +33,7 @@ function readGovLocation() {
   const qs = new URLSearchParams(location.search);
   const sec = ADMIN_SECTIONS.find(s => s === qs.get("sec")) || "projects";
   const gProject = qs.get("gProject")?.trim() || null;
-  const rawPtab = qs.get("ptab") === "deps" ? "dependencies" : qs.get("ptab");
-  const ptab = PROJECT_TABS.find(t => t === rawPtab) || "docs";
+  const ptab = PROJECT_TABS.find(t => t === qs.get("ptab")) || "docs";
   const sg = SETTINGS_GROUPS.find(g => g === qs.get("sg")) || "auth";
   return { sec, gProject, ptab, sg };
 }
@@ -118,26 +118,38 @@ export function AdminPanel({
   }, [section, editingProjectId, projectTab, settingsGroup]);
 
   const cardsSeqRef = useRef(0);
+  const cardsAbortRef = useRef<AbortController | null>(null);
   const loadProjectCards = useCallback(async (pid: string) => {
+    cardsAbortRef.current?.abort();
+    const ac = new AbortController();
+    cardsAbortRef.current = ac;
     const seq = ++cardsSeqRef.current;
     try {
-      const cardsList = await apiFetch<ProjectCardItem[]>(`/api/projects/${encodeURIComponent(pid)}/cards`);
-      if (seq !== cardsSeqRef.current) return;
+      const cardsList = await apiFetch<ProjectCardItem[]>(`/api/projects/${encodeURIComponent(pid)}/cards`, { signal: ac.signal });
+      if (seq !== cardsSeqRef.current || ac.signal.aborted) return;
       setProjectCards(cardsList);
     } catch (err) {
-      if (seq !== cardsSeqRef.current) return;
+      if (seq !== cardsSeqRef.current || ac.signal.aborted) return;
       toast.error(errorMessage(err));
+    } finally {
+      if (cardsAbortRef.current === ac) cardsAbortRef.current = null;
     }
   }, []);
 
   useEffect(() => {
     if (!editingProjectId) {
+      cardsAbortRef.current?.abort();
+      cardsAbortRef.current = null;
       cardsSeqRef.current += 1;
       setProjectCards(null);
       return;
     }
     void loadProjectCards(editingProjectId);
-    return () => { cardsSeqRef.current += 1; };
+    return () => {
+      cardsAbortRef.current?.abort();
+      cardsAbortRef.current = null;
+      cardsSeqRef.current += 1;
+    };
   }, [editingProjectId, loadProjectCards]);
 
   const openProjectConfig = (p: ProjectSummary) => {
@@ -185,27 +197,17 @@ export function AdminPanel({
 
   const activeRebuildLabel = activeProject ? buildCacheBadgeMeta(activeProject.buildCache).rebuildLabel : null;
 
-  const attentionCount = (projectCards || []).filter(
-    n => n.status === "pending_approval" || n.status === "needs_human_review",
-  ).length;
+  const attentionCount = (projectCards || []).filter(n => n.status === "pending_approval" || n.status === "needs_human_review").length;
 
   return (
-    <section className="vl-panel" aria-label="管理员控制台">
-      <div className={`vl-panel-head${section === "projects" && activeProject ? " is-project-open" : ""}`}>
-        <div>
-          <div className="eyebrow">
-            {section === "users"
-              ? "平台治理 · 用户与权限"
-              : section === "settings"
-                ? "平台治理 · 系统设置"
-                : activeProject
-                  ? `项目治理 · ${activeProject.id}`
-                  : isGlobalAdmin
-                    ? "平台治理 · 多项目管理"
-                    : "项目治理"}
-          </div>
-          <h1>
-            <Shield size={20} />
+    <section className="vlm-page gov-page" aria-label="管理员控制台">
+      <div className="vlm-masthead-top gov-masthead">
+        <div className="gov-masthead-left">
+          {section === "projects" && activeProject && (
+            <div className="gov-eyebrow vlm-mono">{activeProject.id}</div>
+          )}
+          <h1 className="vlm-masthead-title vlm-row vlm-gap-sm">
+            <Shield size={18} />
             <span>
               {activeProject && section === "projects"
                 ? `治理 · ${activeProject.title}`
@@ -218,30 +220,16 @@ export function AdminPanel({
           </h1>
         </div>
         {isGlobalAdmin && !(section === "projects" && activeProject) && (
-          <div className="vl-panel-actions">
-            <SlidingTabs<AdminSection>
-              variant="tabs"
-              ariaLabel="治理模块切换"
-              value={section}
-              onChange={next => {
-                setSection(next);
-                window.scrollTo?.(0, 0);
-              }}
-              items={[
-                {
-                  value: "projects",
-                  label: (
-                    <>
-                      <FolderKanban size={14} /> 项目管理
-                      {hasPendingProjects && <span className="vl-dot dot-pending" />}
-                    </>
-                  ),
-                },
-                { value: "users", label: <><UsersIcon size={14} /> 用户与权限</> },
-                { value: "settings", label: <><Settings size={14} /> 系统设置</> },
-              ]}
-            />
-          </div>
+          <TabStrip<AdminSection>
+            ariaLabel="治理模块切换"
+            value={section}
+            onChange={val => { setSection(val); window.scrollTo?.(0, 0); }}
+            items={[
+              { value: "projects", label: <><FolderKanban size={13} /> 项目管理 {hasPendingProjects && <span className="vl-dot dot-pending" />}</> },
+              { value: "users", label: <><UsersIcon size={13} /> 用户与权限</> },
+              { value: "settings", label: <><Settings size={13} /> 系统设置</> },
+            ]}
+          />
         )}
       </div>
 
@@ -259,36 +247,25 @@ export function AdminPanel({
       )}
 
       {section === "projects" && activeProject && (
-        <div className="vl-project-workspace">
-          <div className="vl-workspace-topbar">
-            <div className="vl-workspace-ident">
-              <button
-                type="button"
-                className="vl-btn"
-                onClick={() => {
-                  setEditingProjectId(null);
-                  window.scrollTo?.(0, 0);
-                }}
-              >
+        <div className="vlm-stack vlm-gap-lg">
+          <div className="gov-proj-bar">
+            <div className="gov-proj-ident">
+              <button type="button" className="vlm-btn" onClick={() => { setEditingProjectId(null); window.scrollTo?.(0, 0); }}>
                 <ArrowLeft size={14} /> 返回项目列表
               </button>
-              <code>{activeProject.id}</code>
-              {activeProject.moduleRoot && <span className="vl-badge">{activeProject.moduleRoot}</span>}
+              <code className="vlm-mono" style={{ fontSize: 12.5 }}>{activeProject.id}</code>
+              {activeProject.moduleRoot && <span className="vlm-stamp">{activeProject.moduleRoot}</span>}
               <span className={badgeToneClass(projectStatusTone(activeProject.status))}>{PROJECT_STATUS_LABELS[activeProject.status] || activeProject.status}</span>
-              <span
-                className="muted"
-                style={{ fontSize: 12 }}
-                title="全仓总修订号（文档更新亦递增）；仅 Lean 代码变动会推进主线 Lean 版本号"
-              >
+              <span className="gov-proj-meta" title="全仓总修订号（文档更新亦递增）；仅 Lean 代码变动会推进主线 Lean 版本号">
                 {activeProject.leanToolchain} · 全仓 Rev #{activeProject.headRevisionSeq}
               </span>
             </div>
-            <div className="vl-drive-actions">
+            <div className="gov-actions">
               {canManageActive ? (
                 <>
                   <button
                     type="button"
-                    className="vl-btn"
+                    className="vlm-btn"
                     disabled={rebuildingProjectId === activeProject.id || Boolean(activeRebuildLabel)}
                     title="触发全量 Lean 编译校验、公理审计并预热中央共享产物缓存"
                     onClick={() => { void handleRebuildProject(activeProject, false); }}
@@ -300,61 +277,47 @@ export function AdminPanel({
                         ? "提交中…"
                         : "重编译预热"}
                   </button>
-                  <button type="button" className="vl-btn primary" onClick={() => openCreateCard(null)}>
+                  <button type="button" className="vlm-btn vlm-btn-cta" onClick={() => openCreateCard(null)}>
                     <Plus size={14} /> 创建任务卡
                   </button>
                 </>
               ) : (
-                <span className="vl-readonly-badge">
+                <span className="gov-readonly">
                   <Lock size={12} /> 只读浏览（非本项目管理员）
                 </span>
               )}
             </div>
           </div>
 
-          <SlidingTabs<ProjectConfigTab>
-            variant="tabs"
-            className="vl-panel-tabs"
-            ariaLabel="项目配置页签"
-            value={projectTab}
-            onChange={next => {
-              if (next === "docs") setJumpFilePath(null);
-              setProjectTab(next);
-            }}
-            items={[
-              { value: "docs", title: "项目文件", label: <><FileText size={14} /> 文件</> },
-              {
-                value: "cards",
-                title: "任务卡与审批",
-                label: (
-                  <>
-                    <Layers size={14} /> 任务卡
-                    {attentionCount > 0 && <span className="vl-pill-alert">{attentionCount}</span>}
-                  </>
-                ),
-              },
-              {
-                value: "dependencies",
-                title: "项目间依赖与申请审批",
-                label: (
-                  <>
-                    <GitBranch size={14} /> 依赖
-                    {(activeProject.pendingDependencyRequests ?? 0) > 0 && (
-                      <span className="vl-pill-alert">{activeProject.pendingDependencyRequests}</span>
-                    )}
-                  </>
-                ),
-              },
-              { value: "overview", title: "项目总纲配置 (OVERVIEW.md)", label: <><FileText size={14} /> 总纲配置</> },
-              { value: "git", title: "Git 单向同步镜像", label: <><GitCommitHorizontal size={14} /> Git</> },
-              { value: "admins", title: "项目管理员", label: <><UserCheck size={14} /> 管理员</> },
-              { value: "settings", title: "项目基本信息与自治策略", label: <><Settings size={14} /> 项目设置</> },
-            ]}
-          />
+          <div className="gov-tabs-bar">
+            <div className="vlm-utabs" role="tablist" aria-label="项目配置页签">
+              {([
+                ["docs", "项目文件", <><FileText size={13} /> 文件</>],
+                ["cards", "任务卡与审批", <><Layers size={13} /> 任务卡 {attentionCount > 0 && <span className="vl-pill-alert">{attentionCount}</span>}</>],
+                ["dependencies", "项目间依赖与申请审批", <><GitBranch size={13} /> 依赖 {(activeProject.pendingDependencyRequests ?? 0) > 0 && <span className="vl-pill-alert">{activeProject.pendingDependencyRequests}</span>}</>],
+                ["overview", "项目总纲配置 (OVERVIEW.md)", <><FileText size={13} /> 总纲配置</>],
+                ["git", "Git 单向同步镜像", <><GitCommitHorizontal size={13} /> Git</>],
+                ["admins", "项目管理员", <><UserCheck size={13} /> 管理员</>],
+                ["settings", "项目基本信息与自治策略", <><Settings size={13} /> 项目设置</>],
+              ] as const).map(([val, title, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  role="tab"
+                  title={title}
+                  aria-selected={projectTab === val}
+                  className={`vlm-utab${projectTab === val ? " is-active" : ""}`}
+                  onClick={() => { if (val === "docs") setJumpFilePath(null); setProjectTab(val); }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           {projectTab === "docs" && (
             <>
-              <div className="vl-repo-summary-bar">
+              <div className="gov-strip">
                 <span>仓库全量文件管理 · 支持 <code>docs/</code> 上传、新建、重命名与删除，并可核查 <code>src/</code> 与构建配置</span>
                 <span className="mono">
                   docs {activeProject.codeStats.docFiles.toLocaleString()} 份 ({formatBytes(activeProject.codeStats.docBytes)}) · Lean {activeProject.codeStats.leanFiles.toLocaleString()} 文件
@@ -417,12 +380,7 @@ export function AdminPanel({
           )}
 
           {projectTab === "git" && (
-            <ProjectGitTab
-              project={activeProject}
-              readOnly={readOnlyActive}
-              onMessage={toast.ok}
-              onError={toast.error}
-            />
+            <ProjectGitTab project={activeProject} readOnly={readOnlyActive} onMessage={toast.ok} onError={toast.error} />
           )}
 
           {projectTab === "admins" && (
@@ -461,13 +419,7 @@ export function AdminPanel({
       )}
 
       {isGlobalAdmin && section === "settings" && (
-        <SystemSettingsTab
-          currentUser={user}
-          group={settingsGroup}
-          onChangeGroup={setSettingsGroup}
-          onMessage={toast.ok}
-          onError={toast.error}
-        />
+        <SystemSettingsTab currentUser={user} group={settingsGroup} onChangeGroup={setSettingsGroup} onMessage={toast.ok} onError={toast.error} />
       )}
 
       {canCreateProject && (

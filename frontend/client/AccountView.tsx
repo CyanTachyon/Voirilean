@@ -1,50 +1,41 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import {
-  ArrowLeft,
-  Bot,
-  CheckCircle2,
-  Cpu,
-  Download,
-  Eye,
-  EyeOff,
-  FolderArchive,
-  KeyRound,
-  Link2,
-  LogIn,
-  LogOut,
-  Mail,
-  RefreshCw,
-  ShieldCheck,
-  User as UserIcon,
-  X,
-} from "lucide-react";
+import { Braces, Check, CheckCircle2, Compass, Cpu, Download, Eye, EyeOff, FolderArchive, KeyRound, Link2, Loader2, LogIn, LogOut, Pencil, RefreshCw, RotateCcw, ShieldCheck, X } from "lucide-react";
+import "./accountView.css";
 import { AgentProfilesTab } from "./AgentProfilesTab";
 import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, isAbortError, setToken, type DownloadProgress } from "./api";
-import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
 import { duration, errorMessage, formatBytes, maskEmail } from "./format";
-import { EmailCodeField } from "./FormControls";
-import { useAsyncStatus, useCooldown, useKeyedAction } from "./hooks";
+import { CopyButton, EmailCodeField } from "./FormControls";
+import { useAsyncStatus, useCooldown, useEmailCodeSender, useKeyedAction } from "./hooks";
+import { Modal } from "./Modal";
 import type { AccountTab, DomainId } from "./navigation";
-import type { EmailCodeSentResponse, UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
+import type { UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
 import { toast } from "./ToastHost";
 import { useSseResource } from "./useSseEvents";
+
+type OnboardingPane = "workspace" | "mcp" | "worker";
 
 const WORKER_BUNDLE_EVENTS = ["workers_changed"] as const;
 const NODE_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
-const ACCOUNT_NAV_ITEMS: readonly { id: AccountTab; label: string; icon: typeof UserIcon }[] = [
-  { id: "profile", label: "账号与安全", icon: ShieldCheck },
-  { id: "workspace", label: "工作区", icon: FolderArchive },
-  { id: "worker", label: "算力节点", icon: Cpu },
-  { id: "mcp", label: "MCP 接入", icon: Link2 },
-  { id: "agent", label: "托管 Agent", icon: Bot },
+const ACCOUNT_NAV_ITEMS: readonly { id: AccountTab; label: string; icon: typeof Compass }[] = [
+  { id: "onboarding", label: "接入配置", icon: Compass },
+  { id: "llm", label: "大模型凭证", icon: KeyRound },
+  { id: "security", label: "账号与安全", icon: ShieldCheck },
+];
+
+const ONBOARDING_PANES: readonly { value: OnboardingPane; label: ReactNode }[] = [
+  { value: "workspace", label: <><FolderArchive size={13} /> 个人工作区</> },
+  { value: "mcp", label: <><Link2 size={13} /> MCP 接入</> },
+  { value: "worker", label: <><Cpu size={13} /> 算力节点</> },
 ];
 
 interface AccountViewProps {
   user: UserProfile | null;
   authVersion?: number;
   tab: AccountTab;
+  initialOnboardingPane?: OnboardingPane | null;
+  onConsumeOnboardingPane?: () => void;
   onChangeTab: (tab: AccountTab) => void;
   onUserUpdated: () => void;
   onNavigateDomain?: (domain: DomainId, params?: Record<string, string | undefined>) => void;
@@ -66,12 +57,10 @@ function detectPreferredPlatformId(platforms: WorkerBundlePlatformView[]): strin
 function bundleContentsHint(platform: WorkerBundlePlatformView | undefined): string {
   if (!platform) return "";
   if (!platform.includesJre) {
-    return "包含 voirilean.jar、自动填好的 worker.yaml，以及全平台启动脚本（start.sh / start.ps1 / start.cmd），需本机已安装 OpenJDK 17。";
+    return "含 voirilean.jar、自动填好的 worker.yaml 与全平台启动脚本（需本机 OpenJDK 17）。";
   }
-  const osScripts = platform.osFamily === "windows" ? "Windows 启动脚本（start.ps1 / start.cmd）"
-    : platform.osFamily === "macos" ? "macOS 启动脚本（start.sh）"
-    : "Linux 启动脚本（start.sh）";
-  return `包含当前运行的服务端 voirilean.jar、内置 OpenJDK 17 JRE、自动填好的 worker.yaml，以及 ${osScripts}。`;
+  const osScripts = platform.osFamily === "windows" ? "start.ps1 / start.cmd" : "start.sh";
+  return `含 voirilean.jar、内置 OpenJDK 17 JRE、worker.yaml 与 ${osScripts}。`;
 }
 
 function platformStatusLabel(p: WorkerBundlePlatformView): string {
@@ -85,31 +74,63 @@ function platformStatusLabel(p: WorkerBundlePlatformView): string {
   return p.error ? `准备失败：${p.error}` : "准备失败";
 }
 
-function platformStatusTone(status: string): string {
-  if (status === "READY") return "tone-ok";
-  if (status === "DOWNLOADING" || status === "PENDING") return "tone-warn";
-  if (status === "FAILED") return "tone-danger";
-  return "";
+function platformStatusDot(status: string): string {
+  if (status === "READY") return "vlm-tone-jade";
+  if (status === "DOWNLOADING" || status === "PENDING") return "vlm-tone-ochre";
+  if (status === "FAILED") return "vlm-tone-cinnabar";
+  return "vlm-tone-muted";
 }
 
-interface ActiveDownloadState {
-  kind: "workspace" | "worker";
-  filename: string;
-  progress: DownloadProgress;
-  done: boolean;
-}
+interface ActiveDownloadState { kind: "workspace" | "worker"; filename: string; progress: DownloadProgress; done: boolean; }
 
-function UuidCopyRow({ label, code, actions }: { label: string; code: string; actions: ReactNode }) {
+const JRE_STATUS_LABEL: Record<string, string> = { READY: "已就绪", DOWNLOADING: "下载中…", FAILED: "准备失败" };
+const JRE_FILL_CLS: Record<string, string> = { READY: " is-ready", FAILED: " is-failed", DOWNLOADING: " is-indeterminate" };
+
+function AccountKeyBand(p: {
+  label: ReactNode; desc?: ReactNode; value: string; inline?: boolean;
+  revealed?: boolean; onToggleReveal?: () => void; revealLabel?: string;
+  copyText: string; copyLabel: string; onCopyError?: (msg: string) => void;
+  onReset?: () => void; resetLabel?: string; resetDisabled?: boolean;
+  extraActions?: ReactNode;
+}) {
   return (
-    <div className="vl-uuid-box">
-      <span>{label}</span>
-      <div className="vl-uuid-controls">
-        <code>{code}</code>
-        <div className="vl-uuid-actions">{actions}</div>
+    <div className={`acc-row${p.inline ? " is-wrap-mobile" : ""}`}>
+      <div className="acc-row-meta">
+        <span className="acc-row-label">{p.label}</span>
+        {p.desc && <span className="acc-row-desc">{p.desc}</span>}
+        {!p.inline && <code className="vlm-mono acc-code">{p.value}</code>}
+      </div>
+      <div className={`acc-row-ctrl${p.inline ? " is-stack-mobile" : ""}`}>
+        {p.inline && <code className="vlm-mono acc-code-inline">{p.value}</code>}
+        <div className="acc-icon-group">
+          {p.onToggleReveal && (
+            <button type="button" className="acc-icon-btn" onClick={p.onToggleReveal} title={p.revealLabel} aria-label={p.revealLabel}>
+              {p.revealed ? <EyeOff size={14} /> : <Eye size={14} />}
+            </button>
+          )}
+          <CopyButton iconOnly text={p.copyText} label={p.copyLabel} className="acc-icon-btn" iconSize={14} onError={p.onCopyError} />
+          {p.onReset && (
+            <>
+              <span className="acc-icon-sep" aria-hidden="true" />
+              <button type="button" className="acc-icon-btn is-danger" disabled={p.resetDisabled} onClick={p.onReset} title={p.resetLabel} aria-label={p.resetLabel}>
+                <RotateCcw size={14} />
+              </button>
+            </>
+          )}
+          {p.extraActions}
+        </div>
       </div>
     </div>
   );
 }
+
+const isDownloading = (busy: boolean, state: ActiveDownloadState | null, kind: "workspace" | "worker") =>
+  Boolean(busy && state?.kind === kind && !state.done);
+
+const downloadBtnLabel = (busy: boolean, state: ActiveDownloadState | null, kind: "workspace" | "worker", idle: string) =>
+  isDownloading(busy, state, kind)
+    ? (state!.progress.percent != null ? `下载中 ${state!.progress.percent}%` : "打包下载中…")
+    : idle;
 
 function DownloadProgressCard({ state, onCancel }: { state: ActiveDownloadState; onCancel: () => void }) {
   const { progress, done, filename } = state;
@@ -129,31 +150,30 @@ function DownloadProgressCard({ state, onCancel }: { state: ActiveDownloadState;
   const etaText = !done && progress.etaSeconds != null && progress.etaSeconds > 0.5 ? `剩余约 ${duration(progress.etaSeconds)}` : null;
 
   return (
-    <div className={`vl-download-progress${done ? " is-done" : ""}`} role="status" aria-live="polite">
-      <div className="vl-download-head">
-        <span className="vl-download-title" title={filename}>
+    <div className={`acc-dl-card${done ? " is-done" : ""}`} role="status" aria-live="polite">
+      <div className="acc-dl-head">
+        <span className="acc-dl-title" title={filename}>
           {done && <CheckCircle2 size={14} />}
           <span>{titleText}</span>
         </span>
-        <div className="vl-download-right">
-          <span className="vl-download-pct">{pctLabel}</span>
+        <div className="acc-dl-right">
+          <span className="vlm-mono acc-dl-pct">{pctLabel}</span>
           {!done && (
-            <button type="button" className="vl-download-cancel" onClick={onCancel} title="取消下载">
-              <X size={12} /> 取消
+            <button type="button" className="acc-icon-btn" onClick={onCancel} title="取消下载" aria-label="取消下载">
+              <X size={14} />
             </button>
           )}
         </div>
       </div>
-      <div className="vl-download-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
+      <div className="acc-dl-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
         <div
-          className={`vl-download-fill${isIndeterminate ? " indeterminate" : ""}${done ? " is-done" : ""}`}
+          className={`acc-dl-fill${isIndeterminate ? " is-indeterminate" : ""}${done ? " is-done" : ""}`}
           style={isIndeterminate ? undefined : { width: `${Math.max(0, Math.min(100, pct ?? 0))}%` }}
         />
       </div>
-      <div className="vl-download-meta">
+      <div className="acc-dl-meta vlm-mono">
         <span>{totalText ? `${loadedText} / ${totalText}` : `已接收 ${loadedText}`}</span>
-        {speedText && <span>{speedText}</span>}
-        {etaText && <span>{etaText}</span>}
+        <span>{[speedText, etaText].filter(Boolean).join(" · ") || (done ? "已就绪" : "")}</span>
       </div>
     </div>
   );
@@ -163,22 +183,25 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
   const [displayName, setDisplayName] = useState(user.displayName);
   const [showEmail, setShowEmail] = useState(false);
   const [emailOpen, setEmailOpen] = useState(false);
+  const [pwdOpen, setPwdOpen] = useState(false);
   const [emailForm, setEmailForm] = useState({ newEmail: "", code: "", password: "" });
-  const [sendingCode, setSendingCode] = useState(false);
   const [pwdForm, setPwdForm] = useState({ oldPassword: "", newPassword: "", confirmPassword: "" });
   const profileSt = useAsyncStatus();
   const emailSt = useAsyncStatus();
   const pwdSt = useAsyncStatus();
   const cooldown = useCooldown();
+  const { sending: sendingCode, send: sendEmailCode } = useEmailCodeSender(emailSt, cooldown);
 
   useEffect(() => { setDisplayName(user.displayName); }, [user.displayName]);
 
+  const nameTrimmed = displayName.trim();
+  const nameDirty = Boolean(nameTrimmed && nameTrimmed !== user.displayName);
+
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
-    const trimmed = displayName.trim();
-    if (!trimmed) return;
+    if (!nameTrimmed) return;
     const ok = await profileSt.run(async () => {
-      await apiFetch("/api/user/profile", { method: "PATCH", body: JSON.stringify({ displayName: trimmed }) });
+      await apiFetch("/api/user/profile", { method: "PATCH", body: JSON.stringify({ displayName: nameTrimmed }) });
       return true;
     }, "显示名称已更新。");
     if (ok) onUserUpdated();
@@ -188,19 +211,7 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
     emailSt.clear();
     if (!emailForm.password) { emailSt.setError("请先输入当前登录密码。"); return; }
     if (!emailForm.newEmail.trim()) { emailSt.setError("请先输入新邮箱地址。"); return; }
-    setSendingCode(true);
-    try {
-      const res = await apiFetch<EmailCodeSentResponse>("/api/user/email/send-code", {
-        method: "POST",
-        body: JSON.stringify({ newEmail: emailForm.newEmail.trim(), password: emailForm.password }),
-      });
-      cooldown.start(res.cooldownSeconds || 60);
-      toast.ok(res.message || "验证码已发送至新邮箱，10 分钟内有效。");
-    } catch (err) {
-      emailSt.setError(errorMessage(err));
-    } finally {
-      setSendingCode(false);
-    }
+    await sendEmailCode("/api/user/email/send-code", { newEmail: emailForm.newEmail.trim(), password: emailForm.password }, "验证码已发送至新邮箱，10 分钟内有效。");
   };
 
   const handleChangeEmail = async (e: FormEvent) => {
@@ -220,6 +231,12 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
     }
   };
 
+  const closePwdModal = () => {
+    setPwdOpen(false);
+    setPwdForm({ oldPassword: "", newPassword: "", confirmPassword: "" });
+    pwdSt.clear();
+  };
+
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
     if (pwdForm.newPassword !== pwdForm.confirmPassword) { pwdSt.setError("两次输入的新密码不一致。"); return; }
@@ -229,113 +246,117 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
     );
     if (res) {
       setToken(res.token);
-      setPwdForm({ oldPassword: "", newPassword: "", confirmPassword: "" });
+      closePwdModal();
       onUserUpdated();
     }
   };
 
+  const canSubmitPwd = !pwdSt.busy && Boolean(pwdForm.oldPassword) && pwdForm.newPassword.length >= 6 && Boolean(pwdForm.confirmPassword);
+
   return (
-    <div className="vl-account-stack">
-      <div className="vl-card-box">
-        <h3><UserIcon size={15} /> 基本信息</h3>
-        <div className="vl-account-meta-row">
-          <span>用户名：<strong className="mono">@{user.username}</strong></span>
-          <span className="vl-badge">{user.permission}</span>
-          {user.canCreateProject && <span className="vl-badge tone-ok">允许新建项目</span>}
-          {user.permission !== "ADMIN" && user.adminProjectIds.map(pid => (
-            <span key={pid} className="vl-badge tone-info">项目管理员: {pid}</span>
-          ))}
+    <>
+      <div className="acc-sec-head">
+        <div className="acc-sec-head-text">
+          <h2 className="acc-sec-title">账号与安全</h2>
+          <p className="acc-sec-sub">资料显示、绑定邮箱与登录密码</p>
         </div>
-        <form className="vl-form" onSubmit={handleSaveProfile} style={{ marginTop: 12 }}>
-          <label>
-            <span>显示名称</span>
-            <input required maxLength={64} value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder="荣誉榜与协作记录展示名称" />
-          </label>
-          {profileSt.error && <p className="vl-error" role="alert">{profileSt.error}</p>}
-          <div className="vl-form-actions">
-            <button type="submit" className="vl-btn primary" disabled={profileSt.busy || displayName.trim() === user.displayName}>
-              {profileSt.busy ? "保存中…" : "保存资料"}
-            </button>
-          </div>
-        </form>
       </div>
 
-      <div className="vl-card-box">
-        <div className="vl-account-card-head">
-          <h3><Mail size={15} /> 绑定邮箱</h3>
-          <button type="button" className="vl-btn sm" onClick={() => { setEmailOpen(v => !v); emailSt.clear(); }}>
-            {emailOpen ? "收起" : "换绑邮箱"}
-          </button>
-        </div>
-        <div className="vl-account-email-row muted">
-          <span>当前已验证邮箱：</span>
-          <span className="vl-account-email-val">
-            <strong className="mono">{showEmail ? user.email : maskEmail(user.email)}</strong>
-            <button
-              type="button"
-              className="vl-btn ghost sm"
-              style={{ height: 24, minHeight: 24, padding: "0 7px", fontSize: 11.5 }}
-              onClick={() => setShowEmail(v => !v)}
-            >
-              {showEmail ? <EyeOff size={12} /> : <Eye size={12} />} {showEmail ? "隐藏" : "显示"}
+      <div className="acc-group">
+        <div className="acc-row is-wrap-mobile">
+          <div className="acc-row-meta">
+            <span className="acc-row-label">显示名称</span>
+            <span className="acc-row-desc">在宇宙、贡献榜与协作记录中对外展示</span>
+            {profileSt.error && <p className="acc-error" role="alert">{profileSt.error}</p>}
+          </div>
+          <form className="acc-row-ctrl is-stack-mobile" onSubmit={handleSaveProfile}>
+            <input type="text" className="acc-input acc-input-inline" required maxLength={64} value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder="输入显示名称" aria-label="显示名称" />
+            <button type="submit" className={`acc-icon-btn${nameDirty && !profileSt.busy ? " is-primary" : " is-subtle"}`} disabled={profileSt.busy || !nameDirty} title={profileSt.busy ? "保存中…" : "保存显示名称"} aria-label="保存显示名称">
+              {profileSt.busy ? <Loader2 size={14} className="vl-spin" /> : <Check size={14} />}
             </button>
-          </span>
+          </form>
         </div>
-        <p className="muted" style={{ margin: "6px 0 0", fontSize: 12 }}>可用于邮箱登录与忘记密码找回。</p>
+
+        <div className="acc-row">
+          <div className="acc-row-meta">
+            <span className="acc-row-label">绑定邮箱</span>
+            <span className="acc-email-inline">
+              <code className="vlm-mono">{showEmail ? user.email : maskEmail(user.email)}</code>
+              <span aria-hidden="true">·</span>
+              <span className="vlm-dot vlm-tone-jade" aria-hidden="true" />
+              <span className="acc-email-verified">已验证</span>
+            </span>
+          </div>
+          <div className="acc-row-ctrl">
+            <div className="acc-icon-group">
+              <button type="button" className="acc-icon-btn" onClick={() => setShowEmail(v => !v)} title={showEmail ? "隐藏邮箱" : "显示邮箱"} aria-label={showEmail ? "隐藏邮箱" : "显示邮箱"}>
+                {showEmail ? <EyeOff size={14} /> : <Eye size={14} />}
+              </button>
+              <button type="button" className={`acc-icon-btn${emailOpen ? " is-active" : ""}`} onClick={() => { setEmailOpen(v => !v); emailSt.clear(); }} title={emailOpen ? "收起换绑邮箱" : "换绑邮箱"} aria-label={emailOpen ? "收起换绑邮箱" : "换绑邮箱"} aria-expanded={emailOpen}>
+                {emailOpen ? <X size={14} /> : <Pencil size={14} />}
+              </button>
+            </div>
+          </div>
+        </div>
+
         {emailOpen && (
-          <form className="vl-form" onSubmit={handleChangeEmail} style={{ marginTop: 12 }}>
-            <label>
-              <span>当前密码</span>
-              <input required type="password" autoComplete="current-password" value={emailForm.password} onChange={e => setEmailForm(f => ({ ...f, password: e.target.value }))} placeholder="换绑前需校验当前登录密码" />
-            </label>
-            <label>
-              <span>新邮箱地址</span>
-              <input required type="email" autoComplete="email" value={emailForm.newEmail} onChange={e => setEmailForm(f => ({ ...f, newEmail: e.target.value }))} placeholder="new@example.com" />
-            </label>
-            <EmailCodeField
-              label="新邮箱验证码" value={emailForm.code}
-              onChange={code => setEmailForm(f => ({ ...f, code }))}
-              sending={sendingCode} cooldownSeconds={cooldown.seconds}
-              onSend={() => void handleSendChangeEmailCode()}
-            />
-            {emailSt.error && <p className="vl-error" role="alert">{emailSt.error}</p>}
-            <div className="vl-form-actions">
-              <button type="submit" className="vl-btn primary" disabled={emailSt.busy}>{emailSt.busy ? "提交中…" : "确认换绑"}</button>
+          <form className="vl-form acc-drawer" onSubmit={handleChangeEmail}>
+            {([
+              ["acc-email-pwd", "当前密码", "password", "current-password", "password", "输入当前登录密码"],
+              ["acc-email-new", "新邮箱地址", "email", "email", "newEmail", "new@example.com"],
+            ] as const).map(([id, label, type, autoComplete, key, placeholder]) => (
+              <div key={id} className="acc-drawer-row">
+                <label className="acc-drawer-label" htmlFor={id}>{label}</label>
+                <input id={id} className="acc-input" required type={type} autoComplete={autoComplete} value={emailForm[key]} onChange={e => setEmailForm(f => ({ ...f, [key]: e.target.value }))} placeholder={placeholder} />
+              </div>
+            ))}
+            <div className="acc-drawer-field">
+              <EmailCodeField label="新邮箱验证码" value={emailForm.code} onChange={code => setEmailForm(f => ({ ...f, code }))} sending={sendingCode} cooldownSeconds={cooldown.seconds} onSend={() => void handleSendChangeEmailCode()} />
+            </div>
+            {emailSt.error && <p className="acc-error" role="alert">{emailSt.error}</p>}
+            <div className="acc-drawer-actions">
+              <button type="button" className="acc-icon-btn is-subtle" onClick={() => { setEmailOpen(false); emailSt.clear(); }} title="取消换绑" aria-label="取消换绑"><X size={14} /></button>
+              <button type="submit" className="acc-icon-btn is-primary" disabled={emailSt.busy} title={emailSt.busy ? "提交中…" : "确认换绑邮箱"} aria-label="确认换绑邮箱">
+                {emailSt.busy ? <Loader2 size={14} className="vl-spin" /> : <Check size={14} />}
+              </button>
             </div>
           </form>
         )}
+
+        <div className="acc-row">
+          <div className="acc-row-meta">
+            <span className="acc-row-label">登录密码</span>
+            <span className="acc-row-desc">更新后将立即签发新令牌，其他设备的旧登录态自动失效</span>
+          </div>
+          <div className="acc-row-ctrl">
+            <button type="button" className="acc-icon-btn" onClick={() => { pwdSt.clear(); setPwdOpen(true); }} title="修改密码" aria-label="修改密码"><Pencil size={14} /></button>
+          </div>
+        </div>
       </div>
 
-      <div className="vl-card-box">
-        <h3><KeyRound size={15} /> 修改密码</h3>
-        <form className="vl-form" onSubmit={handleChangePassword} style={{ marginTop: 10 }}>
-          <label>
-            <span>当前密码</span>
-            <input required type="password" autoComplete="current-password" value={pwdForm.oldPassword} onChange={e => setPwdForm(f => ({ ...f, oldPassword: e.target.value }))} />
-          </label>
-          <div className="vl-form-grid-2">
-            <label>
-              <span>新密码</span>
-              <input required minLength={6} type="password" autoComplete="new-password" value={pwdForm.newPassword} onChange={e => setPwdForm(f => ({ ...f, newPassword: e.target.value }))} placeholder="至少 6 位" />
+      <Modal open={pwdOpen} title="修改密码" modalClassName="acc-pwd-modal" onClose={closePwdModal}>
+        <form className="vl-form acc-modal-form" onSubmit={handleChangePassword}>
+          <p className="acc-desc is-muted">更新后将立即签发新令牌，其他设备的旧登录态自动失效。</p>
+          {([
+            ["当前密码", "current-password", "oldPassword", "输入当前密码", undefined],
+            ["新密码", "new-password", "newPassword", "至少 6 位", 6],
+            ["确认新密码", "new-password", "confirmPassword", "再次输入新密码", 6],
+          ] as const).map(([label, autoComplete, key, placeholder, minLength]) => (
+            <label key={key}>
+              <span>{label}</span>
+              <input required minLength={minLength} type="password" autoComplete={autoComplete} value={pwdForm[key]} onChange={e => setPwdForm(f => ({ ...f, [key]: e.target.value }))} placeholder={placeholder} />
             </label>
-            <label>
-              <span>确认新密码</span>
-              <input required minLength={6} type="password" autoComplete="new-password" value={pwdForm.confirmPassword} onChange={e => setPwdForm(f => ({ ...f, confirmPassword: e.target.value }))} placeholder="再次输入新密码" />
-            </label>
-          </div>
-          {pwdSt.error && <p className="vl-error" role="alert">{pwdSt.error}</p>}
+          ))}
+          {pwdSt.error && <p className="acc-error" role="alert">{pwdSt.error}</p>}
           <div className="vl-form-actions">
-            <button
-              type="submit"
-              className="vl-btn primary"
-              disabled={pwdSt.busy || !pwdForm.oldPassword || pwdForm.newPassword.length < 6 || !pwdForm.confirmPassword}
-            >
-              {pwdSt.busy ? "更新中…" : "更新密码"}
+            <button type="button" className="acc-icon-btn is-subtle" onClick={closePwdModal} title="取消" aria-label="取消"><X size={14} /></button>
+            <button type="submit" className="acc-icon-btn is-primary" disabled={!canSubmitPwd} title={pwdSt.busy ? "更新中…" : "更新密码"} aria-label="更新密码">
+              {pwdSt.busy ? <Loader2 size={14} className="vl-spin" /> : <Check size={14} />}
             </button>
           </div>
         </form>
-      </div>
-    </div>
+      </Modal>
+    </>
   );
 }
 
@@ -343,6 +364,8 @@ export function AccountView({
   user,
   authVersion = 0,
   tab,
+  initialOnboardingPane = null,
+  onConsumeOnboardingPane,
   onChangeTab,
   onUserUpdated,
   onNavigateDomain,
@@ -351,7 +374,12 @@ export function AccountView({
 }: AccountViewProps) {
   const { busyKey, run: runAccountAction } = useKeyedAction();
   const busy = busyKey !== null;
-  const [error, setError] = useState("");
+  const [pane, setPane] = useState<OnboardingPane>(initialOnboardingPane ?? "workspace");
+  const [sectionError, setSectionError] = useState<{ section: "uuid" | OnboardingPane; message: string } | null>(null);
+  const setErrorFor = useCallback((section: "uuid" | OnboardingPane, message: string) => {
+    setSectionError(message ? { section, message } : null);
+  }, []);
+  const clearError = useCallback(() => setSectionError(null), []);
   const [nodeName, setNodeName] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState("");
   const [downloadState, setDownloadState] = useState<ActiveDownloadState | null>(null);
@@ -359,6 +387,12 @@ export function AccountView({
   const [showSecretUrl, setShowSecretUrl] = useState(false);
   const userEditedNodeName = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!initialOnboardingPane) return;
+    setPane(initialOnboardingPane);
+    onConsumeOnboardingPane?.();
+  }, [initialOnboardingPane, onConsumeOnboardingPane]);
 
   const cancelActiveDownload = useCallback(() => {
     const ctrl = abortControllerRef.current;
@@ -374,11 +408,10 @@ export function AccountView({
     setData: setBundleStatus,
     busy: bundleLoading,
     error: bundleError,
-    refresh: refreshBundleStatus,
   } = useSseResource<WorkerBundleStatusResponse>({
     url: "/api/user/worker-bundle/status",
     events: WORKER_BUNDLE_EVENTS,
-    enabled: Boolean(user && tab === "worker"),
+    enabled: Boolean(user && tab === "onboarding" && pane === "worker"),
     authVersion,
     onLoaded: res => {
       setNodeName(prev => (userEditedNodeName.current && prev ? prev : res.suggestedNodeName));
@@ -387,17 +420,17 @@ export function AccountView({
   });
 
   useEffect(() => () => { cancelActiveDownload(); }, [cancelActiveDownload]);
-  useEffect(() => { setError(""); }, [tab]);
-  useEffect(() => { if (bundleError) setError(bundleError); }, [bundleError]);
+  useEffect(() => { clearError(); }, [tab, pane, clearError]);
+  useEffect(() => { if (bundleError) setErrorFor("worker", bundleError); }, [bundleError, setErrorFor]);
 
   if (!user) {
     return (
       <div className="vl-main-workspace">
-        <section className="vl-panel" aria-label="个人中心">
-          <div className="vl-card-box" style={{ maxWidth: 460, margin: "48px auto", textAlign: "center" }}>
-            <h2 style={{ marginTop: 0 }}>请先登录账号</h2>
-            <p className="muted">登录后可在个人中心管理资料与邮箱安全、下载工作区与算力节点包、获取 MCP 链接及配置托管 Agent。</p>
-            <button type="button" className="vl-btn primary" onClick={onRequestLogin}>
+        <section className="vlm-page acc-sheet" aria-label="设置">
+          <div className="acc-empty-auth">
+            <h1>请先登录账号</h1>
+            <p>登录后可管理接入配置、大模型凭证与账号安全。</p>
+            <button type="button" className="vlm-btn vlm-btn-cta" onClick={onRequestLogin}>
               <LogIn size={14} /> 登录 / 注册
             </button>
           </div>
@@ -418,36 +451,23 @@ export function AccountView({
     nodeNameValid
   );
 
-  const withBusy = (work: () => Promise<void>) =>
-    runAccountAction("action", async () => { setError(""); await work(); }, { onError: setError });
+  const withBusy = (section: "uuid" | OnboardingPane, work: () => Promise<void>) =>
+    runAccountAction("action", async () => { clearError(); await work(); }, { onError: msg => setErrorFor(section, msg) });
 
-  const resetUuid = async () => {
-    if (!(await confirmDialog({
-      title: "重置工作区 UUID",
-      message: "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与请求头鉴权 MCP 客户端都需要更换新 UUID（不影响算力节点）。",
-      confirmLabel: "确认重置",
-      danger: true,
-    }))) return;
-    await withBusy(async () => {
-      await apiFetch("/api/user/uuid/reset", { method: "POST" });
-      toast.ok("已重置工作区 UUID。");
+  const resetSecret = async (section: "uuid" | "mcp", title: string, message: string, url: string, okMsg: string) => {
+    if (!(await confirmDialog({ title, message, confirmLabel: "确认重置", danger: true }))) return;
+    await withBusy(section, async () => {
+      await apiFetch(url, { method: "POST" });
+      toast.ok(okMsg);
       onUserUpdated();
     });
   };
 
-  const resetMcpToken = async () => {
-    if (!(await confirmDialog({
-      title: "重置 MCP 私密链接密钥",
-      message: "确定重置个人 MCP 密钥吗？旧链接将立即失效，已使用该链接接入的客户端需更新地址（不影响 Work UUID 与算力节点）。",
-      confirmLabel: "确认重置",
-      danger: true,
-    }))) return;
-    await withBusy(async () => {
-      await apiFetch("/api/user/mcp-token/reset", { method: "POST" });
-      toast.ok("已重置 MCP 私密链接密钥。");
-      onUserUpdated();
-    });
-  };
+  const resetUuid = () =>
+    resetSecret("uuid", "重置工作区 UUID", "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与请求头鉴权 MCP 客户端都需要更换新 UUID（不影响算力节点）。", "/api/user/uuid/reset", "已重置工作区 UUID。");
+
+  const resetMcpToken = () =>
+    resetSecret("mcp", "重置 MCP 私密链接密钥", "确定重置个人 MCP 密钥吗？旧链接将立即失效，已使用该链接接入的客户端需更新地址（不影响 Work UUID 与算力节点）。", "/api/user/mcp-token/reset", "已重置 MCP 私密链接密钥。");
 
   const runDownload = (
     kind: "workspace" | "worker",
@@ -459,7 +479,7 @@ export function AccountView({
     return runAccountAction(
       `download:${kind}`,
       async () => {
-        setError("");
+        clearError();
         try {
           const totalBytes = await executor(controller.signal, progress => {
             if (abortControllerRef.current === controller) setDownloadState({ kind, filename, progress, done: false });
@@ -477,7 +497,7 @@ export function AccountView({
           if (abortControllerRef.current === controller) abortControllerRef.current = null;
         }
       },
-      { onError: setError },
+      { onError: msg => setErrorFor(kind, msg) },
     );
   };
 
@@ -487,7 +507,7 @@ export function AccountView({
     );
 
   const triggerPrepare = (platformId?: string) =>
-    withBusy(async () => {
+    withBusy("worker", async () => {
       const qs = platformId ? `?platform=${encodeURIComponent(platformId)}` : "";
       const res = await apiFetch<WorkerBundleStatusResponse>(`/api/user/worker-bundle/prepare${qs}`, { method: "POST" });
       setBundleStatus(res);
@@ -496,7 +516,7 @@ export function AccountView({
   const downloadWorker = async () => {
     if (!activePlatform) return;
     if (!nodeNameValid) {
-      setError("节点名称仅支持 1~64 位字母、数字、下划线、点或连字符。");
+      setErrorFor("worker", "节点名称仅支持 1~64 位字母、数字、下划线、点或连字符。");
       return;
     }
     await runDownload("worker", `voirilean-worker-${trimmedNodeName}-${activePlatform.id}.zip`, (signal, onProgress) =>
@@ -510,289 +530,229 @@ export function AccountView({
 
   const maskedWorkUuid =
     user.workUuid.length > 12
-      ? `${user.workUuid.slice(0, 8)}••••••••••••••••••••${user.workUuid.slice(-4)}`
-      : "••••••••••••••••";
+      ? `${user.workUuid.slice(0, 8)}••••••••${user.workUuid.slice(-4)}`
+      : "••••••••••••";
 
-  const renderWorkUuidBox = (label: string) => (
-    <UuidCopyRow
-      label={label}
-      code={showWorkUuid ? user.workUuid : maskedWorkUuid}
-      actions={(
-        <>
-          <button type="button" className="vl-btn sm" onClick={() => setShowWorkUuid(v => !v)}>
-            {showWorkUuid ? <EyeOff size={13} /> : <Eye size={13} />} {showWorkUuid ? "隐藏" : "显示"}
-          </button>
-          <CopyButton text={user.workUuid} className="vl-btn sm" iconSize={13} onError={setError} />
-          <span className="vl-topbar-sep" aria-hidden="true" />
-          <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
-            <RefreshCw size={13} /> 重置
-          </button>
-        </>
-      )}
-    />
-  );
+  const workspaceDownloading = isDownloading(busy, downloadState, "workspace");
+  const workerDownloading = isDownloading(busy, downloadState, "worker");
 
   return (
     <div className="vl-main-workspace">
-      <section className="vl-panel vl-account-panel" aria-label="个人中心">
-        <div className="vl-panel-head">
-          <div>
-            <div className="eyebrow">个人账号与接入</div>
-            <h1>
-              <UserIcon size={20} />
-              <span>{user.displayName}</span>
-              {user.displayName !== user.username && (
-                <small className="muted mono" style={{ fontSize: 13, fontWeight: 400 }}>@{user.username}</small>
-              )}
-            </h1>
+      <section className="vlm-page acc-sheet" aria-label="设置">
+        <header className="acc-masthead">
+          <div className="acc-identity">
+            <h1 className="acc-title">{user.displayName}</h1>
+            <span className="vlm-mono acc-handle">@{user.username}</span>
+            <span className={`vlm-stamp vlm-mono acc-stamp ${user.permission === "ADMIN" ? "vlm-tone-ochre" : "vlm-tone-muted"}`}>
+              {user.permission}
+            </span>
+            {user.canCreateProject && <span className="vlm-stamp vlm-tone-celadon acc-stamp">允许新建项目</span>}
+            {user.permission !== "ADMIN" && user.adminProjectIds.map(pid => (
+              <span key={pid} className="vlm-stamp vlm-tone-muted vlm-mono acc-stamp">项目管理员: {pid}</span>
+            ))}
           </div>
-          <div className="vl-panel-actions" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <button
-              type="button"
-              className="vl-btn sm"
-              title="返回上一页"
-              onClick={() => (window.history.length > 1 ? window.history.back() : onNavigateDomain?.("cosmos"))}
-            >
-              <ArrowLeft size={13} /> 返回
-            </button>
-            <button
-              type="button"
-              className="vl-badge vl-badge-btn"
-              title="前往运行台查看我的活跃会话"
-              onClick={() => onNavigateDomain?.("mission", { q: user.username })}
-            >
-              我的活跃会话 {user.activeSessionsCount ?? 0} ↗
-            </button>
-            <button
-              type="button"
-              className="vl-badge vl-badge-btn"
-              title="前往算力网查看我接入的计算节点"
-              onClick={() => onNavigateDomain?.("grid", { mine: "1" })}
-            >
-              我的节点 {user.workerNodesCount ?? 0} ↗
-            </button>
-          </div>
-        </div>
 
-        <div className="vl-account-layout">
-          <nav className="vl-account-nav" role="tablist" aria-label="个人中心分区">
-            {ACCOUNT_NAV_ITEMS.map(item => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className={`vl-account-nav-btn${active ? " active" : ""}`}
-                  onClick={() => onChangeTab(item.id)}
-                >
-                  <Icon size={15} />
-                  <span>{item.label}</span>
+          <div className="acc-head-actions">
+            <button type="button" className="acc-head-link" title="前往调度中心查看我的活跃会话" onClick={() => onNavigateDomain?.("mission", { q: user.username })}>
+              活跃会话 <b className="vlm-num">{user.activeSessionsCount ?? 0}</b> ↗
+            </button>
+            <button type="button" className="acc-head-link" title="前往算力网查看我接入的计算节点" onClick={() => onNavigateDomain?.("grid", { mine: "1" })}>
+              节点 <b className="vlm-num">{user.workerNodesCount ?? 0}</b> ↗
+            </button>
+            {onLogout && (
+              <>
+                <span className="vlm-masthead-sep" aria-hidden="true" />
+                <button type="button" className="acc-head-link is-danger" title={`退出当前账号 @${user.username}`} onClick={onLogout}>
+                  <LogOut size={13} /> 退出登录
                 </button>
-              );
-            })}
+              </>
+            )}
+          </div>
+        </header>
+
+        <div className="acc-layout">
+          <nav className="acc-nav" role="tablist" aria-label="设置分区">
+            {ACCOUNT_NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+              <button key={id} type="button" role="tab" aria-selected={tab === id} className={`acc-nav-btn${tab === id ? " is-active" : ""}`} onClick={() => onChangeTab(id)}>
+                <Icon size={15} />
+                <span>{label}</span>
+              </button>
+            ))}
           </nav>
 
-          <div className="vl-account-body">
-            {tab === "profile" && (
-              <ProfileSecuritySection user={user} onUserUpdated={onUserUpdated} />
-            )}
-
-            {tab === "workspace" && (
-              <div className="vl-card-box vl-account-stack">
-                <h3><FolderArchive size={15} /> 个人工作区</h3>
-                {renderWorkUuidBox("个人 Work UUID（用于 Agent 工作区与请求头鉴权 MCP 接入）")}
-                <p className="muted" style={{ margin: 0 }}>
-                  下载并解压个人工作区压缩包，即可让 Agent 直接接入平台开展探索与证明；已有工作区可通过 <code>vl.sh update</code> 原地更新。
-                </p>
-                {downloadState?.kind === "workspace" && (
-                  <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
-                )}
-                {error && <p className="vl-error" role="alert">{error}</p>}
-                <div className="vl-form-actions">
-                  <button type="button" className="vl-btn primary" disabled={busy} onClick={() => void downloadWorkspace()}>
-                    <Download size={14} />{" "}
-                    {busy && downloadState?.kind === "workspace" && !downloadState.done
-                      ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "打包下载中…")
-                      : "下载工作区 ZIP"}
-                  </button>
+          <div className="acc-main">
+            {tab === "onboarding" && (
+              <>
+                <div className="acc-sec-head">
+                  <div className="acc-sec-head-text">
+                    <h2 className="acc-sec-title">接入配置</h2>
+                    <p className="acc-sec-sub">管理个人凭证、工作区、MCP 与算力节点</p>
+                  </div>
                 </div>
-              </div>
-            )}
 
-            {tab === "worker" && (
-              <div className="vl-card-box vl-worker-bundle-panel">
-                <h3><Cpu size={15} /> 接入我的算力节点</h3>
-                {bundleLoading && !bundleStatus ? (
-                  <p className="muted">正在查询中央服务器打包状态…</p>
-                ) : bundleStatus && !bundleStatus.enabled ? (
-                  <p className="vl-error">中央服务器未开启算力节点打包下载功能。</p>
-                ) : bundleStatus ? (
-                  <>
-                    <div className="vl-bundle-meta-grid">
-                      <label className="vl-bundle-field">
-                        <span>节点名称（同账号下唯一；若已存在则复用该节点令牌）</span>
-                        <input
-                          type="text"
-                          className="vl-input"
-                          value={nodeName}
-                          placeholder="worker-1"
-                          maxLength={64}
-                          onChange={e => { userEditedNodeName.current = true; setNodeName(e.target.value); }}
-                        />
-                        {trimmedNodeName && !nodeNameValid && (
-                          <small className="vl-field-warn">仅支持字母、数字、<code>_</code>、<code>.</code>、<code>-</code>（1~64 字符）</small>
-                        )}
-                      </label>
-                      <div className="vl-bundle-field">
-                        <span>中央接入地址</span>
-                        <code className="vl-bundle-url">{bundleStatus.serverUrl}</code>
+                <div className="acc-group">
+                  <AccountKeyBand
+                    inline label="Work UUID" desc="CLI 工作区与请求头鉴权 MCP 凭据（与算力节点独立）"
+                    value={showWorkUuid ? user.workUuid : maskedWorkUuid}
+                    revealed={showWorkUuid} onToggleReveal={() => setShowWorkUuid(v => !v)}
+                    revealLabel={showWorkUuid ? "隐藏 Work UUID" : "显示 Work UUID"}
+                    copyText={user.workUuid} copyLabel="复制 Work UUID" onCopyError={msg => setErrorFor("uuid", msg)}
+                    onReset={() => void resetUuid()} resetLabel="重置 Work UUID" resetDisabled={busy}
+                  />
+                  {sectionError?.section === "uuid" && <div className="acc-group-body"><p className="acc-error" role="alert">{sectionError.message}</p></div>}
+                </div>
+
+                <div className="acc-pills" role="tablist" aria-label="接入方式">
+                  {ONBOARDING_PANES.map(item => (
+                    <button key={item.value} type="button" role="tab" aria-selected={pane === item.value} className={`acc-pill${pane === item.value ? " is-active" : ""}`} onClick={() => setPane(item.value)}>
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+
+                {pane === "workspace" && (
+                  <div className="acc-group">
+                    <div className="acc-row">
+                      <div className="acc-row-meta">
+                        <span className="acc-row-label">下载个人工作区</span>
+                        <span className="acc-row-desc">
+                          下载并解压即可接入平台开展探索与证明；已有工作区可在目录内运行 <code className="vlm-mono">vl.sh update</code> 原地更新。
+                        </span>
+                      </div>
+                      <div className="acc-row-ctrl">
+                        <button type="button" className="acc-icon-btn is-primary" disabled={busy} onClick={() => void downloadWorkspace()} title={downloadBtnLabel(busy, downloadState, "workspace", "下载工作区 ZIP")} aria-label="下载工作区 ZIP">
+                          {workspaceDownloading ? <Loader2 size={14} className="vl-spin" /> : <Download size={14} />}
+                        </button>
                       </div>
                     </div>
+                    {(downloadState?.kind === "workspace" || sectionError?.section === "workspace") && (
+                      <div className="acc-group-body">
+                        {downloadState?.kind === "workspace" && <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />}
+                        {sectionError?.section === "workspace" && <p className="acc-error" role="alert">{sectionError.message}</p>}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                    <div className="vl-bundle-platforms" role="radiogroup" aria-label="选择目标系统">
-                      {bundleStatus.platforms.map(p => {
-                        const selected = p.id === selectedPlatform;
-                        const statusTone = platformStatusTone(p.status);
-                        return (
-                          <div key={p.id} className={`vl-platform-option${selected ? " selected" : ""}`}>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              className="vl-platform-main"
-                              style={{ flex: 1, textAlign: "left" }}
-                              onClick={() => setSelectedPlatform(p.id)}
-                            >
-                              <strong>{p.label}</strong>
-                              <span className={`vl-platform-status${statusTone ? ` ${statusTone}` : ""}`}>{platformStatusLabel(p)}</span>
-                            </button>
-                            {(p.status === "FAILED" || p.status === "PENDING") && p.includesJre && (
-                              <button
-                                type="button"
-                                className="vl-btn sm"
-                                disabled={busy}
-                                onClick={() => void triggerPrepare(p.id)}
-                              >
-                                <RefreshCw size={12} /> {p.status === "FAILED" ? "重试下载" : "立即准备"}
-                              </button>
-                            )}
+                {pane === "mcp" && (
+                  <div className="acc-group">
+                    {user.mcp && (
+                      <>
+                        <AccountKeyBand
+                          label={<><span className="vlm-dot vlm-tone-ochre" aria-hidden="true" />免鉴权私密链接</>}
+                          desc="重置仅使旧链接失效，不影响 Work UUID 与算力节点"
+                          value={showSecretUrl ? user.mcp.secretUrl : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••`}
+                          revealed={showSecretUrl} onToggleReveal={() => setShowSecretUrl(v => !v)}
+                          revealLabel={showSecretUrl ? "隐藏私密链接" : "显示私密链接"}
+                          copyText={user.mcp.secretUrl} copyLabel="复制私密链接" onCopyError={msg => setErrorFor("mcp", msg)}
+                          onReset={() => void resetMcpToken()} resetLabel="重置 MCP 私密链接密钥" resetDisabled={busy}
+                        />
+                        <AccountKeyBand
+                          label="请求头鉴权接入（X-User-UUID）" desc="自动携带上方 Work UUID 统一凭据"
+                          value={user.mcp.mcpUrl} copyText={user.mcp.mcpUrl} copyLabel="复制 MCP 地址"
+                          onCopyError={msg => setErrorFor("mcp", msg)}
+                          extraActions={
+                            <CopyButton
+                              iconOnly icon={<Braces size={14} />}
+                              text={JSON.stringify({ mcpServers: { voirilean: { type: "http", url: user.mcp.mcpUrl, headers: { "X-User-UUID": user.workUuid } } } }, null, 2)}
+                              label="复制 MCP JSON 配置" className="acc-icon-btn" iconSize={14}
+                              onError={msg => setErrorFor("mcp", msg)}
+                            />
+                          }
+                        />
+                      </>
+                    )}
+                    {sectionError?.section === "mcp" && <div className="acc-group-body"><p className="acc-error" role="alert">{sectionError.message}</p></div>}
+                  </div>
+                )}
+
+                {pane === "worker" && (
+                  <div className="acc-group">
+                    <div className="acc-group-body">
+                      {bundleLoading && !bundleStatus ? (
+                        <p className="acc-desc is-muted">正在查询打包状态…</p>
+                      ) : bundleStatus && !bundleStatus.enabled ? (
+                        <p className="acc-error">中央服务器未开启算力节点打包下载功能。</p>
+                      ) : bundleStatus ? (
+                        <>
+                          <div className="acc-meta-grid">
+                            <label className="acc-field">
+                              <span>节点名称（同账号下唯一；若已存在则复用该节点令牌）</span>
+                              <input type="text" className="acc-input" value={nodeName} placeholder="worker-1" maxLength={64} onChange={e => { userEditedNodeName.current = true; setNodeName(e.target.value); }} />
+                              {trimmedNodeName && !nodeNameValid && (
+                                <small className="vl-field-warn">仅支持字母、数字、<code>_</code>、<code>.</code>、<code>-</code>（1~64 字符）</small>
+                              )}
+                            </label>
+                            <div className="acc-field">
+                              <span>中央接入地址</span>
+                              <code className="vlm-mono acc-url-box">{bundleStatus.serverUrl}</code>
+                            </div>
                           </div>
-                        );
-                      })}
+
+                          <div className="acc-platform-grid" role="radiogroup" aria-label="选择目标系统">
+                            {bundleStatus.platforms.map(p => {
+                              const selected = p.id === selectedPlatform;
+                              return (
+                                <div key={p.id} className={`acc-platform${selected ? " is-selected" : ""}`}>
+                                  <button type="button" role="radio" aria-checked={selected} className="acc-platform-main" onClick={() => setSelectedPlatform(p.id)}>
+                                    <strong>{p.label}</strong>
+                                    <span className="acc-platform-status">
+                                      <span className={`vlm-dot ${platformStatusDot(p.status)}`} aria-hidden="true" />
+                                      <span className="vlm-num">{platformStatusLabel(p)}</span>
+                                    </span>
+                                  </button>
+                                  {(p.status === "FAILED" || p.status === "PENDING") && p.includesJre && (
+                                    <button type="button" className="acc-icon-btn" disabled={busy} onClick={() => void triggerPrepare(p.id)} title={p.status === "FAILED" ? "重试准备 JRE" : "开始准备 JRE"} aria-label={p.status === "FAILED" ? "重试准备 JRE" : "开始准备 JRE"}>
+                                      <RefreshCw size={14} />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {activePlatform?.includesJre && (
+                            <div className="acc-jre-strip" role="status" aria-live="polite">
+                              <div className="acc-jre-head">
+                                <span className="vlm-row vlm-gap-sm">
+                                  <span className={`vlm-dot ${platformStatusDot(activePlatform.status)}`} aria-hidden="true" />
+                                  <span>OpenJDK 17 JRE 预准备 · {activePlatform.label}</span>
+                                </span>
+                                <span>{JRE_STATUS_LABEL[activePlatform.status] ?? "等待准备"}</span>
+                              </div>
+                              <div className="acc-jre-track">
+                                <div
+                                  className={`acc-jre-fill${JRE_FILL_CLS[activePlatform.status] ?? ""}`}
+                                  style={activePlatform.status === "READY" || activePlatform.status === "FAILED" ? { width: "100%" } : activePlatform.status === "PENDING" ? { width: "12%" } : undefined}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {activePlatform && <p className="acc-desc is-muted">{bundleContentsHint(activePlatform)}</p>}
+                          {!bundleStatus.jarAvailable && <p className="acc-error" role="alert">服务端暂未就绪算力节点安装包，请联系管理员处理。</p>}
+                        </>
+                      ) : null}
+
+                      {downloadState?.kind === "worker" && <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />}
+                      {sectionError?.section === "worker" && <p className="acc-error" role="alert">{sectionError.message}</p>}
                     </div>
 
-                    {activePlatform && <p className="muted" style={{ margin: 0 }}>{bundleContentsHint(activePlatform)}</p>}
-                    {!bundleStatus.jarAvailable && (
-                      <p className="vl-error" role="alert">服务端暂未就绪算力节点安装包，请联系管理员处理。</p>
-                    )}
-                  </>
-                ) : null}
-
-                {downloadState?.kind === "worker" && (
-                  <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
+                    <div className="acc-group-foot">
+                      <button type="button" className="acc-icon-btn is-primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()} title={downloadBtnLabel(busy, downloadState, "worker", "下载算力节点 ZIP")} aria-label="下载算力节点 ZIP">
+                        {workerDownloading ? <Loader2 size={14} className="vl-spin" /> : <Download size={14} />}
+                      </button>
+                    </div>
+                  </div>
                 )}
-                {error && <p className="vl-error" role="alert">{error}</p>}
-                <div className="vl-form-actions">
-                  <button type="button" className="vl-btn" disabled={busy || bundleLoading} onClick={() => void refreshBundleStatus(true)}>
-                    <RefreshCw size={14} /> 刷新状态
-                  </button>
-                  <button type="button" className="vl-btn primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()}>
-                    <Download size={14} />{" "}
-                    {busy && downloadState?.kind === "worker" && !downloadState.done
-                      ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "正在流式打包下载…")
-                      : "下载算力节点 ZIP"}
-                  </button>
-                </div>
-              </div>
+              </>
             )}
 
-            {tab === "mcp" && (
-              <div className="vl-card-box vl-worker-bundle-panel">
-                <h3><Link2 size={15} /> MCP 接入</h3>
-                {user.mcp && (
-                  <>
-                    <p className="muted" style={{ margin: 0 }}>
-                      无需下载本地工作区，通过 Streamable HTTP MCP 直接接入平台开展探索与证明。
-                    </p>
-                    <UuidCopyRow
-                      label="免鉴权私密链接（适用于仅支持填写 URL 的 MCP 客户端，请妥善保管）"
-                      code={
-                        showSecretUrl
-                          ? user.mcp.secretUrl
-                          : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••`
-                      }
-                      actions={(
-                        <>
-                          <button type="button" className="vl-btn sm" onClick={() => setShowSecretUrl(v => !v)}>
-                            {showSecretUrl ? <EyeOff size={13} /> : <Eye size={13} />} {showSecretUrl ? "隐藏" : "显示"}
-                          </button>
-                          <CopyButton text={user.mcp.secretUrl} className="vl-btn sm" iconSize={13} onError={setError} />
-                          <span className="vl-topbar-sep" aria-hidden="true" />
-                          <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetMcpToken()} title="重置 MCP 私密链接密钥">
-                            <RefreshCw size={13} /> 重置密钥
-                          </button>
-                        </>
-                      )}
-                    />
-                    <p className="vl-dep-hint" style={{ margin: "-6px 0 0" }}>
-                      提示：重置 MCP 私密链接密钥仅使旧链接失效，不影响 Work UUID 与已接入的本地工作区或算力节点。
-                    </p>
-                    <UuidCopyRow
-                      label="请求头鉴权接入（通过 X-User-UUID 请求头认证）"
-                      code={user.mcp.mcpUrl}
-                      actions={(
-                        <>
-                          <CopyButton text={user.mcp.mcpUrl} label="复制地址" className="vl-btn sm" iconSize={13} onError={setError} />
-                          <CopyButton
-                            text={JSON.stringify({
-                              mcpServers: {
-                                voirilean: {
-                                  type: "http",
-                                  url: user.mcp.mcpUrl,
-                                  headers: { "X-User-UUID": user.workUuid },
-                                },
-                              },
-                            }, null, 2)}
-                            label="复制 JSON 配置"
-                            className="vl-btn sm"
-                            iconSize={13}
-                            onError={setError}
-                          />
-                        </>
-                      )}
-                    />
-                  </>
-                )}
-                {error && <p className="vl-error" role="alert">{error}</p>}
-              </div>
-            )}
+            {tab === "llm" && <AgentProfilesTab />}
 
-            {tab === "agent" && (
-              <div className="vl-card-box">
-                <h3 style={{ marginBottom: 14 }}><Bot size={15} /> 托管 Agent 模型厂商配置</h3>
-                <AgentProfilesTab />
-              </div>
-            )}
+            {tab === "security" && <ProfileSecuritySection user={user} onUserUpdated={onUserUpdated} />}
           </div>
         </div>
-
-        {onLogout && (
-          <div className="vl-account-signout-bar">
-            <span className="muted" style={{ fontSize: 12.5 }}>
-              当前登录账号 <strong className="mono">@{user.username}</strong> · 退出后需重新验证身份
-            </span>
-            <button
-              type="button"
-              className="vl-btn sm vl-btn-danger-subtle"
-              onClick={onLogout}
-            >
-              <LogOut size={13} /> 退出登录
-            </button>
-          </div>
-        )}
       </section>
     </div>
   );

@@ -25,6 +25,49 @@ export function liveDuration(seconds: number | null | undefined): string {
   return formatDuration(seconds, true);
 }
 
+export function compactDuration(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
+  const n = Math.round(seconds);
+  if (n < 60) return `${n}秒`;
+  const minutes = Math.floor(n / 60);
+  const secs = n % 60;
+  if (minutes < 60) return `${minutes}分${String(secs).padStart(2, "0")}秒`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}时${String(minutes % 60).padStart(2, "0")}分`;
+}
+
+export function formatCompactElapsed(sec?: number | null): string {
+  if (sec == null || !Number.isFinite(sec)) return "—";
+  const total = Math.max(0, Math.floor(sec));
+  if (total < 60) return `${total}s`;
+  if (total < 3600) {
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}m ${s}s`;
+  }
+  if (total < 86400) {
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    return `${h}h ${m}m`;
+  }
+  const d = Math.floor(total / 86400);
+  const h = Math.floor((total % 86400) / 3600);
+  return `${d}d ${h}h`;
+}
+
+export function compactSpan(sec: number): string {
+  const s = Math.max(60, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${Math.max(1, m)}m`;
+}
+
+export function fmtShare(part: number, total: number): string {
+  if (total <= 0 || part <= 0) return "0.0%";
+  const pct = (part / total) * 100;
+  return pct >= 100 ? "100%" : `${pct < 0.1 ? "<0.1" : pct.toFixed(1)}%`;
+}
+
 export function clockTime(epochSec: number | null | undefined, withSeconds = true): string {
   if (epochSec == null || !Number.isFinite(epochSec)) return "—";
   return new Date(epochSec * 1000).toLocaleString("zh-CN", {
@@ -46,7 +89,18 @@ export function formatDateTime(value?: string | null): string {
 export function compactDateTime(value?: string | null): string {
   if (!value) return "—";
   const ms = Date.parse(value);
-  return Number.isFinite(ms) ? clockTime(Math.floor(ms / 1000), true) : formatDateTime(value);
+  return Number.isFinite(ms) ? clockTime(Math.floor(ms / 1000), true) : "—";
+}
+
+export function parseEpochSec(raw?: string | number | null): number | null {
+  if (raw == null || raw === "") return null;
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? raw : null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : null;
+}
+
+export function splitDelimitedList(raw: string): string[] {
+  return raw.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
 }
 
 export function clockTimeMs(ms?: number | null): string {
@@ -147,4 +201,36 @@ export function middleTruncatePath(path: string, max = 46): string {
     return file.length + 2 <= max ? `…/${file}` : `…/${middleTruncate(file, Math.max(12, max - 2))}`;
   }
   return `${parts[0]}/…/${tail}`;
+}
+
+export function appendCappedText(
+  prev: string,
+  chunk: string,
+  maxChars = 1_500_000,
+): { text: string; truncated: boolean } {
+  if (!chunk) return { text: prev, truncated: false };
+  const combined = prev + chunk;
+  if (combined.length <= maxChars) return { text: combined, truncated: false };
+  const cutStart = combined.length - maxChars;
+  const nextNl = combined.indexOf("\n", cutStart);
+  const start = nextNl >= 0 && nextNl < combined.length - 1 ? nextNl + 1 : cutStart;
+  return { text: combined.slice(start), truncated: true };
+}
+
+export interface FourStageTiming { w: number; p: number; b: number; a: number; sum: number; overheadMs: number; denom: number; }
+
+export function computeFourStageTiming(
+  waitMs?: number | null,
+  prepareMs?: number | null,
+  buildMs?: number | null,
+  auditMs?: number | null,
+  totalMs?: number | null,
+): FourStageTiming {
+  const w = Math.max(0, waitMs || 0);
+  const p = Math.max(0, prepareMs || 0);
+  const b = Math.max(0, buildMs || 0);
+  const a = Math.max(0, auditMs || 0);
+  const sum = w + p + b + a;
+  const overheadMs = totalMs != null && totalMs > sum + 200 ? totalMs - sum : 0;
+  return { w, p, b, a, sum, overheadMs, denom: Math.max(1, sum, totalMs || 0) };
 }

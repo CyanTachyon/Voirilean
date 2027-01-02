@@ -5,25 +5,11 @@ import { PROJECT_STATUS_LABELS } from "../domain";
 import { formatDateTime } from "../format";
 import { SkeletonLines, VlSelect } from "../FormControls";
 import { useAbortableLoader, useKeyedAction } from "../hooks";
-import type {
-  ProjectDependenciesResponse,
-  ProjectDependencyRequestView,
-  ProjectDependencyView,
-  ProjectSummary,
-} from "../schema";
+import type { ProjectDependenciesResponse, ProjectDependencyRequestView, ProjectDependencyView, ProjectSummary } from "../schema";
 
-const ACTION_LABELS: Record<string, string> = {
-  ADD: "新增依赖",
-  UPGRADE: "升级版本",
-  REMOVE: "移除依赖",
-};
+const ACTION_LABELS: Record<string, string> = { ADD: "新增依赖", UPGRADE: "升级版本", REMOVE: "移除依赖" };
 
-const REQ_STATUS_LABELS: Record<string, string> = {
-  PENDING: "待审批",
-  APPROVED: "已批准",
-  REJECTED: "已驳回",
-  CANCELED: "已取消",
-};
+const REQ_STATUS_LABELS: Record<string, string> = { PENDING: "待审批", APPROVED: "已批准", REJECTED: "已驳回", CANCELED: "已取消" };
 
 export function ProjectDependenciesTab({
   project,
@@ -54,10 +40,7 @@ export function ProjectDependenciesTab({
 
   useEffect(() => { void loadDependencies(); }, [project.id, loadDependencies]);
 
-  const directDepIds = useMemo(
-    () => new Set((data?.dependencies || []).map(d => d.dependsOnProjectId)),
-    [data?.dependencies],
-  );
+  const directDepIds = useMemo(() => new Set((data?.dependencies || []).map(d => d.dependsOnProjectId)), [data?.dependencies]);
 
   const addableProjects = useMemo(() => {
     const myToolchain = project.leanToolchain.trim();
@@ -133,33 +116,33 @@ export function ProjectDependenciesTab({
 
   if (loading && !data) {
     return (
-      <div className="vl-deps-panel" role="status" aria-label="正在加载项目依赖关系">
-        <SkeletonLines className="vl-card-box" gap={10} widths={[[160, 16], "68%", "44%"]} />
-        <div className="vl-deps-two-col">
-          <SkeletonLines className="vl-card-box" gap={8} widths={[120, "60%"]} />
-          <SkeletonLines className="vl-card-box" gap={8} widths={[140, "55%"]} />
+      <div className="vlm-stack" role="status" aria-label="正在加载项目依赖关系">
+        <SkeletonLines className="gov-sec" gap={10} widths={[[160, 16], "68%", "44%"]} />
+        <div className="gov-two-col">
+          <SkeletonLines gap={8} widths={[120, "60%"]} />
+          <SkeletonLines gap={8} widths={[140, "55%"]} />
         </div>
       </div>
     );
   }
 
   return (
-    <div className="vl-deps-panel">
-      <div className="vl-card-box">
-        <div className="vl-deps-section-head">
+    <div className="vlm-stack" style={{ gap: 0 }}>
+      <div className="gov-sec">
+        <div className="gov-sec-head">
           <div>
-            <h3><GitBranch size={15} /> 直接依赖 ({data?.dependencies.length ?? 0})</h3>
-            <p className="muted" style={{ fontSize: 12.5, margin: "4px 0 0" }}>
+            <h3 className="gov-sec-title"><GitBranch size={14} /> 直接依赖 ({data?.dependencies.length ?? 0})</h3>
+            <p className="gov-sec-sub">
               本项目模块根 <code>{project.moduleRoot}</code>，可在 Lean 源码中 <code>import &lt;UpstreamModuleRoot&gt;</code> 并通过 <code>.deps/&lt;slug&gt;/</code> 浏览上游导出源码。
             </p>
           </div>
-          <button type="button" className="vl-btn sm" disabled={loading} onClick={() => void loadDependencies()}>
+          <button type="button" className="vlm-btn vlm-btn-sm" disabled={loading} onClick={() => void loadDependencies()}>
             <RefreshCw size={13} /> 刷新
           </button>
         </div>
 
         {canEdit && (
-          <div className="vl-deps-add-bar">
+          <div className="gov-add-form">
             <div style={{ flex: 1, minWidth: 220 }}>
               <VlSelect
                 className="vl-select-wide"
@@ -173,66 +156,49 @@ export function ProjectDependenciesTab({
                 onChange={setSelectedUpstreamId}
               />
             </div>
-            <button
-              type="button"
-              className="vl-btn primary"
-              disabled={!selectedUpstreamId || busyKey !== null}
-              onClick={handleAddDep}
-            >
+            <button type="button" className="vlm-btn vlm-btn-cta" disabled={!selectedUpstreamId || busyKey !== null} onClick={handleAddDep}>
               <Plus size={14} /> 添加依赖
             </button>
           </div>
         )}
 
-        {loading && !data ? (
-          <p className="muted">正在加载项目依赖关系…</p>
-        ) : (data?.dependencies.length ?? 0) === 0 ? (
-          <p className="muted" style={{ margin: "8px 0 0" }}>当前项目尚未配置直接上游依赖。</p>
+        {(data?.dependencies.length ?? 0) === 0 ? (
+          <p className="gov-sec-sub">当前项目尚未配置直接上游依赖。</p>
         ) : (
-          <div className="vl-deps-list">
+          <div className="gov-list">
             {(data?.dependencies || []).map(dep => (
-              <div className="vl-deps-row" key={dep.dependsOnProjectId}>
-                <div className="vl-deps-row-main">
-                  <div className="vl-deps-row-title">
+              <div className="gov-list-row" key={dep.dependsOnProjectId}>
+                <div className="gov-list-main">
+                  <div className="gov-list-title">
                     <strong>{dep.dependsOnTitle}</strong>
                     <code>{dep.dependsOnProjectId}</code>
-                    <span className="vl-badge">{dep.dependsOnModuleRoot}</span>
-                    <span className="vl-badge">{PROJECT_STATUS_LABELS[dep.dependsOnStatus] || dep.dependsOnStatus}</span>
+                    <span className="vlm-stamp">{dep.dependsOnModuleRoot}</span>
+                    <span className="vlm-stamp">{PROJECT_STATUS_LABELS[dep.dependsOnStatus] || dep.dependsOnStatus}</span>
                   </div>
-                  <div className="vl-deps-row-meta">
+                  <div className="gov-list-meta">
                     <span>锁定版本：<code>Rev #{dep.pinnedLeanRevisionSeq}</code></span>
                     <span>上游最新：<code>Rev #{dep.latestLeanRevisionSeq}</code></span>
-                    {dep.updateAvailable && <span className="vl-badge tone-warn">有新版本可升级</span>}
+                    {dep.updateAvailable && <span className="vlm-stamp vlm-tone-ochre">有新版本可升级</span>}
                   </div>
                 </div>
                 {canEdit && (
-                  <div className="vl-deps-row-actions">
+                  <div className="gov-actions">
                     {dep.updateAvailable && (
-                      <button
-                        type="button"
-                        className="vl-btn sm primary"
-                        disabled={busyKey !== null}
-                        onClick={() => void handleUpgradeDep(dep)}
-                      >
+                      <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" disabled={busyKey !== null} onClick={() => void handleUpgradeDep(dep)}>
                         <ArrowUpCircle size={13} /> 升级到 #{dep.latestLeanRevisionSeq}
                       </button>
                     )}
                     {forceRemoveId === dep.dependsOnProjectId ? (
                       <button
                         type="button"
-                        className="vl-btn sm danger"
+                        className="vlm-btn is-danger vlm-btn-sm"
                         disabled={busyKey !== null}
                         onClick={() => void handleRemoveDep(dep, true)}
                       >
                         <Trash2 size={13} /> 强制移除 (force)
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        className="vl-btn sm"
-                        disabled={busyKey !== null}
-                        onClick={() => void handleRemoveDep(dep, false)}
-                      >
+                      <button type="button" className="vlm-btn vlm-btn-sm" disabled={busyKey !== null} onClick={() => void handleRemoveDep(dep, false)}>
                         <Trash2 size={13} /> 移除
                       </button>
                     )}
@@ -244,15 +210,15 @@ export function ProjectDependenciesTab({
         )}
       </div>
 
-      <div className="vl-deps-two-col">
-        <div className="vl-card-box">
+      <div className="gov-two-col">
+        <div className="vlm-stack vlm-gap-sm">
           <h4>传递依赖 ({data?.transitiveDependencies.length ?? 0})</h4>
           {(data?.transitiveDependencies.length ?? 0) === 0 ? (
-            <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>无额外传递上游依赖。</p>
+            <p className="gov-sec-sub" style={{ margin: 0 }}>无额外传递上游依赖。</p>
           ) : (
-            <div className="vl-dep-chip-list">
+            <div className="vlm-row-wrap vlm-gap-sm">
               {(data?.transitiveDependencies || []).map(td => (
-                <span className="vl-badge" key={td.dependsOnProjectId}>
+                <span className="vlm-stamp" key={td.dependsOnProjectId}>
                   {td.dependsOnModuleRoot} ({td.dependsOnProjectId} @ #{td.pinnedLeanRevisionSeq})
                   {td.viaProjectIds.length > 0 ? ` ← ${td.viaProjectIds.join(", ")}` : ""}
                 </span>
@@ -261,14 +227,14 @@ export function ProjectDependenciesTab({
           )}
         </div>
 
-        <div className="vl-card-box">
+        <div className="vlm-stack vlm-gap-sm">
           <h4>被以下下游项目依赖 ({data?.dependents.length ?? 0})</h4>
           {(data?.dependents.length ?? 0) === 0 ? (
-            <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>暂无下游项目依赖本项目。</p>
+            <p className="gov-sec-sub" style={{ margin: 0 }}>暂无下游项目依赖本项目。</p>
           ) : (
-            <div className="vl-dep-chip-list">
+            <div className="vlm-row-wrap vlm-gap-sm">
               {(data?.dependents || []).map(d => (
-                <span className="vl-badge" key={d.projectId}>
+                <span className="vlm-stamp" key={d.projectId}>
                   {d.title} ({d.projectId} · {d.moduleRoot} · 锁定 #{d.pinnedLeanRevisionSeq})
                 </span>
               ))}
@@ -277,45 +243,46 @@ export function ProjectDependenciesTab({
         </div>
       </div>
 
-      <div className="vl-card-box">
-        <div className="vl-deps-section-head">
-          <h3>
+      <div className="gov-sec">
+        <div className="gov-sec-head">
+          <h3 className="gov-sec-title">
             Agent 依赖变更申请
             {pendingRequests.length > 0 && <span className="vl-pill-alert">{pendingRequests.length}</span>}
           </h3>
         </div>
         {pendingRequests.length === 0 ? (
-          <p className="muted" style={{ fontSize: 13, margin: "6px 0 0" }}>暂无待审批的 Agent 依赖变更申请。</p>
+          <p className="gov-sec-sub" style={{ margin: 0 }}>暂无待审批的 Agent 依赖变更申请。</p>
         ) : (
-          <div className="vl-deps-list">
+          <div className="gov-list">
             {pendingRequests.map(req => (
-              <div className="vl-deps-req-card" key={req.id}>
-                <div className="vl-deps-row-title">
-                  <span className="vl-badge tone-warn">{ACTION_LABELS[req.action] || req.action}</span>
+              <div className="gov-list-row" key={req.id} style={{ flexDirection: "column", alignItems: "stretch" }}>
+                <div className="gov-list-title">
+                  <span className="vlm-stamp vlm-tone-ochre">{ACTION_LABELS[req.action] || req.action}</span>
                   <strong>{req.dependsOnTitle}</strong>
                   <code>{req.dependsOnProjectId}</code>
-                  <span className="vl-badge">{req.dependsOnModuleRoot}</span>
+                  <span className="vlm-stamp">{req.dependsOnModuleRoot}</span>
                   {req.requestedLeanRevisionSeq != null && (
                     <span className="muted" style={{ fontSize: 12 }}>目标 Rev #{req.requestedLeanRevisionSeq}</span>
                   )}
-                  {req.cardCode && <span className="vl-badge">卡片 {req.cardCode}</span>}
+                  {req.cardCode && <span className="vlm-stamp">卡片 {req.cardCode}</span>}
                 </div>
-                <p className="vl-deps-req-reason">{req.reason}</p>
-                <div className="vl-deps-row-meta">
+                <p className="gov-req-reason">{req.reason}</p>
+                <div className="gov-list-meta">
                   <span>申请人：{req.requestedByDisplayName || req.requestedByUsername || "Agent"}</span>
                   <span>提交时间：{formatDateTime(req.createdAt)}</span>
                 </div>
                 {!readOnly && (
-                  <div className="vl-deps-review-bar">
+                  <div className="gov-review-bar">
                     <input
                       type="text"
+                      className="vl-input sm"
                       placeholder="审批备注（可选）"
                       value={reviewNotes[req.id] || ""}
                       onChange={e => setReviewNotes(prev => ({ ...prev, [req.id]: e.target.value }))}
                     />
                     <button
                       type="button"
-                      className="vl-btn sm primary"
+                      className="vlm-btn vlm-btn-cta vlm-btn-sm"
                       disabled={busyKey !== null}
                       onClick={() => void handleReviewRequest(req, true)}
                     >
@@ -323,7 +290,7 @@ export function ProjectDependenciesTab({
                     </button>
                     <button
                       type="button"
-                      className="vl-btn sm danger"
+                      className="vlm-btn is-danger vlm-btn-sm"
                       disabled={busyKey !== null}
                       onClick={() => void handleReviewRequest(req, false)}
                     >
@@ -337,21 +304,21 @@ export function ProjectDependenciesTab({
         )}
 
         {historyRequests.length > 0 && (
-          <div className="vl-deps-history">
-            <h4>历史申请记录 ({historyRequests.length})</h4>
-            <div className="vl-deps-list">
+          <div style={{ paddingTop: 8 }}>
+            <h4 className="gov-sub-h">历史申请记录 ({historyRequests.length})</h4>
+            <div className="gov-list">
               {historyRequests.slice(0, 15).map(req => (
-                <div className="vl-deps-row" key={req.id}>
-                  <div className="vl-deps-row-main">
-                    <div className="vl-deps-row-title">
-                      <span className="vl-badge">{REQ_STATUS_LABELS[req.status] || req.status}</span>
-                      <span className="vl-badge">{ACTION_LABELS[req.action] || req.action}</span>
+                <div className="gov-list-row" key={req.id}>
+                  <div className="gov-list-main">
+                    <div className="gov-list-title">
+                      <span className="vlm-stamp">{REQ_STATUS_LABELS[req.status] || req.status}</span>
+                      <span className="vlm-stamp">{ACTION_LABELS[req.action] || req.action}</span>
                       <code>{req.dependsOnProjectId}</code>
                       {req.appliedLeanRevisionSeq != null && (
                         <span className="muted" style={{ fontSize: 12 }}>生效 Rev #{req.appliedLeanRevisionSeq}</span>
                       )}
                     </div>
-                    <div className="vl-deps-row-meta">
+                    <div className="gov-list-meta">
                       <span>{req.reason}</span>
                       {req.reviewNote && <span>· 审批备注：{req.reviewNote}</span>}
                       {req.reviewedByUsername && <span>· 审批人：{req.reviewedByUsername}</span>}

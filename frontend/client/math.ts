@@ -19,11 +19,7 @@ export function sanitizeReadingHtml(html: string, purifier: Pick<DOMPurify, "san
   });
 }
 
-export interface DeclarationLink {
-  name: string;
-  path: string;
-  line: number;
-}
+export interface DeclarationLink { name: string; path: string; line: number; }
 
 function validDeclarationTarget(link: DeclarationLink): boolean {
   return typeof link.name === "string" && Boolean(link.name) && !/\s/.test(link.name)
@@ -192,6 +188,39 @@ const DEFAULT_KATEX_MACROS: Record<string, string> = {
   "\\id": "\\operatorname{id}",
 };
 
+const SIMPLE_TEX_SYMBOLS: Record<string, string> = {
+  S: "§", P: "¶", dots: "…", ldots: "…", cdots: "⋯", LaTeX: "LaTeX", TeX: "TeX", quad: "&emsp;", qquad: "&emsp;",
+};
+
+function scanCodeSpan(source: string, i: number, fencesRequireLineStart: boolean): { text: string; end: number } | null {
+  const ch = source[i];
+  const isFenceStart = (!fencesRequireLineStart || i === 0 || source[i - 1] === "\n") && (source.startsWith("```", i) || source.startsWith("~~~", i));
+  if (isFenceStart) {
+    let n = 0;
+    while (source[i + n] === ch) n++;
+    const fence = ch!.repeat(n);
+    const end = source.indexOf(fencesRequireLineStart ? `\n${fence}` : fence, i + n);
+    const stop = end >= 0 ? (fencesRequireLineStart ? end + 1 + n : end + n) : (fencesRequireLineStart ? source.length : -1);
+    if (stop >= 0) return { text: source.slice(i, stop), end: stop };
+  }
+  if (ch === "`") {
+    let n = 1;
+    while (source[i + n] === "`") n++;
+    const delim = "`".repeat(n);
+    const end = source.indexOf(delim, i + n);
+    if (end >= 0) return { text: source.slice(i, end + n), end: end + n };
+  }
+  return null;
+}
+
+function renderKatexString(src: string, displayMode: boolean, maxSize = 12, macros: Record<string, string> = DEFAULT_KATEX_MACROS): string {
+  return katex.renderToString(src, {
+    displayMode, throwOnError: false, trust: false, strict: "ignore",
+    maxExpand: 1000, maxSize, output: "htmlAndMathml",
+    macros,
+  });
+}
+
 function mathHtml(source: string, display: boolean, context: RenderContext): string {
   const labels: string[] = [];
   const equation = source.replace(/\\label\{([^{}]+)\}/g, (_, label: string) => {
@@ -200,12 +229,8 @@ function mathHtml(source: string, display: boolean, context: RenderContext): str
   context.mathCount++;
   let html: string;
   try {
-    html = katex.renderToString(equation, {
-      displayMode: display, throwOnError: false, trust: false, strict: "ignore",
-      maxExpand: 1000, maxSize: 20, output: "htmlAndMathml",
-      // An equation cannot mutate the macro definitions used by another equation.
-      macros: { ...DEFAULT_KATEX_MACROS, ...context.macros },
-    });
+    // An equation cannot mutate the macro definitions used by another equation.
+    html = renderKatexString(equation, display, 20, { ...DEFAULT_KATEX_MACROS, ...context.macros });
     if (html.includes('class="katex-error"')) context.warnings.add("部分公式包含扩展 TeX 宏或非标准语法，已保留对应片段原文。");
   } catch {
     context.warnings.add("部分公式无法预览，已保留公式原文。");
@@ -218,12 +243,7 @@ function mathHtml(source: string, display: boolean, context: RenderContext): str
 
 interface MathMatch { content: string; display: boolean; end: number }
 
-const MATH_DELIMITERS: readonly [string, string, boolean][] = [
-  ["$$", "$$", true],
-  ["$", "$", false],
-  ["\\[", "\\]", true],
-  ["\\(", "\\)", false],
-];
+const MATH_DELIMITERS: readonly [string, string, boolean][] = [["$$", "$$", true], ["$", "$", false], ["\\[", "\\]", true], ["\\(", "\\)", false]];
 
 function mathAt(source: string, index: number): MathMatch | null {
   for (const [open, close, display] of MATH_DELIMITERS) {
@@ -302,9 +322,7 @@ const defaultTheorems: Record<string, string> = {
   construction: "Construction", exercise: "Exercise",
 };
 
-const HEADING_LEVELS: Record<string, number> = {
-  chapter: 1, section: 2, subsection: 3, subsubsection: 4, paragraph: 4, subparagraph: 5,
-};
+const HEADING_LEVELS: Record<string, number> = { chapter: 1, section: 2, subsection: 3, subsubsection: 4, paragraph: 4, subparagraph: 5 };
 const INLINE_FORMATS: Record<string, string> = {
   texttt: "code", code: "code", lean: "code", nolinkurl: "code",
   emph: "em", textit: "em", textbf: "strong", textrm: "span", textsf: "span", textsc: "span", underline: "u",
@@ -400,10 +418,7 @@ function renderTexTabular(rawBody: string, hasWidthArg: boolean, context: Render
     const hadLeadingRule = /^\\(?:hline|midrule)\b/.test(trimmed);
     const cleaned = trimmed.replace(ruleRe, "").trim();
     if (!cleaned) continue;
-    rows.push({
-      cells: splitTexDelimited(cleaned, "cell").map(c => renderTexFragment(c.trim(), context, true)),
-      hadLeadingRule,
-    });
+    rows.push({ cells: splitTexDelimited(cleaned, "cell").map(c => renderTexFragment(c.trim(), context, true)), hadLeadingRule });
   }
   if (rows.length === 0) return "";
   const hasHeader = rows.length >= 2 && rows[1]!.hadLeadingRule;
@@ -532,7 +547,7 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
           outputParts.push(highlightCodeBlockHtml(codeBody.replace(/^\r?\n/, ""), codeLang));
         } else {
           context.warnings.add(`环境 ${environment} 使用原文展示。`);
-          outputParts.push(`<details class="tex-fallback"><summary>TeX 原始环境：${escapeHtml(environment)}（点击展开源码）</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
+          outputParts.push(`<details class="tex-fallback"><summary>TeX 原始环境：${escapeHtml(environment)}</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
         }
         index = content.end; continue;
       }
@@ -565,13 +580,8 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
     }
     if (name === "footnote" && argument) { textParts.push(`<small class="tex-footnote"> (${renderTexFragment(argument.text, context, true)})</small>`); index = argument.end; continue; }
     if (name === "text" && argument) { textParts.push(renderTexFragment(argument.text, context, true)); index = argument.end; continue; }
-    if (name === "S") { textParts.push("§"); index = end; continue; }
-    if (name === "P") { textParts.push("¶"); index = end; continue; }
     if (name === "today") { textParts.push(new Date().toISOString().slice(0, 10)); index = end; continue; }
-    if (name === "dots" || name === "ldots") { textParts.push("…"); index = end; continue; }
-    if (name === "cdots") { textParts.push("⋯"); index = end; continue; }
-    if (name === "LaTeX" || name === "TeX") { textParts.push(name); index = end; continue; }
-    if (name === "quad" || name === "qquad") { textParts.push("&emsp;"); index = end; continue; }
+    if (SIMPLE_TEX_SYMBOLS[name]) { textParts.push(SIMPLE_TEX_SYMBOLS[name]!); index = end; continue; }
     if (IGNORED_TEX_COMMANDS.has(name)) { index = end; continue; }
     if (FLUSH_TEX_COMMANDS.has(name)) { flush(); index = end; continue; }
     if (name === "\\" || name === "newline") { textParts.push("<br>"); index = end; continue; }
@@ -684,28 +694,8 @@ function normalizePandocRawTex(source: string): string {
   if (source.includes("\\\\(") || source.includes("\\\\[")) {
     const chunks: string[] = [];
     for (let i = 0; i < source.length;) {
-      if ((i === 0 || source[i - 1] === "\n") && (source.startsWith("```", i) || source.startsWith("~~~", i))) {
-        const ch = source[i]!;
-        let n = 0;
-        while (source[i + n] === ch) n++;
-        const fence = ch.repeat(n);
-        const end = source.indexOf(`\n${fence}`, i + n);
-        const stop = end >= 0 ? end + 1 + n : source.length;
-        chunks.push(source.slice(i, stop));
-        i = stop;
-        continue;
-      }
-      if (source[i] === "`") {
-        let n = 1;
-        while (source[i + n] === "`") n++;
-        const delim = "`".repeat(n);
-        const end = source.indexOf(delim, i + n);
-        if (end >= 0) {
-          chunks.push(source.slice(i, end + n));
-          i = end + n;
-          continue;
-        }
-      }
+      const code = scanCodeSpan(source, i, true);
+      if (code) { chunks.push(code.text); i = code.end; continue; }
       if (source[i] === "\\" && source[i + 1] === "\\" && "()[]".includes(source[i + 2] || "")) {
         chunks.push("\\" + source[i + 2]);
         i += 3;
@@ -768,15 +758,8 @@ export function renderMarkdownMath(source: string): RenderedMathDocument {
   const pieces: Array<{ key: string; html: string; display: boolean }> = [];
   const protectedParts: string[] = [];
   for (let index = 0; index < normalized.length;) {
-    // Code fences and inline code retain their dollar signs as source.
-    if (normalized[index] === "`" || (normalized[index] === "~" && normalized.startsWith("~~~", index))) {
-      const character = normalized[index]!;
-      let size = 1;
-      while (normalized[index + size] === character) size++;
-      const delimiter = character.repeat(size);
-      const end = normalized.indexOf(delimiter, index + size);
-      if (end >= 0) { protectedParts.push(normalized.slice(index, end + size)); index = end + size; continue; }
-    }
+    const code = scanCodeSpan(normalized, index, false);
+    if (code) { protectedParts.push(code.text); index = code.end; continue; }
     const math = mathAt(normalized, index);
     if (math) {
       const key = `${prefix}${pieces.length}END`;
@@ -796,15 +779,7 @@ export function renderMarkdownMath(source: string): RenderedMathDocument {
 export function renderInlineMathHtml(text: string): string {
   if (!/[$\\^_]/.test(text)) return escapeHtml(text);
   const renderFormula = (src: string): string => {
-    try {
-      return katex.renderToString(src, {
-        displayMode: false, throwOnError: false, trust: false, strict: "ignore",
-        maxExpand: 1000, maxSize: 12, output: "htmlAndMathml",
-        macros: DEFAULT_KATEX_MACROS,
-      });
-    } catch {
-      return escapeHtml(src);
-    }
+    try { return renderKatexString(src, false); } catch { return escapeHtml(src); }
   };
   if (text.includes("$") || text.includes("\\(")) {
     const out: string[] = [];

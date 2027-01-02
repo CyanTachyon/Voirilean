@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Bot, Cpu, Eye, EyeOff, KeyRound, Mail, Pencil, Plug, Plus, RefreshCw, Save, Sliders, Trash2, X } from "lucide-react";
 import { apiFetch } from "../api";
-import { errorMessage } from "../format";
-import { SkeletonLines, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
-import { useAbortableLoader, useAsyncStatus } from "../hooks";
+import { errorMessage, splitDelimitedList } from "../format";
+import { SecretClearInput, SkeletonLines, TabStrip, VlCheckbox, VlSelect } from "../FormControls";
+import { useAbortableLoader, useAsyncStatus, useKeyedAction } from "../hooks";
 import type { AdminSystemSettings, McpServerConfig, TestMcpServerResponse, UserProfile } from "../schema";
 
 type SettingsGroup = "auth" | "mail" | "system" | "runtime" | "agent";
@@ -14,7 +14,6 @@ const GIB = 1024 * MIB;
 const ALL_PLATFORMS = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"] as const;
 const LOG_LEVELS = ["OFF", "SEVERE", "WARNING", "INFO", "CONFIG", "FINE", "FINER", "FINEST", "ALL"] as const;
 const SEARCH_PROVIDERS = ["NONE", "DEEPSEEK", "TAVILY", "BRAVE", "SEARXNG"] as const;
-const splitLines = (s: string) => s.split(/[\n,]/).map(x => x.trim()).filter(Boolean);
 const numOr = (raw: string, fallback: number) => { const n = Number(raw); return Number.isFinite(n) ? n : fallback; };
 
 function durationToDays(iso: string): number {
@@ -59,7 +58,8 @@ export function SystemSettingsTab({
   const [live, setLive] = useState<AdminSystemSettings | null>(null);
   const [draft, setDraft] = useState<AdminSystemSettings | null>(null);
   const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const { busyKey, run: runSave } = useKeyedAction();
+  const saving = busyKey === "save";
   const [testMailTo, setTestMailTo] = useState(currentUser?.email || "");
   const mailSt = useAsyncStatus();
   const [mcpNewHeaders, setMcpNewHeaders] = useState<Record<number, { key: string; value: string }>>({});
@@ -75,9 +75,9 @@ export function SystemSettingsTab({
   useEffect(() => { if (!testMailTo && currentUser?.email) setTestMailTo(currentUser.email); }, [currentUser?.email, testMailTo]);
   if (loading && !live) {
     return (
-      <div className="vl-account-stack" role="status" aria-label="正在加载系统配置">
-        <SkeletonLines className="vl-card-box" gap={10} widths={[[180, 16], "74%"]} />
-        <SkeletonLines className="vl-card-box" gap={12} widths={[[140, 15], "90%", "68%"]} />
+      <div className="vlm-stack" role="status" aria-label="正在加载系统配置">
+        <SkeletonLines className="gov-sec" gap={10} widths={[[180, 16], "74%"]} />
+        <SkeletonLines className="gov-sec" gap={12} widths={[[140, 15], "90%", "68%"]} />
       </div>
     );
   }
@@ -111,12 +111,12 @@ export function SystemSettingsTab({
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (saving) return;
-    setSaving(true); onError("");
-    try {
+    onError("");
+    await runSave("save", async () => {
       const updated = await apiFetch<AdminSystemSettings>("/api/admin/settings", { method: "PUT", body: JSON.stringify(draft) });
       setLive(updated); setDraft(hydrate(updated)); setShowInviteCode(false); setEditing(false);
-      onMessage("系统配置已写入 central.yaml 并完成热重载。");
-    } catch (err) { onError(errorMessage(err)); } finally { setSaving(false); }
+      return "系统配置已写入 central.yaml 并完成热重载。";
+    }, { onSuccess: onMessage, onError });
   };
 
   const handleSendTestMail = async (e: FormEvent) => {
@@ -130,46 +130,50 @@ export function SystemSettingsTab({
   const logDays = durationToDays(d.logger.logFileSaveTime);
 
   return (
-    <div className="vl-account-stack">
-      <div className="vl-dep-box">
-        <div className="vl-dep-head">
+    <div className="vlm-stack" style={{ gap: 0 }}>
+      <div className="gov-sec">
+        <div className="gov-sec-head">
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <strong>中央系统配置（central.yaml）</strong>
-              <span className={`vl-badge ${editing ? "tone-warn" : "tone-muted"}`}>{editing ? "编辑模式" : "只读锁定"}</span>
+            <div className="vlm-row-wrap vlm-gap-sm">
+              <strong style={{ color: "var(--vl-m-ink)" }}>中央系统配置（central.yaml）</strong>
+              <span className={`vlm-stamp ${editing ? "vlm-tone-ochre" : "vlm-tone-muted"}`}>{editing ? "编辑模式" : "只读锁定"}</span>
             </div>
-            <p className="vl-dep-hint">仅开放支持热重载的运维配置项；数据库、JWT、宿主机路径与主加密密钥不在此暴露，保存后立即写盘并热生效。</p>
+            <p className="gov-sec-sub">仅开放支持热重载的运维配置项；数据库、JWT、宿主机路径与主加密密钥不在此暴露，保存后立即写盘并热生效。</p>
           </div>
-          <div className="vl-drive-actions">
+          <div className="gov-actions">
             {editing ? (
-              <button type="button" className="vl-btn sm" onClick={() => setEditMode(false)} disabled={saving}><X size={13} /> 取消编辑</button>
+              <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setEditMode(false)} disabled={saving}><X size={13} /> 取消编辑</button>
             ) : (
               <>
-                <button type="button" className="vl-btn sm" onClick={() => void load()} disabled={loading}><RefreshCw size={13} /> 刷新</button>
-                <button type="button" className="vl-btn sm primary" onClick={() => setEditMode(true)}><Pencil size={13} /> 编辑设置</button>
+                <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => void load()} disabled={loading}><RefreshCw size={13} /> 刷新</button>
+                <button type="button" className="vlm-btn vlm-btn-cta vlm-btn-sm" onClick={() => setEditMode(true)}><Pencil size={13} /> 编辑设置</button>
               </>
             )}
           </div>
         </div>
       </div>
 
-      <SlidingTabs<SettingsGroup>
-        variant="tabs" className="vl-settings-tabs" ariaLabel="系统设置分组" value={group} onChange={setGroup}
-        items={[
-          { value: "auth", label: <><KeyRound size={13} /> 认证与注册</> },
-          { value: "mail", label: <><Mail size={13} /> 系统邮箱</> },
-          { value: "system", label: <><Sliders size={13} /> 平台与工作区</> },
-          { value: "runtime", label: <><Cpu size={13} /> 会话 / 作业 / 文件</> },
-          { value: "agent", label: <><Bot size={13} /> 托管 Agent 与日志</> },
-        ]}
-      />
+      <div className="gov-tabs-bar">
+        <TabStrip<SettingsGroup>
+          ariaLabel="系统设置分组"
+          value={group}
+          onChange={setGroup}
+          items={[
+            { value: "auth", label: <><KeyRound size={13} /> 认证与注册</> },
+            { value: "mail", label: <><Mail size={13} /> 系统邮箱</> },
+            { value: "system", label: <><Sliders size={13} /> 平台与工作区</> },
+            { value: "runtime", label: <><Cpu size={13} /> 会话 / 作业 / 文件</> },
+            { value: "agent", label: <><Bot size={13} /> 托管 Agent 与日志</> },
+          ]}
+        />
+      </div>
 
-      <form className="vl-account-stack" onSubmit={handleSave}>
-        <fieldset className="vl-fieldset vl-account-stack" disabled={dis}>
+      <form className="vlm-stack" style={{ gap: 0 }} onSubmit={handleSave}>
+        <fieldset className="vl-fieldset vlm-stack" style={{ gap: 0 }} disabled={dis}>
           {group === "auth" && (
-            <div className="vl-card-box vl-form">
-              <h3>认证与注册策略</h3>
-              <div className="vl-policy-checks">
+            <div className="gov-sec vl-form">
+              <h3 className="gov-sec-title">认证与注册策略</h3>
+              <div className="gov-policy-checks">
                 <VlCheckbox disabled={dis} checked={d.auth.allowSelfRegister} onChange={allowSelfRegister => setSec("auth", { allowSelfRegister })} label="允许自主注册" />
                 <VlCheckbox disabled={dis} checked={d.auth.publicDashboardRead} onChange={publicDashboardRead => setSec("auth", { publicDashboardRead })} label="允许未登录只读浏览" />
                 <VlCheckbox disabled={dis} checked={d.auth.inviteCodeEnabled} onChange={inviteCodeEnabled => setSec("auth", { inviteCodeEnabled })} label="启用注册邀请码限制" />
@@ -183,7 +187,7 @@ export function SystemSettingsTab({
                     ) : (
                       <>
                         <input type={showInviteCode ? "text" : "password"} value={d.auth.inviteCode} onChange={e => setSec("auth", { inviteCode: e.target.value })} />
-                        <button type="button" className="vl-btn sm" onClick={() => setShowInviteCode(v => !v)} title={showInviteCode ? "隐藏主邀请码" : "显示主邀请码"}>
+                        <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setShowInviteCode(v => !v)} title={showInviteCode ? "隐藏主邀请码" : "显示主邀请码"}>
                           {showInviteCode ? <EyeOff size={13} /> : <Eye size={13} />} {showInviteCode ? "隐藏" : "显示"}
                         </button>
                       </>
@@ -194,14 +198,14 @@ export function SystemSettingsTab({
               </div>
               <label>
                 <span>额外可用邀请码（每行或逗号分隔）</span>
-                <textarea rows={2} value={d.auth.inviteCodes.join("\n")} onChange={e => setSec("auth", { inviteCodes: splitLines(e.target.value) })} />
+                <textarea rows={2} value={d.auth.inviteCodes.join("\n")} onChange={e => setSec("auth", { inviteCodes: splitDelimitedList(e.target.value) })} />
               </label>
             </div>
           )}
 
           {group === "mail" && (
-            <div className="vl-card-box vl-form">
-              <h3>系统发信邮箱（SMTP）</h3>
+            <div className="gov-sec vl-form">
+              <h3 className="gov-sec-title">系统发信邮箱（SMTP）</h3>
               <div className="vl-stat-row">
                 <label><span>SMTP 主机</span><input value={d.mail.host} onChange={e => setSec("mail", { host: e.target.value })} placeholder="smtp.example.com" /></label>
                 {numInput("端口", d.mail.port, port => setSec("mail", { port }), 1, 65535)}
@@ -214,16 +218,15 @@ export function SystemSettingsTab({
               </div>
               <div className="vl-stat-row">
                 <label><span>SMTP 用户名</span><input value={d.mail.username} onChange={e => setSec("mail", { username: e.target.value })} /></label>
-                <label>
-                  <span>SMTP 密码 / 授权码</span>
-                  <div className="vl-code-row">
-                    <input type="password" value={d.mail.password} onChange={e => setDraft(c => c && { ...c, clearMailPassword: false, mail: { ...c.mail, password: e.target.value } })}
-                      placeholder={d.hasMailPassword && !d.clearMailPassword ? "已配置（留空保持不变）" : "未配置"} />
-                    {editing && d.hasMailPassword && !d.clearMailPassword && (
-                      <button type="button" className="vl-btn sm" onClick={() => setDraft(c => c && { ...c, clearMailPassword: true, mail: { ...c.mail, password: "" } })}>清除密钥</button>
-                    )}
-                  </div>
-                </label>
+                <SecretClearInput
+                  label="SMTP 密码 / 授权码"
+                  value={editing ? d.mail.password : ""}
+                  hasSecret={d.hasMailPassword}
+                  cleared={Boolean(d.clearMailPassword)}
+                  canClear={editing}
+                  onChange={password => setDraft(c => c && { ...c, clearMailPassword: false, mail: { ...c.mail, password } })}
+                  onClear={() => setDraft(c => c && { ...c, clearMailPassword: true, mail: { ...c.mail, password: "" } })}
+                />
               </div>
               <div className="vl-stat-row">
                 <label><span>发件人地址（留空回退用户名）</span><input value={d.mail.fromAddress} onChange={e => setSec("mail", { fromAddress: e.target.value })} /></label>
@@ -233,8 +236,8 @@ export function SystemSettingsTab({
           )}
 
           {group === "system" && (
-            <div className="vl-card-box vl-form">
-              <h3>平台与工作区</h3>
+            <div className="gov-sec vl-form">
+              <h3 className="gov-sec-title">平台与工作区</h3>
               <div className="vl-stat-row">
                 <label style={{ flex: "2 1 260px" }}>
                   <span>对外公开访问地址</span>
@@ -244,13 +247,13 @@ export function SystemSettingsTab({
                   <span>工作区版本号</span>
                   <div className="vl-code-row">
                     <input type="number" min={1} value={d.system.workspaceVersion} onChange={e => setSec("system", { workspaceVersion: Math.max(1, numOr(e.target.value, 1)) })} />
-                    {editing && <button type="button" className="vl-btn sm" onClick={() => setSec("system", { workspaceVersion: d.system.workspaceVersion + 1 })}>+1</button>}
+                    {editing && <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setSec("system", { workspaceVersion: d.system.workspaceVersion + 1 })}>+1</button>}
                   </div>
                 </label>
                 {numInput("JRE 下载超时 (秒)", d.system.workerBundle.downloadTimeoutSeconds, downloadTimeoutSeconds => setSec("system", { workerBundle: { ...d.system.workerBundle, downloadTimeoutSeconds } }), 1)}
               </div>
               <VlCheckbox disabled={dis} checked={d.system.workerBundle.enabled} onChange={enabled => setSec("system", { workerBundle: { ...d.system.workerBundle, enabled } })} label="启用算力节点一键打包下载" />
-              <div className="vl-policy-checks">
+              <div className="gov-policy-checks">
                 {ALL_PLATFORMS.map(pid => (
                   <VlCheckbox key={pid} disabled={dis} checked={d.system.workerBundle.platforms.includes(pid)} label={pid}
                     onChange={on => setSec("system", { workerBundle: { ...d.system.workerBundle, platforms: on ? [...d.system.workerBundle.platforms, pid] : d.system.workerBundle.platforms.filter(x => x !== pid) } })} />
@@ -261,8 +264,8 @@ export function SystemSettingsTab({
 
           {group === "runtime" && (
             <>
-              <div className="vl-card-box vl-form">
-                <h3>会话策略</h3>
+              <div className="gov-sec vl-form">
+                <h3 className="gov-sec-title">会话策略</h3>
                 <div className="vl-stat-row">
                   {numInput("无活动超时 (秒)", d.sessions.inactivityTimeoutSeconds, inactivityTimeoutSeconds => setSec("sessions", { inactivityTimeoutSeconds }), 1)}
                   {numInput("巡检周期 (秒)", d.sessions.sweepIntervalSeconds, sweepIntervalSeconds => setSec("sessions", { sweepIntervalSeconds }), 1)}
@@ -272,8 +275,8 @@ export function SystemSettingsTab({
                 <VlCheckbox disabled={dis} checked={d.sessions.allowConcurrentJobsPerSession} onChange={allowConcurrentJobsPerSession => setSec("sessions", { allowConcurrentJobsPerSession })} label="允许同一会话同时存在多个在途作业" />
               </div>
 
-              <div className="vl-card-box vl-form">
-                <h3>作业与审计策略</h3>
+              <div className="gov-sec vl-form">
+                <h3 className="gov-sec-title">作业与审计策略</h3>
                 <div className="vl-stat-row">
                   {numInput("诊断超时 (秒)", d.jobs.diagnosticTimeoutSeconds, diagnosticTimeoutSeconds => setSec("jobs", { diagnosticTimeoutSeconds }), 1)}
                   {numInput("拆卡预检超时 (秒)", d.jobs.splitTypecheckTimeoutSeconds, splitTypecheckTimeoutSeconds => setSec("jobs", { splitTypecheckTimeoutSeconds }), 1)}
@@ -285,13 +288,13 @@ export function SystemSettingsTab({
                   {numInput("心跳超时 (秒)", d.jobs.workerHeartbeatTimeoutSeconds, workerHeartbeatTimeoutSeconds => setSec("jobs", { workerHeartbeatTimeoutSeconds }), 1)}
                 </div>
                 <div className="vl-form-grid-2">
-                  <label><span>允许标准公理（每行/逗号分隔）</span><textarea rows={3} value={d.jobs.allowedAxioms.join("\n")} onChange={e => setSec("jobs", { allowedAxioms: splitLines(e.target.value) })} /></label>
-                  <label><span>源码禁用关键字（每行/逗号分隔）</span><textarea rows={3} value={d.jobs.forbiddenTokens.join("\n")} onChange={e => setSec("jobs", { forbiddenTokens: splitLines(e.target.value) })} /></label>
+                  <label><span>允许标准公理（每行/逗号分隔）</span><textarea rows={3} value={d.jobs.allowedAxioms.join("\n")} onChange={e => setSec("jobs", { allowedAxioms: splitDelimitedList(e.target.value) })} /></label>
+                  <label><span>源码禁用关键字（每行/逗号分隔）</span><textarea rows={3} value={d.jobs.forbiddenTokens.join("\n")} onChange={e => setSec("jobs", { forbiddenTokens: splitDelimitedList(e.target.value) })} /></label>
                 </div>
               </div>
 
-              <div className="vl-card-box vl-form">
-                <h3>文件读写与保护策略</h3>
+              <div className="gov-sec vl-form">
+                <h3 className="gov-sec-title">文件读写与保护策略</h3>
                 <div className="vl-stat-row">
                   {numInput("单次写入上限 (MiB)", Number((d.files.maxWriteBytes / MIB).toFixed(2)), v => setSec("files", { maxWriteBytes: Math.round(v * MIB) }), 0.01, undefined, "any")}
                   {numInput("文档上传上限 (MiB)", Math.round(d.files.maxDocUploadBytes / MIB), v => setSec("files", { maxDocUploadBytes: Math.round(v * MIB) }), 1)}
@@ -300,7 +303,7 @@ export function SystemSettingsTab({
                 </div>
                 <div className="vl-form-grid-2">
                   <label><span>实验目录前缀</span><input value={d.files.scratchPrefix} onChange={e => setSec("files", { scratchPrefix: e.target.value })} /></label>
-                  <label><span>受保护路径（每行/逗号分隔）</span><textarea rows={3} value={d.files.protectedPaths.join("\n")} onChange={e => setSec("files", { protectedPaths: splitLines(e.target.value) })} /></label>
+                  <label><span>受保护路径（每行/逗号分隔）</span><textarea rows={3} value={d.files.protectedPaths.join("\n")} onChange={e => setSec("files", { protectedPaths: splitDelimitedList(e.target.value) })} /></label>
                 </div>
               </div>
             </>
@@ -308,14 +311,14 @@ export function SystemSettingsTab({
 
           {group === "agent" && (
             <>
-              <div className="vl-card-box vl-form">
-                <div className="vl-account-card-head">
-                  <h3>内置托管 Agent</h3>
-                  <span className={`vl-badge ${d.hasAgentEncryptionKey ? "tone-ok" : "tone-warn"}`}>
+              <div className="gov-sec vl-form">
+                <div className="gov-sec-head">
+                  <h3 className="gov-sec-title">内置托管 Agent</h3>
+                  <span className={`vlm-stamp ${d.hasAgentEncryptionKey ? "vlm-tone-jade" : "vlm-tone-ochre"}`}>
                     凭据主加密密钥：{d.hasAgentEncryptionKey ? "已配置" : "未配置"}
                   </span>
                 </div>
-                <div className="vl-policy-checks">
+                <div className="gov-policy-checks">
                   <VlCheckbox disabled={dis} checked={d.agent.enabled} onChange={enabled => setSec("agent", { enabled })} label="启用内置托管 Agent" />
                   <VlCheckbox disabled={dis} checked={d.agent.allowPrivateBaseUrl} onChange={allowPrivateBaseUrl => setSec("agent", { allowPrivateBaseUrl })} label="允许内网或本地模型接口地址（关闭内网访问限制）" />
                   <VlCheckbox disabled={dis} checked={d.agent.autoResumeOnRestart} onChange={autoResumeOnRestart => setSec("agent", { autoResumeOnRestart })} label="服务端重启后自动接续运行中的托管 Agent" />
@@ -331,56 +334,55 @@ export function SystemSettingsTab({
                     <VlSelect disabled={dis} value={d.agent.webSearch.provider} onChange={provider => setSec("agent", { webSearch: { ...d.agent.webSearch, provider } })}
                       options={SEARCH_PROVIDERS.map(p => ({ value: p, label: p }))} />
                   </label>
-                  <label>
-                    <span>搜索 API Key</span>
-                    <div className="vl-code-row">
-                      <input type="password" value={d.agent.webSearch.apiKey} onChange={e => setDraft(c => c && { ...c, clearWebSearchApiKey: false, agent: { ...c.agent, webSearch: { ...c.agent.webSearch, apiKey: e.target.value } } })}
-                        placeholder={d.hasWebSearchApiKey && !d.clearWebSearchApiKey ? "已配置（留空保持不变）" : "未配置"} />
-                      {editing && d.hasWebSearchApiKey && !d.clearWebSearchApiKey && (
-                        <button type="button" className="vl-btn sm" onClick={() => setDraft(c => c && { ...c, clearWebSearchApiKey: true, agent: { ...c.agent, webSearch: { ...c.agent.webSearch, apiKey: "" } } })}>清除密钥</button>
-                      )}
-                    </div>
-                  </label>
+                  <SecretClearInput
+                    label="搜索 API Key"
+                    value={editing ? d.agent.webSearch.apiKey : ""}
+                    hasSecret={d.hasWebSearchApiKey}
+                    cleared={Boolean(d.clearWebSearchApiKey)}
+                    canClear={editing}
+                    onChange={apiKey => setDraft(c => c && { ...c, clearWebSearchApiKey: false, agent: { ...c.agent, webSearch: { ...c.agent.webSearch, apiKey } } })}
+                    onClear={() => setDraft(c => c && { ...c, clearWebSearchApiKey: true, agent: { ...c.agent, webSearch: { ...c.agent.webSearch, apiKey: "" } } })}
+                  />
                   <label><span>搜索接口地址（SearXNG 必填，DeepSeek/中转可选）</span><input value={d.agent.webSearch.baseUrl} onChange={e => setSec("agent", { webSearch: { ...d.agent.webSearch, baseUrl: e.target.value } })} placeholder={d.agent.webSearch.provider === "DEEPSEEK" ? "默认 https://api.deepseek.com" : "https://searx.example.com"} /></label>
                 </div>
                 <div className="vl-form-grid-2">
                   <label><span>出站代理地址（仅 Sidecar，http/https，留空直连）</span><input value={d.agent.proxyUrl} onChange={e => setSec("agent", { proxyUrl: e.target.value })} placeholder="如 http://127.0.0.1:8888（保存后空闲自动生效）" /></label>
-                  <label><span>免代理直连域名（每行/逗号分隔，自动含回环）</span><textarea rows={2} value={d.agent.noProxy.join("\n")} onChange={e => setSec("agent", { noProxy: splitLines(e.target.value) })} /></label>
+                  <label><span>免代理直连域名（每行/逗号分隔，自动含回环）</span><textarea rows={2} value={d.agent.noProxy.join("\n")} onChange={e => setSec("agent", { noProxy: splitDelimitedList(e.target.value) })} /></label>
                 </div>
               </div>
 
-              <div className="vl-card-box vl-form">
-                <div className="vl-account-card-head">
-                  <h3><Plug size={15} /> 平台外接 MCP 服务器（Streamable HTTP）</h3>
+              <div className="gov-sec vl-form">
+                <div className="gov-sec-head">
+                  <h3 className="gov-sec-title"><Plug size={14} /> 平台外接 MCP 服务器（Streamable HTTP）</h3>
                   {editing && (
-                    <button type="button" className="vl-btn sm" onClick={() => setSec("agent", { mcpServers: [...d.agent.mcpServers, { name: "", enabled: true, url: "", headers: {}, allowedTools: [], timeoutSeconds: 30 }] })}>
+                    <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setSec("agent", { mcpServers: [...d.agent.mcpServers, { name: "", enabled: true, url: "", headers: {}, allowedTools: [], timeoutSeconds: 30 }] })}>
                       <Plus size={13} /> 添加 MCP
                     </button>
                   )}
                 </div>
-                <p className="muted" style={{ margin: "0 0 8px", fontSize: 12 }}>
+                <p className="gov-sec-sub" style={{ margin: 0 }}>
                   配置远程 Streamable HTTP MCP 后，全平台所有内置托管 Agent 启动时自动挂载对应工具（工具名为 <code>mcp__&lt;标识名&gt;__&lt;工具名&gt;</code>）；单个 MCP 连接失败仅跳过，不影响 Agent 运行。
                 </p>
                 {d.agent.mcpServers.length === 0 ? (
-                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>暂未配置外接 MCP 服务器。</p>
+                  <p className="gov-sec-sub" style={{ margin: 0 }}>暂未配置外接 MCP 服务器。</p>
                 ) : (
-                  <div className="vl-account-stack" style={{ gap: 10 }}>
+                  <div className="gov-ext-list">
                     {d.agent.mcpServers.map((srv, idx) => {
                       const storedKeys = new Set(Object.keys(live.agent.mcpServers.find(x => x.name === srv.name)?.headers || {}));
                       const nh = mcpNewHeaders[idx] || { key: "", value: "" };
                       const t = mcpTests[idx];
                       return (
-                        <div key={idx} className="vl-card-box" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-                          <div className="vl-account-card-head" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <div key={idx} className="gov-ext-item">
+                          <div className="gov-form-head">
                             <VlCheckbox disabled={dis} checked={srv.enabled} onChange={enabled => updateMcp(idx, { enabled })} label="启用" />
-                            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                            <div className="gov-actions">
                               {editing && (
-                                <button type="button" className="vl-btn sm" disabled={Boolean(t?.busy) || !srv.url.trim()} onClick={() => void testMcpAt(idx, srv)}>
+                                <button type="button" className="vlm-btn vlm-btn-sm" disabled={Boolean(t?.busy) || !srv.url.trim()} onClick={() => void testMcpAt(idx, srv)}>
                                   {t?.busy ? "测试中…" : "测试连接"}
                                 </button>
                               )}
                               {editing && (
-                                <button type="button" className="vl-btn sm danger" onClick={() => removeMcp(idx)} title="删除该 MCP">
+                                <button type="button" className="vlm-btn is-danger vlm-btn-sm" onClick={() => removeMcp(idx)} title="删除该 MCP">
                                   <Trash2 size={13} />
                                 </button>
                               )}
@@ -399,17 +401,17 @@ export function SystemSettingsTab({
                           </div>
                           <label>
                             <span>工具白名单（可选，留空全部暴露，每行或逗号分隔）</span>
-                            <input value={srv.allowedTools.join(", ")} onChange={e => updateMcp(idx, { allowedTools: splitLines(e.target.value) })} placeholder="如 tavily-search, tavily-extract" />
+                            <input value={srv.allowedTools.join(", ")} onChange={e => updateMcp(idx, { allowedTools: splitDelimitedList(e.target.value) })} placeholder="如 tavily-search, tavily-extract" />
                           </label>
                           <div>
-                            <span style={{ display: "block", fontSize: 12, color: "var(--muted)", marginBottom: 4 }}>自定义 HTTP 请求头（敏感值保存后脱敏）</span>
+                            <span style={{ display: "block", fontSize: 11.5, color: "var(--vl-m-muted)", marginBottom: 4 }}>自定义 HTTP 请求头（敏感值保存后脱敏）</span>
                             {Object.entries(srv.headers).map(([hk, hv]) => (
                               <div key={hk} className="vl-code-row" style={{ marginBottom: 4 }}>
                                 <code style={{ minWidth: 120, fontSize: 12 }}>{hk}</code>
                                 <input type="password" value={hv} placeholder={storedKeys.has(hk) ? "已配置（留空保持不变）" : "请求头值"}
                                   onChange={e => updateMcp(idx, { headers: { ...srv.headers, [hk]: e.target.value } })} />
                                 {editing && (
-                                  <button type="button" className="vl-btn sm" onClick={() => {
+                                  <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => {
                                     const next = { ...srv.headers }; delete next[hk]; updateMcp(idx, { headers: next });
                                   }}><X size={12} /></button>
                                 )}
@@ -419,7 +421,7 @@ export function SystemSettingsTab({
                               <div className="vl-code-row">
                                 <input value={nh.key} onChange={e => setMcpNewHeaders(p => ({ ...p, [idx]: { ...nh, key: e.target.value } }))} placeholder="Header 名，如 Authorization" />
                                 <input type="password" value={nh.value} onChange={e => setMcpNewHeaders(p => ({ ...p, [idx]: { ...nh, value: e.target.value } }))} placeholder="Header 值，如 Bearer xxx" />
-                                <button type="button" className="vl-btn sm" disabled={!nh.key.trim() || !nh.value} onClick={() => {
+                                <button type="button" className="vlm-btn vlm-btn-sm" disabled={!nh.key.trim() || !nh.value} onClick={() => {
                                   updateMcp(idx, { headers: { ...srv.headers, [nh.key.trim()]: nh.value } });
                                   setMcpNewHeaders(p => ({ ...p, [idx]: { key: "", value: "" } }));
                                 }}><Plus size={12} /> 添加</button>
@@ -444,8 +446,8 @@ export function SystemSettingsTab({
                 )}
               </div>
 
-              <div className="vl-card-box vl-form">
-                <h3>日志配置</h3>
+              <div className="gov-sec vl-form">
+                <h3 className="gov-sec-title">日志配置</h3>
                 <div className="vl-stat-row">
                   <label>
                     <span>日志等级</span>
@@ -453,13 +455,13 @@ export function SystemSettingsTab({
                   </label>
                   {numInput("日志文件保留天数", logDays, v => setSec("logger", { logFileSaveTime: `P${Math.max(1, Math.round(v))}D` }), 1)}
                 </div>
-                <div className="vl-policy-checks">
+                <div className="gov-policy-checks">
                   <VlCheckbox disabled={dis} checked={d.logger.showLoggerName} onChange={showLoggerName => setSec("logger", { showLoggerName })} label="显示 Logger 名称" />
                   <VlCheckbox disabled={dis} checked={d.logger.whiteList} onChange={whiteList => setSec("logger", { whiteList })} label="过滤规则按白名单生效（取消则按黑名单过滤）" />
                 </div>
                 <label>
                   <span>日志过滤正则规则（每行一条）</span>
-                  <textarea rows={2} value={d.logger.matchers.join("\n")} onChange={e => setSec("logger", { matchers: splitLines(e.target.value) })} />
+                  <textarea rows={2} value={d.logger.matchers.join("\n")} onChange={e => setSec("logger", { matchers: splitDelimitedList(e.target.value) })} />
                 </label>
               </div>
             </>
@@ -467,26 +469,26 @@ export function SystemSettingsTab({
         </fieldset>
 
         {editing && (
-          <div className="vl-form-actions">
-            <button type="button" className="vl-btn" onClick={() => setEditMode(false)} disabled={saving}><X size={14} /> 取消编辑</button>
-            <button type="submit" className="vl-btn primary" disabled={saving}><Save size={14} /> {saving ? "保存并重载中…" : "保存并热重载"}</button>
+          <div className="vl-form-actions" style={{ paddingTop: 12 }}>
+            <button type="button" className="vlm-btn" onClick={() => setEditMode(false)} disabled={saving}><X size={14} /> 取消编辑</button>
+            <button type="submit" className="vlm-btn vlm-btn-cta" disabled={saving}><Save size={14} /> {saving ? "保存并重载中…" : "保存并热重载"}</button>
           </div>
         )}
       </form>
 
       {group === "mail" && (
-        <div className="vl-card-box">
-          <h3><Mail size={15} /> 系统邮箱（SMTP）连通性测试</h3>
-          <p className="muted" style={{ margin: "6px 0 12px" }}>
+        <div className="gov-sec">
+          <h3 className="gov-sec-title"><Mail size={14} /> 系统邮箱（SMTP）连通性测试</h3>
+          <p className="gov-sec-sub" style={{ margin: 0 }}>
             {editing
               ? "保存上方邮箱配置后，可立即发送测试邮件验证 SMTP 发信是否畅通。"
               : "当前处于只读锁定状态，点击右上角「编辑设置」解锁后可发送测试邮件。"}
           </p>
           <form className="vl-code-row" onSubmit={handleSendTestMail} style={{ maxWidth: 460 }}>
             <input required type="email" className="vl-input" disabled={dis} value={testMailTo} onChange={e => setTestMailTo(e.target.value)} placeholder="输入接收测试邮件的邮箱地址" />
-            <button type="submit" className="vl-btn" disabled={dis || mailSt.busy || !testMailTo.trim()}>{mailSt.busy ? "发送中…" : "发送测试邮件"}</button>
+            <button type="submit" className="vlm-btn" disabled={dis || mailSt.busy || !testMailTo.trim()}>{mailSt.busy ? "发送中…" : "发送测试邮件"}</button>
           </form>
-          {mailSt.error && <p className="vl-error" role="alert" style={{ marginTop: 10 }}>{mailSt.error}</p>}
+          {mailSt.error && <p className="vl-error" role="alert" style={{ margin: 0 }}>{mailSt.error}</p>}
         </div>
       )}
     </div>

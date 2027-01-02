@@ -1,22 +1,21 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { apiFetch, setToken } from "./api";
-import { errorMessage } from "./format";
-import { EmailCodeField, SlidingTabs } from "./FormControls";
-import { useAsyncStatus, useCooldown } from "./hooks";
+import { EmailCodeField } from "./FormControls";
+import { useAsyncStatus, useCooldown, useEmailCodeSender } from "./hooks";
 import { Modal } from "./Modal";
-import type { AuthResponse, AuthSiteConfig, EmailCodeSentResponse } from "./schema";
+import type { AuthResponse, AuthSiteConfig } from "./schema";
 import { toast } from "./ToastHost";
 
 type AuthTab = "login" | "register" | "forgot";
 const EMPTY_FORM = { username: "", displayName: "", email: "", emailCode: "", password: "", confirmPassword: "", inviteCode: "" };
 
-export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose: () => void; onSuccess: () => void }) {
+export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose: () => void; onSuccess: (mode: "login" | "register") => void }) {
   const [tab, setTab] = useState<AuthTab>("login");
   const [siteConfig, setSiteConfig] = useState<AuthSiteConfig | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
-  const [sendingCode, setSendingCode] = useState(false);
   const status = useAsyncStatus();
   const cooldown = useCooldown();
+  const { sending: sendingCode, send: sendEmailCode } = useEmailCodeSender(status, cooldown);
   const patch = (next: Partial<typeof EMPTY_FORM>) => setForm(f => ({ ...f, ...next }));
 
   useEffect(() => {
@@ -44,19 +43,11 @@ export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose
       status.setError("请先填写邀请码再获取验证码。");
       return;
     }
-    setSendingCode(true);
-    try {
-      const res = await apiFetch<EmailCodeSentResponse>("/api/auth/email/send-code", {
-        method: "POST",
-        body: JSON.stringify({ email, purpose, inviteCode: purpose === "REGISTER" ? form.inviteCode.trim() || undefined : undefined }),
-      });
-      cooldown.start(res.cooldownSeconds || 60);
-      toast.ok(res.message || "验证码已发送，10 分钟内有效。");
-    } catch (err) {
-      status.setError(errorMessage(err));
-    } finally {
-      setSendingCode(false);
-    }
+    await sendEmailCode(
+      "/api/auth/email/send-code",
+      { email, purpose, inviteCode: purpose === "REGISTER" ? form.inviteCode.trim() || undefined : undefined },
+      "验证码已发送，10 分钟内有效。",
+    );
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -90,7 +81,7 @@ export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose
       const res = await apiFetch<AuthResponse>(`/api/auth/${tab}`, { method: "POST", body: JSON.stringify(body) });
       setToken(res.token);
       patch({ password: "", inviteCode: "", emailCode: "" });
-      onSuccess();
+      onSuccess(tab);
       onClose();
     });
   };
@@ -100,13 +91,12 @@ export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose
   return (
     <Modal open={open} title={modalTitle} ariaLabel="账号认证" onClose={onClose}>
       {tab !== "forgot" && (
-        <SlidingTabs<"login" | "register">
-          variant="tabs" ariaLabel="登录或注册" value={tab} onChange={switchTab}
-          items={[
-            { value: "login", label: "登录" },
-            ...(siteConfig?.allowSelfRegister !== false ? [{ value: "register" as const, label: "注册" }] : []),
-          ]}
-        />
+        <div className="vlm-utabs" role="tablist" aria-label="登录或注册" style={{ borderBottom: "1px solid var(--vl-m-line)", width: "100%" }}>
+          <button type="button" role="tab" aria-selected={tab === "login"} className={`vlm-utab${tab === "login" ? " is-active" : ""}`} onClick={() => switchTab("login")}>登录</button>
+          {siteConfig?.allowSelfRegister !== false && (
+            <button type="button" role="tab" aria-selected={tab === "register"} className={`vlm-utab${tab === "register" ? " is-active" : ""}`} onClick={() => switchTab("register")}>注册</button>
+          )}
+        </div>
       )}
 
       <form className="vl-form" onSubmit={handleSubmit}>
@@ -169,10 +159,10 @@ export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose
         {status.error && <p className="vl-error" role="alert">{status.error}</p>}
 
         <div className="vl-form-actions">
-          <button type="button" className="vl-btn" onClick={tab === "forgot" ? () => switchTab("login") : onClose}>
+          <button type="button" className="vlm-btn" onClick={tab === "forgot" ? () => switchTab("login") : onClose}>
             {tab === "forgot" ? "返回登录" : "取消"}
           </button>
-          <button type="submit" className="vl-btn primary" disabled={status.busy}>
+          <button type="submit" className="vlm-btn vlm-btn-cta" disabled={status.busy}>
             {status.busy ? "提交中…" : tab === "login" ? "登录" : tab === "register" ? "注册" : "重置密码"}
           </button>
         </div>

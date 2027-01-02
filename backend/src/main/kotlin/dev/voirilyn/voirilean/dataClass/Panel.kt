@@ -136,6 +136,7 @@ data class OpsJobRow(
     val activeStepProgressCurrent: Long? = null,
     val activeStepProgressTotal: Long? = null,
     val activeStepProgressUnit: String? = null,
+    val activeStepStartedAt: Long? = null,
     val agentRunId: String? = null,
     val agentModel: String? = null,
 )
@@ -156,6 +157,7 @@ data class JobProgressSseEvent(
     val activeStepProgressCurrent: Long? = null,
     val activeStepProgressTotal: Long? = null,
     val activeStepProgressUnit: String? = null,
+    val activeStepStartedAt: Long? = null,
     val steps: List<JobStepRecord> = emptyList(),
     val hasNewLog: Boolean = false,
 )
@@ -182,6 +184,8 @@ data class OperationsSnapshot(
     val claims: List<ActiveClaimRow>,
     val readyCards: List<ReadyCardRow> = emptyList(),
     val finishedJobsCount: Long = 0L,
+    val recentSessionOutcomes: Map<String, String> = emptyMap(),
+    val recentJobOutcomes: Map<String, String> = emptyMap(),
 )
 
 @Serializable

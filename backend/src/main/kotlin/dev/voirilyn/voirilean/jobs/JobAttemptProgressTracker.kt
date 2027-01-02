@@ -17,6 +17,7 @@ class JobAttemptProgressTracker {
         val progressCurrent: Long? = null,
         val progressTotal: Long? = null,
         val progressUnit: String? = null,
+        val startedAt: Long? = null,
     )
 
     private class ActiveAttemptState(
@@ -91,7 +92,7 @@ class JobAttemptProgressTracker {
             val s = steps.lastOrNull { it.status == "running" }
                 ?: steps.lastOrNull { it.status != "pending" }
                 ?: return null
-            return ActiveStepBrief(s.label, s.progressCurrent, s.progressTotal, s.progressUnit)
+            return ActiveStepBrief(s.label, s.progressCurrent, s.progressTotal, s.progressUnit, s.startedAt)
         }
 
         private fun pending(key: String, label: String) = JobStepRecord(key = key, label = label, status = "pending")

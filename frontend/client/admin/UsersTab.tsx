@@ -58,15 +58,15 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
-    <div className="vl-card-box">
-      <div className="vl-drive-toolbar" style={{ marginBottom: 12 }}>
-        <h3 style={{ margin: 0 }}>用户列表与权限管理 ({total.toLocaleString()})</h3>
-        <button type="button" className="vl-btn sm" onClick={() => setShowEmails(v => !v)}>
+    <div className="gov-sec">
+      <div className="gov-toolbar">
+        <h3>用户列表与权限管理 ({total.toLocaleString()})</h3>
+        <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setShowEmails(v => !v)}>
           {showEmails ? <EyeOff size={13} /> : <Eye size={13} />} {showEmails ? "隐藏邮箱" : "显示邮箱"}
         </button>
       </div>
-      <div className="vl-user-table-wrap vl-resp-table-wrap">
-        <table className="vl-user-table vl-resp-table">
+      <div className="gov-table-wrap vl-resp-table-wrap">
+        <table className="vlm-table gov-table vl-resp-table">
           <thead>
             <tr><th>用户</th><th>角色与能力开关</th><th>账号操作</th></tr>
           </thead>
@@ -80,7 +80,7 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
                 <tr key={u.id}>
                   <td className="vl-resp-primary" data-label="用户">
                     <div>
-                      <strong>{u.username}</strong>{isSelf && <span className="vl-badge tone-info" style={{ marginLeft: 6 }}>当前账号</span>}
+                      <strong>{u.username}</strong>{isSelf && <span className="vlm-stamp vlm-tone-celadon" style={{ marginLeft: 6 }}>当前账号</span>}
                       <div>
                         <small className="muted">
                           {showDisplayName ? `${u.displayName} · ` : ""}
@@ -90,11 +90,11 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
                     </div>
                   </td>
                   <td data-label="角色与能力">
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center", justifyContent: "flex-start" }}>
-                      <span className="vl-badge">{u.permission}</span>
+                    <div className="vlm-row-wrap" style={{ gap: "6px 12px" }}>
+                      <span className="vlm-stamp">{u.permission}</span>
                       {u.permission !== "ADMIN" && u.adminProjectIds.length > 0 && (
-                        <div className="vl-admin-proj-badges" title={`项目管理员：${u.adminProjectIds.join(", ")}`}>
-                          {u.adminProjectIds.map(pid => <span key={pid} className="vl-badge tone-info">项目管理员: {pid}</span>)}
+                        <div className="vlm-row-wrap vlm-gap-xs" title={`项目管理员：${u.adminProjectIds.join(", ")}`}>
+                          {u.adminProjectIds.map(pid => <span key={pid} className="vlm-stamp vlm-tone-celadon">项目管理员: {pid}</span>)}
                         </div>
                       )}
                       <VlCheckbox
@@ -107,13 +107,13 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
                     </div>
                   </td>
                   <td className="vl-resp-actions" data-label="">
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                      <button type="button" className="vl-btn sm" disabled={rowBusy} onClick={() => { fbSt.clear(); setFallback({ user: u, email: u.email, password: "" }); }} title="管理员修改：直接修改邮箱或重置密码">
+                    <div className="vlm-row-wrap vlm-gap-sm">
+                      <button type="button" className="vlm-btn vlm-btn-sm" disabled={rowBusy} onClick={() => { fbSt.clear(); setFallback({ user: u, email: u.email, password: "" }); }} title="管理员修改：直接修改邮箱或重置密码">
                         <KeyRound size={12} /> 管理员修改
                       </button>
                       <button
                         type="button"
-                        className="vl-btn sm"
+                        className="vlm-btn vlm-btn-sm"
                         disabled={rowBusy || isSelf}
                         title={isSelf ? "不能降级当前登录的管理员账号" : undefined}
                         onClick={async () => {
@@ -125,7 +125,7 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
                       </button>
                       <button
                         type="button"
-                        className={u.disabled ? "vl-btn sm primary" : "vl-btn sm danger"}
+                        className={u.disabled ? "vlm-btn vlm-btn-sm vlm-btn-cta" : "vlm-btn vlm-btn-sm is-danger"}
                         disabled={rowBusy || isSelf}
                         title={isSelf ? "不能禁用当前登录的管理员账号" : undefined}
                         onClick={async () => {
@@ -150,9 +150,20 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
         <PaginationBar page={currentPage} totalPages={totalPages} total={total} unit="人" disabled={loading} onPageChange={p => setBegin((p - 1) * PAGE_SIZE)} style={{ marginTop: 12 }} />
       )}
 
-      <Modal open={Boolean(fallback)} title={fallback ? `管理员修改 · ${fallback.user.username}` : "管理员修改"} ariaLabel="管理员修改账号" onClose={() => { if (!fbSt.busy) setFallback(null); }}>
-        <form className="vl-form" onSubmit={handleFallbackSubmit}>
-          <p className="muted" style={{ margin: 0 }}>当用户无法收取旧邮箱验证码或忘记密码时，可在此直接覆盖其绑定邮箱或重置登录密码。</p>
+      <Modal
+        open={Boolean(fallback)}
+        title={fallback ? `管理员修改 · ${fallback.user.username}` : "管理员修改"}
+        ariaLabel="管理员修改账号"
+        onClose={() => { if (!fbSt.busy) setFallback(null); }}
+        footer={(
+          <>
+            <button type="button" className="vlm-btn" disabled={fbSt.busy} onClick={() => setFallback(null)}>取消</button>
+            <button type="submit" form="vl-user-fallback-form" className="vlm-btn vlm-btn-cta" disabled={fbSt.busy}>{fbSt.busy ? "保存中…" : "保存修改"}</button>
+          </>
+        )}
+      >
+        <form id="vl-user-fallback-form" className="vl-form" onSubmit={handleFallbackSubmit}>
+          <p className="gov-sec-sub" style={{ margin: 0 }}>当用户无法收取旧邮箱验证码或忘记密码时，可在此直接覆盖其绑定邮箱或重置登录密码。</p>
           <label>
             <span>绑定邮箱</span>
             <input required type="email" value={fallback?.email || ""} onChange={e => setFallback(f => f && { ...f, email: e.target.value })} placeholder="user@example.com" />
@@ -162,10 +173,6 @@ export function UsersTab({ currentUserId = null, onError }: { currentUserId?: nu
             <input type="password" minLength={6} autoComplete="new-password" value={fallback?.password || ""} onChange={e => setFallback(f => f && { ...f, password: e.target.value })} placeholder="输入至少 6 位新密码（重置后旧登录态立即失效）" />
           </label>
           {fbSt.error && <p className="vl-error" role="alert">{fbSt.error}</p>}
-          <div className="vl-form-actions">
-            <button type="button" className="vl-btn" disabled={fbSt.busy} onClick={() => setFallback(null)}>取消</button>
-            <button type="submit" className="vl-btn primary" disabled={fbSt.busy}>{fbSt.busy ? "保存中…" : "保存修改"}</button>
-          </div>
         </form>
       </Modal>
     </div>

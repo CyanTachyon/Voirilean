@@ -22,8 +22,10 @@ let hubSource: EventSource | null = null;
 let hubAuthVersion: number | null = null;
 let hubConnection: SseConnectionState = "connecting";
 let hubLastConnectedRev: string | undefined = undefined;
+let closeHubTimer: number | null = null;
 let visibilityBound = false;
 let unloadBound = false;
+const SSE_IDLE_CLOSE_MS = 3000;
 
 function parseSseJson(event: Event): Record<string, unknown> | null {
   try {
@@ -87,6 +89,10 @@ function onVisibilityChange() {
 }
 
 function closeHub() {
+  if (closeHubTimer !== null) {
+    window.clearTimeout(closeHubTimer);
+    closeHubTimer = null;
+  }
   if (hubSource) {
     hubSource.close();
     hubSource = null;
@@ -98,16 +104,32 @@ function closeHub() {
     document.removeEventListener("visibilitychange", onVisibilityChange);
     visibilityBound = false;
   }
+  if (unloadBound && typeof window !== "undefined") {
+    window.removeEventListener("pagehide", closeHub);
+    unloadBound = false;
+  }
 }
 
 function syncHub() {
-  if (subscribers.size === 0) return;
+  if (subscribers.size === 0) {
+    if (hubSource && closeHubTimer === null) {
+      closeHubTimer = window.setTimeout(() => {
+        closeHubTimer = null;
+        if (subscribers.size === 0) closeHub();
+      }, SSE_IDLE_CLOSE_MS);
+    }
+    return;
+  }
+  if (closeHubTimer !== null) {
+    window.clearTimeout(closeHubTimer);
+    closeHubTimer = null;
+  }
   if (!visibilityBound) {
     document.addEventListener("visibilitychange", onVisibilityChange);
     visibilityBound = true;
   }
   if (!unloadBound && typeof window !== "undefined") {
-    window.addEventListener("pagehide", closeHub, { once: true });
+    window.addEventListener("pagehide", closeHub);
     unloadBound = true;
   }
   let targetAuthVersion = 0;
@@ -210,6 +232,7 @@ export function useSseEvents({
   const eventsKey = events.join(",");
   const mountedRef = useRef(true);
   const inflight = useRef(false);
+  const inflightAbortRef = useRef<AbortController | null>(null);
   const again = useRef(false);
   const reqSeq = useRef(0);
   const debounceTimerRef = useRef<number | null>(null);
@@ -224,30 +247,28 @@ export function useSseEvents({
   const triggerRefresh = useCallback(async (force = false): Promise<void> => {
     if (force) {
       clearDebounce();
+      inflightAbortRef.current?.abort();
+      inflightAbortRef.current = null;
     } else if (inflight.current) {
       again.current = true;
       return;
     }
     const ac = new AbortController();
+    inflightAbortRef.current = ac;
     const seq = ++reqSeq.current;
     inflight.current = true;
     again.current = false;
     try {
       await onRefreshRef.current(ac.signal, force);
     } finally {
+      if (inflightAbortRef.current === ac) {
+        inflightAbortRef.current = null;
+      }
       if (seq === reqSeq.current) {
         inflight.current = false;
         if (again.current && mountedRef.current && !ac.signal.aborted) {
           again.current = false;
-          if (sseDebounceMs > 0) {
-            clearDebounce();
-            debounceTimerRef.current = window.setTimeout(() => {
-              debounceTimerRef.current = null;
-              void triggerRefresh(false);
-            }, sseDebounceMs);
-          } else {
-            void triggerRefresh(false);
-          }
+          scheduleSseRefresh();
         }
       }
     }
@@ -298,6 +319,8 @@ export function useSseEvents({
     return () => {
       mountedRef.current = false;
       clearDebounce();
+      inflightAbortRef.current?.abort();
+      inflightAbortRef.current = null;
       subscribers.delete(sub);
       syncHub();
       reqSeq.current++;
@@ -319,6 +342,7 @@ export function useSseResource<T>({
   authVersion = 0,
   timeoutMs = 25_000,
   sseDebounceMs = 350,
+  pollMs = 0,
   errorMessage = "数据暂时无法更新。",
   validate,
   onLoaded,
@@ -331,6 +355,7 @@ export function useSseResource<T>({
   authVersion?: number;
   timeoutMs?: number;
   sseDebounceMs?: number;
+  pollMs?: number;
   errorMessage?: string;
   validate?: (value: T) => boolean;
   onLoaded?: (value: T) => void;
@@ -372,10 +397,7 @@ export function useSseResource<T>({
     const seq = ++resSeqRef.current;
     setBusy(true);
     try {
-      const next = await apiFetch<T>(url, {
-        cache: "no-store",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-      });
+      const next = await apiFetch<T>(url, { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
       if (validateRef.current && !validateRef.current(next)) throw new Error(errorMessage);
       if (seq === resSeqRef.current && !signal.aborted) {
         setBoundedCache(sseResourceCache, cacheKey, next, 32);
@@ -423,6 +445,14 @@ export function useSseResource<T>({
       if (enabled) void sse.refresh(true);
     }
   }, [enabled, url, sse.refresh]);
+
+  useEffect(() => {
+    if (!enabled || !pollMs || pollMs <= 0) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) void sse.refresh(false);
+    }, pollMs);
+    return () => window.clearInterval(id);
+  }, [enabled, pollMs, sse.refresh]);
 
   return { data, setData, dataUrl, error, setError, busy, connection: sse.connection, refresh: sse.refresh };
 }

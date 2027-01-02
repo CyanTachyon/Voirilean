@@ -1,16 +1,10 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Maximize2, Minus, Plus, Search, X } from "lucide-react";
-import { acquireBodyScrollLock } from "./browser";
-import { useBackdropDismiss, useMediaQuery } from "./hooks";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Maximize2, Minus, Plus, Search, X } from "lucide-react";
+import { acquireBodyScrollLock, copyTextToClipboard } from "./browser";
+import { sortAriaValue, sortGlyph, useBackdropDismiss, useMediaQuery, type SortDir } from "./hooks";
 
-export type VlSelectOption<T extends string = string> = {
-  value: T;
-  label: string;
-  disabled?: boolean;
-  dotColor?: string;
-  meta?: ReactNode;
-};
+export type VlSelectOption<T extends string = string> = { value: T; label: string; disabled?: boolean; dotColor?: string; meta?: ReactNode; };
 
 const MOBILE_SELECT_QUERY = "(max-width: 640px)";
 
@@ -292,7 +286,7 @@ export function VlSelect<T extends string = string>({
         value={searchQuery}
         onChange={e => { setSearchQuery(e.target.value); setActiveIndex(0); }}
         placeholder={searchPlaceholder}
-        style={{ width: "100%", padding: "6px 9px", fontSize: 12.5, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+        style={{ width: "100%", padding: "6px 9px", fontSize: 12.5, borderRadius: 7, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
       />
     </div>
   ) : null;
@@ -300,13 +294,7 @@ export function VlSelect<T extends string = string>({
   const listboxEl = (
     <>
       {searchBarEl}
-      <div
-        ref={listRef}
-        id={listboxId}
-        role="listbox"
-        aria-label={sheetTitle}
-        className={isMobile ? "vl-select-sheet-list" : "vl-select-list"}
-      >
+      <div ref={listRef} id={listboxId} role="listbox" aria-label={sheetTitle} className={isMobile ? "vl-select-sheet-list" : "vl-select-list"}>
         {optionItems.length > 0 ? optionItems : (
           <div className="muted" style={{ padding: "10px 12px", fontSize: 12.5 }}>无匹配选项</div>
         )}
@@ -324,13 +312,7 @@ export function VlSelect<T extends string = string>({
   const portalMenu = open
     ? createPortal(
       isMobile ? (
-        <div
-          className="vl-select-sheet-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={sheetTitle}
-          {...sheetBackdropProps}
-        >
+        <div className="vl-select-sheet-backdrop" role="dialog" aria-modal="true" aria-label={sheetTitle} {...sheetBackdropProps}>
           <div ref={menuRef} className="vl-select-sheet">
             <div className="mobile-sheet-handle" aria-hidden="true" />
             <div className="vl-select-sheet-head">
@@ -416,13 +398,7 @@ export function VlCheckbox({
 }) {
   return (
     <label className={`vl-chk${disabled ? " is-disabled" : ""}${className ? ` ${className}` : ""}`} title={title}>
-      <input
-        type="checkbox"
-        className="vl-chk-input"
-        checked={checked}
-        disabled={disabled}
-        onChange={e => onChange(e.target.checked)}
-      />
+      <input type="checkbox" className="vl-chk-input" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />
       <span className="vl-chk-box" aria-hidden="true">
         {checked && <Check size={12} strokeWidth={2.8} />}
       </span>
@@ -431,29 +407,18 @@ export function VlCheckbox({
   );
 }
 
-export interface SlidingTabItem<T extends string = string> {
-  value: T;
-  label: ReactNode;
-  title?: string;
-  disabled?: boolean;
-}
+export interface SlidingTabItem<T extends string = string> { value: T; label: ReactNode; title?: string; disabled?: boolean; }
 
-export type SlidingTabsVariant = "domain" | "rail" | "dock-inline" | "seg" | "tabs" | "sm";
+export type SlidingTabsVariant = "domain" | "rail" | "dock-inline" | "seg";
 
 const VARIANT_CLASSES: Record<SlidingTabsVariant, string> = {
   domain: "vl-slide-domain",
   rail: "vl-slide-rail",
   "dock-inline": "vl-slide-dock-inline",
   seg: "vl-slide-seg",
-  tabs: "vl-slide-tabs",
-  sm: "vl-slide-sm",
 };
 
-/**
- * Dual-layer clip-path sliding segmented switcher (DeepSeek-style live color-inverting pill).
- * Layer 1 renders interactive base buttons; Layer 2 renders an exact inverted clone clipped by
- * `clip-path: inset(top right bottom left round 9999px)` so characters split cleanly mid-slide.
- */
+/** Sliding segmented switcher with animated active indicator pill. */
 export function SlidingTabs<T extends string = string>({
   value,
   items,
@@ -646,7 +611,7 @@ export function PaginationBar({
   style?: React.CSSProperties;
 }) {
   const [jumpVal, setJumpVal] = useState("");
-  const pageNums = totalPages > 2 ? buildPageNumbers(page, totalPages) : null;
+  const pageNums = totalPages > 1 ? buildPageNumbers(page, totalPages) : null;
   const submitJump = (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number.parseInt(jumpVal.trim(), 10);
@@ -657,65 +622,77 @@ export function PaginationBar({
   };
   return (
     <div className="leaderboard-pagination" style={style}>
-      <button
-        type="button"
-        className="vl-btn sm"
-        disabled={disabled || page <= 1}
-        onClick={() => onPageChange(Math.max(1, page - 1))}
-      >上一页</button>
-      {pageNums && (
-        <div className="vl-page-nums mono" role="navigation" aria-label="页码快速跳转">
-          {pageNums.map((item, idx) =>
-            item === "ellipsis" ? (
-              <span key={`e-${idx}`} className="vl-page-ellipsis" aria-hidden="true">…</span>
-            ) : (
-              <button
-                key={item}
-                type="button"
-                className={`vl-page-num-btn${item === page ? " active" : ""}`}
-                disabled={disabled}
-                aria-current={item === page ? "page" : undefined}
-                onClick={() => onPageChange(item)}
-              >
-                {item}
-              </button>
-            ),
+      <span className="leaderboard-page-info">
+        <span className="vl-page-total">共 {total.toLocaleString()} {unit}</span>
+        <span className="vl-page-compact-pos">{page.toLocaleString()} / {totalPages.toLocaleString()} 页 · 共 {total.toLocaleString()} {unit}</span>
+      </span>
+      <div className="vl-page-controls">
+        <nav className="vl-page-nav" aria-label="分页导航">
+          <button
+            type="button"
+            className="vl-page-step-btn"
+            disabled={disabled || page <= 1}
+            aria-label="上一页"
+            title="上一页"
+            onClick={() => onPageChange(Math.max(1, page - 1))}
+          >
+            <ChevronLeft size={14} aria-hidden="true" />
+          </button>
+          {pageNums && (
+            <div className="vl-page-nums">
+              {pageNums.map((item, idx) =>
+                item === "ellipsis" ? (
+                  <span key={`e-${idx}`} className="vl-page-ellipsis" aria-hidden="true">…</span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    className={`vl-page-num-btn${item === page ? " active" : ""}`}
+                    disabled={disabled}
+                    aria-label={`第 ${item} 页`}
+                    aria-current={item === page ? "page" : undefined}
+                    onClick={() => onPageChange(item)}
+                  >
+                    {item}
+                  </button>
+                ),
+              )}
+            </div>
           )}
-          {totalPages > 7 && (
+          <button
+            type="button"
+            className="vl-page-step-btn"
+            disabled={disabled || page >= totalPages}
+            aria-label="下一页"
+            title="下一页"
+            onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+          >
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </nav>
+        {totalPages > 7 && (
+          <>
+            <span className="vl-page-sep" aria-hidden="true" />
             <form className="vl-page-jump" onSubmit={submitJump}>
               <input
                 type="number"
                 min={1}
                 max={totalPages}
                 disabled={disabled}
-                className="vl-page-jump-input mono"
+                className="vl-page-jump-input"
                 value={jumpVal}
                 onChange={e => setJumpVal(e.target.value)}
                 placeholder="页码"
                 aria-label={`跳转到指定页码 (1-${totalPages})`}
                 title={`输入 1-${totalPages} 回车直达`}
               />
-              <button
-                type="submit"
-                className="vl-page-jump-btn"
-                disabled={disabled || !jumpVal.trim()}
-                title="跳转到输入的页码"
-              >
+              <button type="submit" className="vl-page-jump-btn" disabled={disabled || !jumpVal.trim()} title="跳转到输入的页码">
                 跳转
               </button>
             </form>
-          )}
-        </div>
-      )}
-      <span className="leaderboard-page-info">
-        {page.toLocaleString()} / {totalPages.toLocaleString()} 页 · {total.toLocaleString()} {unit}
-      </span>
-      <button
-        type="button"
-        className="vl-btn sm"
-        disabled={disabled || page >= totalPages}
-        onClick={() => onPageChange(Math.min(totalPages, page + 1))}
-      >下一页</button>
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -727,7 +704,6 @@ export function SearchInput({
   ariaLabel,
   iconSize = 14,
   paddingLeft = 32,
-  clearable = false,
   className = "",
   style,
 }: {
@@ -737,7 +713,6 @@ export function SearchInput({
   ariaLabel?: string;
   iconSize?: number;
   paddingLeft?: number;
-  clearable?: boolean;
   className?: string;
   style?: CSSProperties;
 }) {
@@ -752,7 +727,7 @@ export function SearchInput({
         onChange={e => onChange(e.target.value)}
         placeholder={placeholder}
       />
-      {clearable && value && (
+      {value && (
         <button
           type="button"
           className="icon-button"
@@ -787,7 +762,7 @@ export function EmailCodeField({
       <span>{label}</span>
       <div className="vl-code-row">
         <input required inputMode="numeric" maxLength={6} value={value} onChange={e => onChange(e.target.value)} placeholder="6 位数字验证码" />
-        <button type="button" className="vl-btn" disabled={sending || cooldownSeconds > 0} onClick={onSend}>
+        <button type="button" className="vlm-btn" disabled={sending || cooldownSeconds > 0} onClick={onSend}>
           {sending ? "发送中…" : cooldownSeconds > 0 ? `${cooldownSeconds}s 后重发` : "发送验证码"}
         </button>
       </div>
@@ -800,35 +775,18 @@ export function DagZoomControls({
   onZoomOut,
   onFit,
   extra,
-  inline = false,
-  fitLabel,
 }: {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFit: () => void;
   extra?: ReactNode;
-  inline?: boolean;
-  fitLabel?: string;
 }) {
   return (
-    <div className={`vl-dag-controls${inline ? " is-inline" : " vl-glass"}`} onPointerDown={e => e.stopPropagation()}>
+    <div className="vl-dag-controls vl-glass" onPointerDown={e => e.stopPropagation()}>
       {extra}
       <button type="button" className="icon-button" onClick={onZoomIn} title="放大" aria-label="放大"><Plus size={14} /></button>
       <button type="button" className="icon-button" onClick={onZoomOut} title="缩小" aria-label="缩小"><Minus size={14} /></button>
-      {fitLabel ? (
-        <button
-          type="button"
-          className="vl-btn sm"
-          style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
-          onClick={onFit}
-          title={fitLabel}
-          aria-label={fitLabel}
-        >
-          <Maximize2 size={12} /> {fitLabel}
-        </button>
-      ) : (
-        <button type="button" className="icon-button" onClick={onFit} title="适应画布" aria-label="适应画布"><Maximize2 size={14} /></button>
-      )}
+      <button type="button" className="icon-button" onClick={onFit} title="适应画布" aria-label="适应画布"><Maximize2 size={14} /></button>
     </div>
   );
 }
@@ -879,11 +837,8 @@ export function isLongExpandableText(text: string, maxChars = 240, maxLines = 4)
   return text.length > maxChars || text.split("\n").length > maxLines;
 }
 
-export function ExpandableText({ text, className = "", expanded: controlledExpanded, onToggle }: {
-  text: string; className?: string; expanded?: boolean; onToggle?: () => void;
-}) {
-  const [localExpanded, setLocalExpanded] = useState(false);
-  const expanded = controlledExpanded ?? localExpanded;
+export function ExpandableText({ text, className = "" }: { text: string; className?: string }) {
+  const [expanded, setExpanded] = useState(false);
   const isLong = isLongExpandableText(text);
   return (
     <div className={className}>
@@ -891,10 +846,263 @@ export function ExpandableText({ text, className = "", expanded: controlledExpan
         {text}
       </p>
       {isLong && (
-        <button type="button" className="vl-expand-btn" onClick={onToggle ?? (() => setLocalExpanded(v => !v))}>
+        <button type="button" className="vl-expand-btn" onClick={() => setExpanded(v => !v)}>
           {expanded ? "收起内容" : "展开全部"}
         </button>
       )}
+    </div>
+  );
+}
+
+export function SortTh<K extends string>({
+  sort,
+  col,
+  label,
+  defaultDir = "desc",
+  glyphClassName,
+  onToggle,
+}: {
+  sort: { key: K; dir: SortDir };
+  col: K;
+  label: string;
+  defaultDir?: SortDir;
+  glyphClassName?: string;
+  onToggle: (col: K, defaultDir: SortDir) => void;
+}) {
+  const active = sort.key === col;
+  return (
+    <th aria-sort={sortAriaValue(active, sort.dir)}>
+      <button
+        type="button"
+        className={`vlm-th-sort${active ? " is-active" : ""}`}
+        onClick={() => onToggle(col, defaultDir)}
+      >
+        <span>{label}</span>
+        <span className={glyphClassName}>{sortGlyph(active, sort.dir)}</span>
+      </button>
+    </th>
+  );
+}
+
+export function SegmentedBar({
+  segments,
+  total,
+  className,
+  segmentClassName,
+  title,
+  ariaHidden,
+}: {
+  segments: readonly { key: string; value: number; color: string }[];
+  total: number;
+  className: string;
+  segmentClassName?: string;
+  title?: string;
+  ariaHidden?: boolean;
+}) {
+  const denom = total > 0 ? total : segments.reduce((a, s) => a + s.value, 0);
+  return (
+    <span className={className} title={title} aria-hidden={ariaHidden ?? (title ? undefined : true)}>
+      {denom > 0 && segments.map(s => (s.value > 0 ? (
+        <span
+          key={s.key}
+          className={segmentClassName}
+          style={{ width: `${(s.value / denom) * 100}%`, background: s.color }}
+        />
+      ) : null))}
+    </span>
+  );
+}
+
+export interface MetricPopoverRow { key?: string; label: string; value: ReactNode; swatch?: string; meta?: string; }
+
+export function CopyButton({
+  text,
+  label = "复制",
+  copiedLabel = "已复制",
+  className = "vlm-btn",
+  iconSize = 13,
+  showIcon = true,
+  iconOnly = false,
+  icon,
+  ariaLabel,
+  disabled = false,
+  onError,
+}: {
+  text: string;
+  label?: string;
+  copiedLabel?: string;
+  className?: string;
+  iconSize?: number;
+  showIcon?: boolean;
+  iconOnly?: boolean;
+  icon?: ReactNode;
+  ariaLabel?: string;
+  disabled?: boolean;
+  onError?: (msg: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  const handleClick = async () => {
+    if (disabled) return;
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopied(true);
+      if (timerRef.current != null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1800);
+    } else {
+      onError?.("浏览器未允许剪贴板复制，请手动复制或下载。");
+    }
+  };
+  const resolvedLabel = copied ? copiedLabel : label;
+  const glyph = copied ? <Check size={iconSize} /> : (icon ?? <Copy size={iconSize} />);
+  return (
+    <button
+      type="button"
+      className={`${className}${copied ? " is-copied" : ""}`}
+      disabled={disabled}
+      onClick={() => void handleClick()}
+      title={resolvedLabel}
+      aria-label={ariaLabel ?? resolvedLabel}
+    >
+      {(showIcon || iconOnly) && glyph}
+      {!iconOnly && <> {resolvedLabel}</>}
+    </button>
+  );
+}
+
+export function TabStrip<T extends string>({
+  value,
+  items,
+  onChange,
+  variant = "utabs",
+  ariaLabel,
+  className = "",
+  tabClassName = "",
+}: {
+  value: T;
+  items: readonly { value: T; label: ReactNode }[];
+  onChange: (value: T) => void;
+  variant?: "utabs" | "seg";
+  ariaLabel: string;
+  className?: string;
+  tabClassName?: string;
+}) {
+  const base = variant === "seg" ? "vlm-seg" : "vlm-utabs";
+  const btn = variant === "seg" ? "vlm-seg-btn" : "vlm-utab";
+  return (
+    <div className={`${base}${className ? ` ${className}` : ""}`} role="tablist" aria-label={ariaLabel}>
+      {items.map(item => (
+        <button
+          key={item.value}
+          type="button"
+          role="tab"
+          aria-selected={value === item.value}
+          className={`${btn}${tabClassName ? ` ${tabClassName}` : ""}${value === item.value ? " is-active" : ""}`}
+          onClick={() => onChange(item.value)}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function SecretClearInput({
+  label,
+  value,
+  hasSecret,
+  cleared,
+  canClear,
+  onChange,
+  onClear,
+  configuredPlaceholder = "已配置（留空保持不变）",
+  emptyPlaceholder = "未配置",
+}: {
+  label: string;
+  value: string;
+  hasSecret: boolean;
+  cleared: boolean;
+  canClear: boolean;
+  onChange: (next: string) => void;
+  onClear: () => void;
+  configuredPlaceholder?: string;
+  emptyPlaceholder?: string;
+}) {
+  return (
+    <label>
+      <span>{label}</span>
+      <div className="vl-code-row">
+        <input
+          type="password"
+          value={value}
+          onChange={e => onChange(e.target.value)}
+          placeholder={hasSecret && !cleared ? configuredPlaceholder : emptyPlaceholder}
+        />
+        {canClear && hasSecret && !cleared && (
+          <button type="button" className="vlm-btn vlm-btn-sm" onClick={onClear}>清除密钥</button>
+        )}
+      </div>
+    </label>
+  );
+}
+
+export function MetricPopover({
+  id,
+  className = "",
+  headClassName = "",
+  rowClassName = "",
+  footClassName = "",
+  swatchClassName,
+  style,
+  title,
+  badge,
+  bar,
+  rows,
+  foot,
+  children,
+}: {
+  id?: string;
+  className?: string;
+  headClassName?: string;
+  rowClassName?: string;
+  footClassName?: string;
+  swatchClassName?: string;
+  style?: CSSProperties;
+  title: string;
+  badge?: ReactNode;
+  bar?: ReactNode;
+  rows?: readonly MetricPopoverRow[];
+  foot?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div id={id} className={`vlm-popover vlm-stack${className ? ` ${className}` : ""}`} style={style} role="tooltip">
+      <div className={`vlm-row-between${headClassName ? ` ${headClassName}` : ""}`}>
+        <strong>{title}</strong>
+        {badge && <span className="vlm-mono">{badge}</span>}
+      </div>
+      {bar}
+      {rows && rows.length > 0 && (
+        <div className="vlm-stack vlm-gap-xs">
+          {rows.map(r => (
+            <div key={r.key ?? r.label} className={`vlm-row-between${rowClassName ? ` ${rowClassName}` : ""}`}>
+              <span className="vlm-row vlm-gap-sm vlm-trunc">
+                {r.swatch && <span className={swatchClassName} style={{ background: r.swatch }} />}
+                <span>{r.label}</span>
+                {r.meta && <small className="vlm-mono">{r.meta}</small>}
+              </span>
+              <strong className="vlm-mono">{r.value}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      {children}
+      {foot && <div className={`vlm-row-wrap vlm-mono${footClassName ? ` ${footClassName}` : ""}`}>{foot}</div>}
     </div>
   );
 }

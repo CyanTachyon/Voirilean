@@ -1,21 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Search, Shield, Trash2, UserPlus } from "lucide-react";
-import {
-  addProjectAdmin,
-  fetchProjectAdmins,
-  isAbortError,
-  removeProjectAdmin,
-  searchProjectAdminCandidates,
-} from "../api";
+import { addProjectAdmin, fetchProjectAdmins, isAbortError, removeProjectAdmin, searchProjectAdminCandidates } from "../api";
 import { confirmDialog } from "../DialogHost";
 import { formatDateTime } from "../format";
 import { useAbortableLoader, useKeyedAction } from "../hooks";
-import type {
-  ProjectAdminListResponse,
-  ProjectAdminMemberView,
-  ProjectSummary,
-  UserProfile,
-} from "../schema";
+import type { ProjectAdminListResponse, ProjectAdminMemberView, ProjectSummary, UserProfile } from "../schema";
 
 export function ProjectAdminsTab({
   project,
@@ -36,11 +25,7 @@ export function ProjectAdminsTab({
   const [searching, setSearching] = useState(false);
   const { busyKey, run: runAdmin } = useKeyedAction();
 
-  const { loading, load: loadAdmins } = useAbortableLoader(
-    signal => fetchProjectAdmins(project.id, signal),
-    setData,
-    onError,
-  );
+  const { loading, load: loadAdmins } = useAbortableLoader(signal => fetchProjectAdmins(project.id, signal), setData, onError);
 
   useEffect(() => { void loadAdmins(); }, [project.id, loadAdmins]);
 
@@ -102,11 +87,11 @@ export function ProjectAdminsTab({
   const globalAdmins = data?.globalAdmins || [];
 
   return (
-    <div className="vl-card-box vl-project-admins-box">
-      <div className="vl-project-admins-header">
+    <div className="gov-sec">
+      <div className="gov-sec-head">
         <div>
-          <h3>项目独立管理员 ({admins.length})</h3>
-          <p className="muted">
+          <h3 className="gov-sec-title">项目独立管理员 ({admins.length})</h3>
+          <p className="gov-sec-sub">
             项目管理员可管理本项目的文件、总纲、配置、任务卡（含新建/维护卡、审批 TERMINAL、标记 ERROR/CANCELED）、取消本项目作业、强制释放本项目会话及委派其他项目管理员；全局设置与计算节点配置仍仅限全局管理员。
           </p>
         </div>
@@ -114,37 +99,27 @@ export function ProjectAdminsTab({
 
       {!readOnly && (
         <>
-          <form className="vl-project-admin-add-form" onSubmit={handleDirectSubmit}>
-            <div className="vl-project-admin-search">
-              <Search size={14} aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-3)" }} />
-              <input
-                type="text"
-                aria-label="搜索用户名或显示名"
-                value={query}
-                onChange={e => setQuery(e.target.value)}
-                placeholder="搜索用户名或显示名，或直接输入完整用户名添加…"
-              />
+          <form className="gov-add-form" onSubmit={handleDirectSubmit}>
+            <div className="gov-search-box">
+              <Search size={14} aria-hidden="true" style={{ flexShrink: 0, color: "var(--vl-m-muted)" }} />
+              <input type="text" aria-label="搜索用户名或显示名" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索用户名或显示名，或直接输入完整用户名添加…" />
             </div>
-            <button
-              type="submit"
-              className="vl-btn primary"
-              disabled={!query.trim() || busyKey !== null}
-            >
+            <button type="submit" className="vlm-btn vlm-btn-cta" disabled={!query.trim() || busyKey !== null}>
               <UserPlus size={14} /> 按用户名添加
             </button>
           </form>
 
-          <div className="vl-project-admin-candidates">
-            <span className="vl-project-admin-cand-label">
+          <div className="gov-cands">
+            <span>
               {searching ? "正在查找可授权用户…" : query.trim() ? `匹配用户 (${candidates.length})` : `可授权用户 (${candidates.length})`}
             </span>
             {candidates.length > 0 ? (
-              <div className="vl-project-admin-cand-list">
+              <div className="vlm-row-wrap vlm-gap-sm">
                 {candidates.map(c => (
                   <button
                     key={c.userId}
                     type="button"
-                    className="vl-btn sm"
+                    className="vlm-btn vlm-btn-sm"
                     disabled={busyKey !== null}
                     title={`将 ${c.username} 设为本项目管理员`}
                     onClick={() => void handleGrant({ userId: c.userId }, c.username)}
@@ -162,8 +137,8 @@ export function ProjectAdminsTab({
         </>
       )}
 
-      <div className="vl-user-table-wrap vl-resp-table-wrap">
-        <table className="vl-user-table vl-resp-table">
+      <div className="gov-table-wrap vl-resp-table-wrap">
+        <table className="vlm-table gov-table vl-resp-table">
           <thead>
             <tr>
               <th>项目管理员</th>
@@ -181,19 +156,14 @@ export function ProjectAdminsTab({
                     {a.displayName && a.displayName !== a.username && (
                       <span className="muted"> · {a.displayName}</span>
                     )}
-                    {currentUser != null && a.userId === currentUser.id && <span className="vl-badge" style={{ marginLeft: 8 }}>当前账号</span>}
+                    {currentUser != null && a.userId === currentUser.id && <span className="vlm-stamp vlm-tone-celadon" style={{ marginLeft: 8 }}>当前账号</span>}
                   </div>
                 </td>
                 <td data-label="授权人">{a.grantedByUsername || "—"}</td>
                 <td data-label="授权时间">{formatDateTime(a.createdAt)}</td>
                 {!readOnly && (
                   <td className="vl-resp-actions" data-label="">
-                    <button
-                      type="button"
-                      className="vl-btn danger-inline"
-                      disabled={busyKey !== null}
-                      onClick={() => void handleRevoke(a.userId, a.username)}
-                    >
+                    <button type="button" className="vlm-btn vlm-btn-sm is-danger" disabled={busyKey !== null} onClick={() => void handleRevoke(a.userId, a.username)}>
                       <Trash2 size={12} /> 移除权限
                     </button>
                   </td>
@@ -212,14 +182,14 @@ export function ProjectAdminsTab({
       </div>
 
       {globalAdmins.length > 0 && (
-        <div className="vl-global-admins-note">
-          <div className="vl-global-admins-title">
+        <div className="gov-note-row">
+          <span className="vlm-row vlm-gap-sm">
             <Shield size={13} />
             <span>全局管理员（自动继承全平台权限，共 {globalAdmins.length} 人）</span>
-          </div>
-          <div className="vl-global-admins-chips">
+          </span>
+          <div className="vlm-row-wrap vlm-gap-sm">
             {globalAdmins.map(g => (
-              <span className="vl-badge" key={g.userId}>
+              <span className="vlm-stamp" key={g.userId}>
                 {g.username}{g.displayName && g.displayName !== g.username ? ` (${g.displayName})` : ""}
               </span>
             ))}

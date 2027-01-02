@@ -2,18 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import DOMPurify from "dompurify";
 import "katex/dist/katex.min.css";
 import { CodeViewer } from "./CodeViewer";
-import {
-  insertCodePathBreaks,
-  linkDeclarationCodes,
-  renderInlineMathHtml,
-  renderMarkdownMath,
-  renderTex,
-  resolveDocumentLink,
-  safeNavigationUrl,
-  sanitizeReadingHtml,
-  type DeclarationLink,
-  type RenderedMathDocument,
-} from "./math";
+import { insertCodePathBreaks, linkDeclarationCodes, renderInlineMathHtml, renderMarkdownMath, renderTex, resolveDocumentLink, safeNavigationUrl, sanitizeReadingHtml, type DeclarationLink, type RenderedMathDocument } from "./math";
 
 export type RenderableDocKind = "tex" | "markdown";
 
@@ -62,10 +51,7 @@ export function useRenderedMath(
 
 export function InlineMathText({ text, className }: { text: string; className?: string }) {
   const hasMathCandidate = /[$\\^_]/.test(text);
-  const html = useMemo(
-    () => (hasMathCandidate ? sanitizeReadingHtml(renderInlineMathHtml(text), DOMPurify) : ""),
-    [text, hasMathCandidate],
-  );
+  const html = useMemo(() => (hasMathCandidate ? sanitizeReadingHtml(renderInlineMathHtml(text), DOMPurify) : ""), [text, hasMathCandidate]);
   if (!hasMathCandidate) return className ? <span className={className}>{text}</span> : <>{text}</>;
   return <span className={className} dangerouslySetInnerHTML={{ __html: html }} />;
 }
@@ -77,7 +63,6 @@ export function RenderedMathView({
   rawContent,
   className = "",
   showTexNote = true,
-  wrapRaw = true,
   onNavigate,
 }: {
   rendered: RenderedMathDocument;
@@ -86,7 +71,6 @@ export function RenderedMathView({
   rawContent?: string;
   className?: string;
   showTexNote?: boolean;
-  wrapRaw?: boolean;
   onNavigate?: (path: string, line?: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -192,14 +176,14 @@ export function RenderedMathView({
         <div className="doc-message doc-preview-note" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <span>数学笔记预览 · 已渲染 {rendered.mathCount} 处公式</span>
           {rawContent != null && (
-            <button type="button" className="vl-btn sm" onClick={() => setShowRaw(v => !v)}>
+            <button type="button" className="vlm-btn vlm-btn-sm" onClick={() => setShowRaw(v => !v)}>
               {showRaw ? "返回渲染预览" : "查看原始 .tex"}
             </button>
           )}
         </div>
       )}
       {showRaw && rawContent != null ? (
-        <CodeViewer content={rawContent} path={currentPath} language="tex" wrapLines={wrapRaw} />
+        <CodeViewer content={rawContent} path={currentPath} language="tex" wrapLines />
       ) : (
         <>
           {rendered.warnings.length > 0 && (
