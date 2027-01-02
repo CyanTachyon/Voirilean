@@ -1,20 +1,10 @@
-export interface PointerPoint {
-  x: number;
-  y: number;
-}
+export interface PointerPoint { x: number; y: number; }
 
-export interface PinchStep {
-  prevDist: number;
-  curDist: number;
-  curMidX: number;
-  curMidY: number;
-  mdx: number;
-  mdy: number;
-}
+export interface PinchStep { prevDist: number; curDist: number; curMidX: number; curMidY: number; mdx: number; mdy: number; }
 
 /**
  * Low-level multi-pointer & pinch-anchor tracker shared across 2D pan-zoom
- * canvases (`usePanZoom2D`) and 3D orbital viewports (`CosmosCanvas`, `LeanConstellation3D`).
+ * canvases and 3D orbital viewports (`CosmosCanvas`, `LeanConstellation3D`).
  */
 export class MultiTouchTracker {
   readonly pointers = new Map<number, PointerPoint>();
@@ -23,26 +13,11 @@ export class MultiTouchTracker {
   prevMidX = 0;
   prevMidY = 0;
 
-  get size(): number {
-    return this.pointers.size;
-  }
-
-  has(pointerId: number): boolean {
-    return this.pointers.has(pointerId);
-  }
-
-  set(pointerId: number, x: number, y: number): number {
-    this.pointers.set(pointerId, { x, y });
-    return this.pointers.size;
-  }
-
-  delete(pointerId: number): boolean {
-    return this.pointers.delete(pointerId);
-  }
-
-  firstPoint(): PointerPoint | undefined {
-    return this.pointers.values().next().value;
-  }
+  get size(): number { return this.pointers.size; }
+  has(pointerId: number): boolean { return this.pointers.has(pointerId); }
+  set(pointerId: number, x: number, y: number): number { this.pointers.set(pointerId, { x, y }); return this.pointers.size; }
+  delete(pointerId: number): boolean { return this.pointers.delete(pointerId); }
+  firstPoint(): PointerPoint | undefined { return this.pointers.values().next().value; }
 
   resetPinchAnchor(): void {
     if (this.pointers.size < 2) {
@@ -61,14 +36,7 @@ export class MultiTouchTracker {
     const curDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
     const curMidX = (pts[0].x + pts[1].x) * 0.5;
     const curMidY = (pts[0].y + pts[1].y) * 0.5;
-    const step: PinchStep = {
-      prevDist: this.prevDist,
-      curDist,
-      curMidX,
-      curMidY,
-      mdx: curMidX - this.prevMidX,
-      mdy: curMidY - this.prevMidY,
-    };
+    const step: PinchStep = { prevDist: this.prevDist, curDist, curMidX, curMidY, mdx: curMidX - this.prevMidX, mdy: curMidY - this.prevMidY };
     this.prevDist = curDist;
     this.prevMidX = curMidX;
     this.prevMidY = curMidY;
@@ -86,11 +54,7 @@ export function clampPinchRatio(ratio: number): number {
   return Math.max(0.85, Math.min(1.18, ratio));
 }
 
-export interface PanZoom2D {
-  x: number;
-  y: number;
-  scale: number;
-}
+export interface PanZoom2D { x: number; y: number; scale: number; }
 
 export function computeZoomAround(
   prev: PanZoom2D,
@@ -120,7 +84,7 @@ export function createDoubleTapDetector(windowMs = 340) {
 }
 
 export function createPanZoom2DController(opts: {
-  minScale: number;
+  minScale: number | (() => number);
   maxScale: number;
   getPan: () => PanZoom2D;
   setPan: (next: PanZoom2D) => void;
@@ -129,7 +93,10 @@ export function createPanZoom2DController(opts: {
   onHoverMove?: (e: PointerEvent) => void;
   onClick?: (e: PointerEvent) => void;
   onDragEnd?: () => void;
+  onWheel?: (e: WheelEvent, el: HTMLElement) => void;
+  onPointerLeave?: () => void;
 }) {
+  const minScaleOf = () => (typeof opts.minScale === "function" ? opts.minScale() : opts.minScale);
   const tracker = new MultiTouchTracker();
   const drag = { active: false, captured: false, pointerId: -1, sx: 0, sy: 0, px: 0, py: 0, moved: false };
   const clear = () => {
@@ -140,15 +107,16 @@ export function createPanZoom2DController(opts: {
   return {
     drag,
     bind(el: HTMLElement) {
-      return bindTouchAndWindowReset(el, {
+      const cleanupTouch = bindTouchAndWindowReset(el, {
         blockAuxAndContextMenu: true,
         onWheel: (e: WheelEvent) => {
+          if (opts.onWheel) { opts.onWheel(e, el); return; }
           e.preventDefault();
           e.stopPropagation();
           opts.onCancelAnim?.();
           const r = el.getBoundingClientRect();
           const factor = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014);
-          opts.setPan(computeZoomAround(opts.getPan(), e.clientX - r.left, e.clientY - r.top, factor, opts.minScale, opts.maxScale));
+          opts.setPan(computeZoomAround(opts.getPan(), e.clientX - r.left, e.clientY - r.top, factor, minScaleOf(), opts.maxScale));
         },
         onWindowPointerEnd: (e: PointerEvent) => {
           if (!tracker.delete(e.pointerId)) return;
@@ -157,6 +125,13 @@ export function createPanZoom2DController(opts: {
         },
         onReset: clear,
       });
+      if (!opts.onPointerLeave) return cleanupTouch;
+      const onLeave = () => opts.onPointerLeave?.();
+      el.addEventListener("pointerleave", onLeave);
+      return () => {
+        cleanupTouch();
+        el.removeEventListener("pointerleave", onLeave);
+      };
     },
     pointerDown(e: { target: EventTarget | null; pointerType: string; pointerId: number; clientX: number; clientY: number; preventDefault: () => void }) {
       if ((e.target as HTMLElement | null)?.closest("button")) return;
@@ -181,7 +156,7 @@ export function createPanZoom2DController(opts: {
         if (step && step.prevDist >= 10 && step.curDist >= 10) {
           opts.onCancelAnim?.();
           const r = e.currentTarget.getBoundingClientRect();
-          opts.setPan(computeZoomAround(opts.getPan(), step.curMidX - r.left, step.curMidY - r.top, clampPinchRatio(step.curDist / step.prevDist), opts.minScale, opts.maxScale, step.mdx, step.mdy));
+          opts.setPan(computeZoomAround(opts.getPan(), step.curMidX - r.left, step.curMidY - r.top, clampPinchRatio(step.curDist / step.prevDist), minScaleOf(), opts.maxScale, step.mdx, step.mdy));
         }
         return;
       }
@@ -232,7 +207,7 @@ export interface TouchWindowGuardsOptions {
  * cleanup, blur/visibilitychange reset, and optional wheel / dblclick / capture-phase
  * middle- & right-click blockers.
  */
-export function bindTouchAndWindowReset(
+function bindTouchAndWindowReset(
   el: HTMLElement,
   opts: TouchWindowGuardsOptions,
 ): () => void {
@@ -451,4 +426,20 @@ export function bindOrbitPointerGestures(
     el.removeEventListener("lostpointercapture", onPointerUp);
     unbindGuards();
   };
+}
+
+export interface Bounds2D { minX: number; maxX: number; minY: number; maxY: number; count: number; }
+
+export function computeBounds2D(items: Iterable<{ x: number; y: number }>, nodeW: number, nodeH: number, centeredY = false): Bounds2D {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, count = 0;
+  const yOffTop = centeredY ? -nodeH * 0.5 : 0;
+  const yOffBot = centeredY ? nodeH * 0.5 : nodeH;
+  for (const item of items) {
+    count++;
+    if (item.x < minX) minX = item.x;
+    if (item.x + nodeW > maxX) maxX = item.x + nodeW;
+    if (item.y + yOffTop < minY) minY = item.y + yOffTop;
+    if (item.y + yOffBot > maxY) maxY = item.y + yOffBot;
+  }
+  return { minX, maxX, minY, maxY, count };
 }

@@ -13,10 +13,7 @@ export type HighlightTokenKind =
   | "plain" | "comment" | "doc" | "kw" | "tactic" | "decl"
   | "type" | "str" | "num" | "attr" | "op" | "danger";
 
-export interface HighlightToken {
-  kind: HighlightTokenKind;
-  text: string;
-}
+export interface HighlightToken { kind: HighlightTokenKind; text: string; }
 
 const MAX_HIGHLIGHT_CHARS = 250_000;
 const MAX_LINE_CHARS = 4_000;

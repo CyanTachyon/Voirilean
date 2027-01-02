@@ -89,7 +89,18 @@ export function formatDateTime(value?: string | null): string {
 export function compactDateTime(value?: string | null): string {
   if (!value) return "—";
   const ms = Date.parse(value);
-  return Number.isFinite(ms) ? clockTime(Math.floor(ms / 1000), true) : formatDateTime(value);
+  return Number.isFinite(ms) ? clockTime(Math.floor(ms / 1000), true) : "—";
+}
+
+export function parseEpochSec(raw?: string | number | null): number | null {
+  if (raw == null || raw === "") return null;
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? raw : null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : null;
+}
+
+export function splitDelimitedList(raw: string): string[] {
+  return raw.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
 }
 
 export function clockTimeMs(ms?: number | null): string {
@@ -204,4 +215,22 @@ export function appendCappedText(
   const nextNl = combined.indexOf("\n", cutStart);
   const start = nextNl >= 0 && nextNl < combined.length - 1 ? nextNl + 1 : cutStart;
   return { text: combined.slice(start), truncated: true };
+}
+
+export interface FourStageTiming { w: number; p: number; b: number; a: number; sum: number; overheadMs: number; denom: number; }
+
+export function computeFourStageTiming(
+  waitMs?: number | null,
+  prepareMs?: number | null,
+  buildMs?: number | null,
+  auditMs?: number | null,
+  totalMs?: number | null,
+): FourStageTiming {
+  const w = Math.max(0, waitMs || 0);
+  const p = Math.max(0, prepareMs || 0);
+  const b = Math.max(0, buildMs || 0);
+  const a = Math.max(0, auditMs || 0);
+  const sum = w + p + b + a;
+  const overheadMs = totalMs != null && totalMs > sum + 200 ? totalMs - sum : 0;
+  return { w, p, b, a, sum, overheadMs, denom: Math.max(1, sum, totalMs || 0) };
 }

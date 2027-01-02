@@ -7,12 +7,7 @@ import { useSseEvents } from "./useSseEvents";
 const SNAPSHOT_EVENTS = ["project_changed", "workers_changed"] as const;
 const UNIVERSE_EVENTS = ["project_changed"] as const;
 
-export interface UniverseCardGraph {
-  projectId: string;
-  stateVersion: number;
-  nodes: ProgressNode[];
-  edges: { source: string; target: string }[];
-}
+export interface UniverseCardGraph { projectId: string; stateVersion: number; nodes: ProgressNode[]; edges: { source: string; target: string }[]; }
 
 function areModulesEquivalent(a: readonly LeanModule[], b: readonly LeanModule[]): boolean {
   if (a === b) return true;
@@ -78,11 +73,7 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
     if (omitModules) qs.set("omitModules", "1");
     const sendEtag = etagOmitRef.current === omitModules ? etag.current : undefined;
     const cur = snapshotRef.current;
-    const hasWarmData = Boolean(
-      cur &&
-      (!projectId || cur.project.id === projectId) &&
-      (omitModules || cur.modules.length > 0),
-    );
+    const hasWarmData = Boolean(cur && (!projectId || cur.project.id === projectId) && (omitModules || cur.modules.length > 0));
     if (!hasWarmData) setLoading(true);
     try {
       let attempt = 0;
@@ -120,13 +111,7 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
           if (signal.aborted) return;
           if (attempt === 0 && cause instanceof ApiError && cause.status >= 500) {
             attempt++;
-            await new Promise<void>(resolve => {
-              const t = window.setTimeout(resolve, 700);
-              signal.addEventListener("abort", () => {
-                window.clearTimeout(t);
-                resolve();
-              }, { once: true });
-            });
+            await abortableDelay(700, signal);
             if (signal.aborted) return;
             continue;
           }
@@ -146,13 +131,7 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
     }
   }, [projectId, omitModules]);
 
-  const { connection, refresh } = useSseEvents({
-    enabled,
-    projectId: projectId || undefined,
-    events: SNAPSHOT_EVENTS,
-    authVersion,
-    onRefresh,
-  });
+  const { connection, refresh } = useSseEvents({ enabled, projectId: projectId || undefined, events: SNAPSHOT_EVENTS, authVersion, onRefresh });
 
   // Immediately fetch full Lean modules whenever entering Lean view while current snapshot lacks them
   useEffect(() => {
@@ -186,6 +165,13 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
   );
 
   return { snapshot, loading: loading || modulesPending, connection, error, refresh };
+}
+
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>(resolve => {
+    const t = window.setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => { window.clearTimeout(t); resolve(); }, { once: true });
+  });
 }
 
 /**
@@ -222,15 +208,7 @@ export function useUniverseCardGraphs(
       if (existing && existing.stateVersion === activeSnapshot.stateVersion && existing.nodes.length === activeSnapshot.nodes.length) {
         return prev;
       }
-      return {
-        ...prev,
-        [pid]: {
-          projectId: pid,
-          stateVersion: activeSnapshot.stateVersion,
-          nodes: activeSnapshot.nodes,
-          edges: activeSnapshot.edges,
-        },
-      };
+      return { ...prev, [pid]: { projectId: pid, stateVersion: activeSnapshot.stateVersion, nodes: activeSnapshot.nodes, edges: activeSnapshot.edges } };
     });
   }, [activeSnapshot]);
 
@@ -240,18 +218,11 @@ export function useUniverseCardGraphs(
       if (!ids.length) return;
       const delayMs = force && Object.keys(graphsRef.current).length === 0 ? 0 : 160;
       if (delayMs > 0) {
-        await new Promise<void>(resolve => {
-          const t = window.setTimeout(resolve, delayMs);
-          signal.addEventListener("abort", () => { window.clearTimeout(t); resolve(); }, { once: true });
-        });
+        await abortableDelay(delayMs, signal);
         if (signal.aborted) return;
       }
       const targets = ids
-        .filter(
-          pid =>
-            (!skipActiveRef.current || pid !== skipActiveRef.current) &&
-            (!force || !graphsRef.current[pid]),
-        )
+        .filter(pid => (!skipActiveRef.current || pid !== skipActiveRef.current) && (!force || !graphsRef.current[pid]))
         .sort((a, b) => (projectCardsByIdRef.current[b] ?? 0) - (projectCardsByIdRef.current[a] ?? 0));
       const BATCH_SIZE = 6;
       for (let i = 0; i < targets.length; i += BATCH_SIZE) {
@@ -262,10 +233,7 @@ export function useUniverseCardGraphs(
             if (signal.aborted) return;
             if (skipActiveRef.current && pid === skipActiveRef.current) return;
             try {
-              const qs = new URLSearchParams({
-                omitModules: "1",
-                projectId: pid,
-              });
+              const qs = new URLSearchParams({ omitModules: "1", projectId: pid });
               const prevEtag = etagsRef.current[pid];
               const res = await apiFetchWithHeaders<Snapshot>(`/api/snapshot?${qs}`, {
                 cache: "no-store",
@@ -275,12 +243,7 @@ export function useUniverseCardGraphs(
               if (signal.aborted || res.status === 304 || !res.data) return;
               const nextEtag = res.headers.get("ETag");
               if (nextEtag) etagsRef.current[pid] = nextEtag;
-              const nextGraph: UniverseCardGraph = {
-                projectId: pid,
-                stateVersion: res.data.stateVersion,
-                nodes: res.data.nodes,
-                edges: res.data.edges,
-              };
+              const nextGraph: UniverseCardGraph = { projectId: pid, stateVersion: res.data.stateVersion, nodes: res.data.nodes, edges: res.data.edges };
               setGraphs(prev => ({ ...prev, [pid]: nextGraph }));
             } catch {
               // ignore individual background galaxy failure so other galaxies still populate
@@ -292,12 +255,7 @@ export function useUniverseCardGraphs(
     [projectIdsKey],
   );
 
-  useSseEvents({
-    enabled: enabled && projectIdsKey.length > 0,
-    events: UNIVERSE_EVENTS,
-    authVersion,
-    onRefresh,
-  });
+  useSseEvents({ enabled: enabled && projectIdsKey.length > 0, events: UNIVERSE_EVENTS, authVersion, onRefresh });
 
   return graphs;
 }

@@ -268,15 +268,7 @@ export function useSseEvents({
         inflight.current = false;
         if (again.current && mountedRef.current && !ac.signal.aborted) {
           again.current = false;
-          if (sseDebounceMs > 0) {
-            clearDebounce();
-            debounceTimerRef.current = window.setTimeout(() => {
-              debounceTimerRef.current = null;
-              void triggerRefresh(false);
-            }, sseDebounceMs);
-          } else {
-            void triggerRefresh(false);
-          }
+          scheduleSseRefresh();
         }
       }
     }
@@ -350,6 +342,7 @@ export function useSseResource<T>({
   authVersion = 0,
   timeoutMs = 25_000,
   sseDebounceMs = 350,
+  pollMs = 0,
   errorMessage = "数据暂时无法更新。",
   validate,
   onLoaded,
@@ -362,6 +355,7 @@ export function useSseResource<T>({
   authVersion?: number;
   timeoutMs?: number;
   sseDebounceMs?: number;
+  pollMs?: number;
   errorMessage?: string;
   validate?: (value: T) => boolean;
   onLoaded?: (value: T) => void;
@@ -403,10 +397,7 @@ export function useSseResource<T>({
     const seq = ++resSeqRef.current;
     setBusy(true);
     try {
-      const next = await apiFetch<T>(url, {
-        cache: "no-store",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-      });
+      const next = await apiFetch<T>(url, { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) });
       if (validateRef.current && !validateRef.current(next)) throw new Error(errorMessage);
       if (seq === resSeqRef.current && !signal.aborted) {
         setBoundedCache(sseResourceCache, cacheKey, next, 32);
@@ -454,6 +445,14 @@ export function useSseResource<T>({
       if (enabled) void sse.refresh(true);
     }
   }, [enabled, url, sse.refresh]);
+
+  useEffect(() => {
+    if (!enabled || !pollMs || pollMs <= 0) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) void sse.refresh(false);
+    }, pollMs);
+    return () => window.clearInterval(id);
+  }, [enabled, pollMs, sse.refresh]);
 
   return { data, setData, dataUrl, error, setError, busy, connection: sse.connection, refresh: sse.refresh };
 }

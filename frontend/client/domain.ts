@@ -1,16 +1,8 @@
 import type { NodeStatus, ProjectSummary } from "./schema";
 
-const PROJECT_STATUS_ORDER: Record<ProjectSummary["status"], number> = {
-  ACTIVE: 0,
-  COMPLETED: 1,
-  ARCHIVED: 2,
-};
+const PROJECT_STATUS_ORDER: Record<ProjectSummary["status"], number> = { ACTIVE: 0, COMPLETED: 1, ARCHIVED: 2 };
 
-export const PROJECT_STATUS_LABELS: Record<string, string> = {
-  ACTIVE: "进行中",
-  COMPLETED: "已完成",
-  ARCHIVED: "已归档",
-};
+export const PROJECT_STATUS_LABELS: Record<string, string> = { ACTIVE: "进行中", COMPLETED: "已完成", ARCHIVED: "已归档" };
 
 export function compareProjects(
   a: Pick<ProjectSummary, "status" | "createdAt" | "id">,
@@ -39,9 +31,7 @@ export const CARD_STATUS_META: Record<NodeStatus, { label: string; color: string
   canceled: { label: "已取消", color: "#5A6673" },
 };
 
-export const CARD_STATUS_NAMES: Record<string, string> = Object.fromEntries(
-  Object.entries(CARD_STATUS_META).map(([k, v]) => [k, v.label]),
-);
+export const CARD_STATUS_NAMES: Record<string, string> = Object.fromEntries(Object.entries(CARD_STATUS_META).map(([k, v]) => [k, v.label]));
 
 export function isVoidedCard(status: string): boolean {
   return status === "error" || status === "canceled";
@@ -49,6 +39,19 @@ export function isVoidedCard(status: string): boolean {
 
 export function isDebrisCard(n: { status: string; splitRolledBack?: boolean | null }): boolean {
   return n.status === "canceled" || (n.status === "error" && Boolean(n.splitRolledBack));
+}
+
+export function selectFrontierNodes<T extends { id: string; status: string; priority: number }>(
+  nodes: readonly T[] | undefined,
+  limit = 12,
+  includeReady = true,
+): { active: T[]; ready: T[]; combined: T[] } {
+  if (!nodes?.length) return { active: [], ready: [], combined: [] };
+  const byPriority = (a: T, b: T) => b.priority - a.priority || a.id.localeCompare(b.id);
+  const active = nodes.filter(n => n.status === "active").sort(byPriority);
+  const readyLimit = includeReady ? Math.max(0, limit - active.length) : 0;
+  const ready = readyLimit > 0 ? nodes.filter(n => n.status === "ready").sort(byPriority).slice(0, readyLimit) : [];
+  return { active, ready, combined: [...active.slice(0, limit), ...ready] };
 }
 
 export function isCardPendingReview(status: string): boolean {
@@ -63,9 +66,7 @@ export function canRollbackTerminalToGenesis(card: { kind?: string; cardKind?: s
   return (card.kind ?? card.cardKind) === "TERMINAL" && !isVoidedCard(card.status) && !isCardPendingReview(card.status);
 }
 
-export const CARD_KIND_LABELS: Record<string, string> = {
-  PROOF: "证明", SPEC: "规格", MILESTONE: "里程碑", TERMINAL: "终极", GENESIS: "创始", MAINTENANCE: "维护",
-};
+export const CARD_KIND_LABELS: Record<string, string> = { PROOF: "证明", SPEC: "规格", MILESTONE: "里程碑", TERMINAL: "终极", GENESIS: "创始", MAINTENANCE: "维护" };
 
 const JOB_KIND_SHORT_LABELS: Record<string, string> = {
   ACCEPTANCE: "验收", REBUILD: "重建", SPLIT_TYPECHECK: "拆卡",
@@ -118,9 +119,7 @@ export const JOB_PHASE_PROGRESS: Record<string, [number, string]> = {
   finished: [100, "已完成"],
 };
 
-export const JOB_PHASE_LABELS: Record<string, string> = Object.fromEntries(
-  Object.entries(JOB_PHASE_PROGRESS).map(([k, [, label]]) => [k, label]),
-);
+export const JOB_PHASE_LABELS: Record<string, string> = Object.fromEntries(Object.entries(JOB_PHASE_PROGRESS).map(([k, [, label]]) => [k, label]));
 
 const ACTIVE_JOB_STATES = new Set(["queued", "dispatching", "running"]);
 
@@ -190,18 +189,9 @@ export function patchJobProgressRow<T extends JobProgressFields>(
   };
 }
 
-const SESSION_STATE_LABELS: Record<string, string> = {
-  active: "实现中",
-  completed: "已完成",
-  aborted: "已中止",
-};
+const SESSION_STATE_LABELS: Record<string, string> = { active: "实现中", completed: "已完成", aborted: "已中止" };
 
-export const FEEDBACK_KIND_LABELS: Record<string, string> = {
-  INVALID_STATEMENT: "命题错误",
-  GIVE_UP: "放弃反馈",
-  ROLLBACK_NOTICE: "回退通知",
-  HUMAN_NOTE: "人工备注",
-};
+export const FEEDBACK_KIND_LABELS: Record<string, string> = { INVALID_STATEMENT: "命题错误", GIVE_UP: "放弃反馈", ROLLBACK_NOTICE: "回退通知", HUMAN_NOTE: "人工备注" };
 
 export const GIVE_UP_REASON_LABELS: Record<string, string> = {
   INVALID_STATEMENT: "命题错误",
@@ -221,8 +211,19 @@ export const GIVE_UP_REASON_LABELS: Record<string, string> = {
 
 type BadgeTone = "danger" | "warn" | "ok" | "info" | "violet" | "muted" | "neutral";
 
+const TONE_MINERAL_CLASS: Record<BadgeTone, string> = {
+  neutral: "",
+  ok: "vlm-tone-jade",
+  info: "vlm-tone-celadon",
+  warn: "vlm-tone-ochre",
+  danger: "vlm-tone-cinnabar",
+  violet: "vlm-tone-plum",
+  muted: "vlm-tone-muted",
+};
+
 export function badgeToneClass(tone: BadgeTone): string {
-  return tone === "neutral" ? "vl-badge" : `vl-badge tone-${tone}`;
+  const m = TONE_MINERAL_CLASS[tone];
+  return m ? `vlm-stamp ${m}` : "vlm-stamp";
 }
 
 const DANGER_REASONS = new Set([
@@ -264,60 +265,33 @@ export function feedbackKindTone(kind: string, reason?: string | null): BadgeTon
   return "neutral";
 }
 
+const SESSION_STATE_TONES: Record<string, BadgeTone> = { completed: "ok", active: "info", aborted: "muted" };
+const PROJECT_STATUS_TONES: Record<string, BadgeTone> = { ACTIVE: "info", COMPLETED: "ok", ARCHIVED: "muted" };
+const JOB_STATE_TONES: Record<string, BadgeTone> = {
+  passed: "ok", failed: "danger", resource_failed: "danger",
+  running: "info", dispatching: "info", queued: "warn", cancelled: "muted",
+};
+
 export function sessionStateTone(state: string): BadgeTone {
-  switch (state.toLowerCase()) {
-    case "completed":
-      return "ok";
-    case "active":
-      return "info";
-    case "aborted":
-      return "muted";
-    default:
-      return "neutral";
-  }
+  return SESSION_STATE_TONES[state.toLowerCase()] ?? "neutral";
 }
 
 export function projectStatusTone(status: string): BadgeTone {
-  switch (status.toUpperCase()) {
-    case "ACTIVE":
-      return "info";
-    case "COMPLETED":
-      return "ok";
-    case "ARCHIVED":
-      return "muted";
-    default:
-      return "neutral";
-  }
+  return PROJECT_STATUS_TONES[status.toUpperCase()] ?? "neutral";
 }
 
 export function jobStateTone(state: string): BadgeTone {
-  switch (state.toLowerCase()) {
-    case "passed":
-      return "ok";
-    case "failed":
-    case "resource_failed":
-      return "danger";
-    case "running":
-    case "dispatching":
-      return "info";
-    case "queued":
-      return "warn";
-    case "cancelled":
-      return "muted";
-    default:
-      return "neutral";
-  }
+  return JOB_STATE_TONES[state.toLowerCase()] ?? "neutral";
 }
 
-export function jobStateMineralTone(
-  state: string,
-): "tone-jade" | "tone-cinnabar" | "tone-celadon" | "tone-ochre" | "tone-muted" {
-  const raw = jobStateTone(state);
-  if (raw === "ok") return "tone-jade";
-  if (raw === "danger") return "tone-cinnabar";
-  if (raw === "info") return "tone-celadon";
-  if (raw === "warn") return "tone-ochre";
-  return "tone-muted";
+export function badgeToneToMineral(tone: string): "vlm-tone-jade" | "vlm-tone-cinnabar" | "vlm-tone-celadon" | "vlm-tone-ochre" | "vlm-tone-muted" {
+  switch (tone) {
+    case "ok": return "vlm-tone-jade";
+    case "danger": return "vlm-tone-cinnabar";
+    case "info": return "vlm-tone-celadon";
+    case "warn": return "vlm-tone-ochre";
+    default: return "vlm-tone-muted";
+  }
 }
 
 export function isProjectAdmin(

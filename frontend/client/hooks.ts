@@ -4,15 +4,12 @@ import { acquireBodyScrollLock } from "./browser";
 import { promptDialog } from "./DialogHost";
 import { errorMessage } from "./format";
 import type { DeclarationLink } from "./math";
-import type { AgentRunStepSseEvent, LeanModule, Slice } from "./schema";
+import type { AgentRunStepSseEvent, EmailCodeSentResponse, LeanModule, Slice } from "./schema";
 import { toast } from "./ToastHost";
 import { useSseEvents } from "./useSseEvents";
 
 export function useDeclarationLinks(modules: readonly LeanModule[] | null | undefined): DeclarationLink[] {
-  return useMemo(
-    () => (modules || []).flatMap(m => m.declarationIndex.map(d => ({ name: d.name, path: m.path, line: d.line }))),
-    [modules],
-  );
+  return useMemo(() => (modules || []).flatMap(m => m.declarationIndex.map(d => ({ name: d.name, path: m.path, line: d.line }))), [modules]);
 }
 
 export function useNowSec(active: boolean): number {
@@ -58,6 +55,26 @@ export function useCooldown() {
   const start = useCallback((sec = 60) => setSeconds(Math.max(0, Math.ceil(sec))), []);
   const reset = useCallback(() => setSeconds(0), []);
   return { seconds, start, reset };
+}
+
+export function useEmailCodeSender(status: { clear: () => void; setError: (msg: string) => void }, cooldown: ReturnType<typeof useCooldown>) {
+  const [sending, setSending] = useState(false);
+  const refs = useRef({ status, cooldown });
+  refs.current = { status, cooldown };
+  const send = useCallback(async (url: string, body: Record<string, unknown>, fallbackMsg: string) => {
+    refs.current.status.clear();
+    setSending(true);
+    try {
+      const res = await apiFetch<EmailCodeSentResponse>(url, { method: "POST", body: JSON.stringify(body) });
+      refs.current.cooldown.start(res.cooldownSeconds || 60);
+      toast.ok(res.message || fallbackMsg);
+    } catch (err) {
+      refs.current.status.setError(errorMessage(err));
+    } finally {
+      setSending(false);
+    }
+  }, []);
+  return { sending, send };
 }
 
 export function useAsyncStatus() {
@@ -255,9 +272,12 @@ export function usePopoverDismiss(
   open: boolean,
   containerRef: RefObject<HTMLElement | null>,
   onClose: () => void,
+  opts?: { captureEscape?: boolean; ignorePortaledSelect?: boolean },
 ) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const captureEscape = opts?.captureEscape ?? false;
+  const ignorePortaledSelect = opts?.ignorePortaledSelect ?? true;
 
   useEffect(() => {
     if (!open) return;
@@ -265,21 +285,29 @@ export function usePopoverDismiss(
       const target = ev.target as Element | null;
       if (!target) return;
       if (containerRef.current?.contains(target)) return;
-      if (target.closest(PORTALED_SELECT_SELECTOR)) return;
+      if (ignorePortaledSelect && target.closest(PORTALED_SELECT_SELECTOR)) return;
       onCloseRef.current();
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape") return;
-      if (document.querySelector(PORTALED_SELECT_SELECTOR)) return;
+      if (ignorePortaledSelect && document.querySelector(PORTALED_SELECT_SELECTOR)) return;
+      if (captureEscape) ev.stopPropagation();
       onCloseRef.current();
     };
     document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
+    const keyTarget: EventTarget = captureEscape ? window : document;
+    keyTarget.addEventListener("keydown", onKeyDown as EventListener, captureEscape);
     return () => {
       document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
+      keyTarget.removeEventListener("keydown", onKeyDown as EventListener, captureEscape);
     };
-  }, [open, containerRef]);
+  }, [open, containerRef, captureEscape, ignorePortaledSelect]);
+}
+
+export function isEditableTarget(target: EventTarget | null, checkContentEditable = false): boolean {
+  const el = target as HTMLElement | null;
+  const tag = el?.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (checkContentEditable && Boolean(el?.isContentEditable));
 }
 
 export function useInfiniteSseSlice<T extends { id: string }>({
@@ -348,13 +376,7 @@ export function useInfiniteSseSlice<T extends { id: string }>({
     }
   }, [pageSize, errorFallback]);
 
-  const sse = useSseEvents({
-    enabled,
-    events,
-    authVersion,
-    onRefresh: refreshFirstPage,
-    onAgentRunStep,
-  });
+  const sse = useSseEvents({ enabled, events, authVersion, onRefresh: refreshFirstPage, onAgentRunStep });
 
   const prevScopeRef = useRef(scopeKey);
   useEffect(() => {

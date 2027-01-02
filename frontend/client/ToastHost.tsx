@@ -4,17 +4,9 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react"
 
 export type ToastTone = "ok" | "error" | "warn" | "info";
 
-interface ToastPayload {
-  tone: ToastTone;
-  message: string;
-  durationMs: number;
-}
+interface ToastPayload { tone: ToastTone; message: string; durationMs: number; }
 
-interface ToastItem extends ToastPayload {
-  id: number;
-  createdAt: number;
-  leaving: boolean;
-}
+interface ToastItem extends ToastPayload { id: number; createdAt: number; leaving: boolean; }
 
 type ToastListener = (payload: ToastPayload) => void;
 
@@ -43,12 +35,7 @@ export const toast = {
   info: (message: string, durationMs?: number) => emit("info", message, durationMs),
 };
 
-const TONE_ICON = {
-  ok: CheckCircle2,
-  error: AlertCircle,
-  warn: AlertTriangle,
-  info: Info,
-} as const;
+const TONE_ICON = { ok: CheckCircle2, error: AlertCircle, warn: AlertTriangle, info: Info } as const;
 
 export function ToastHost() {
   const [items, setItems] = useState<ToastItem[]>([]);
@@ -136,12 +123,7 @@ export function ToastHost() {
           >
             <Icon size={15} className="vl-toast-icon" aria-hidden="true" />
             <span className="vl-toast-msg">{item.message}</span>
-            <button
-              type="button"
-              className="vl-toast-close"
-              aria-label="关闭提示"
-              onClick={() => dismiss(item.id)}
-            >
+            <button type="button" className="vl-toast-close" aria-label="关闭提示" onClick={() => dismiss(item.id)}>
               <X size={13} />
             </button>
           </div>

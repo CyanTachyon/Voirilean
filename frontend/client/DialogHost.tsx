@@ -1,18 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Modal } from "./Modal";
 
-export interface ConfirmDialogOptions {
-  title: string;
-  message: string;
-  confirmLabel?: string;
-  cancelLabel?: string;
-  danger?: boolean;
-}
+export interface ConfirmDialogOptions { title: string; message: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean; }
 
-export interface PromptDialogOptions extends ConfirmDialogOptions {
-  defaultValue?: string;
-  placeholder?: string;
-}
+export interface PromptDialogOptions extends ConfirmDialogOptions { defaultValue?: string; placeholder?: string; }
 
 type DialogRequest =
   | {

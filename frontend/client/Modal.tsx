@@ -45,7 +45,7 @@ export function Modal({
       <div className={`vl-modal${wide ? " vl-modal-wide" : ""}${modalClassName ? ` ${modalClassName}` : ""}`}>
         <div className="vl-modal-head">
           <h3>{title}</h3>
-          <button type="button" className="icon-button" onClick={onClose} aria-label={closeLabel}><X size={16} /></button>
+          <button type="button" className="vlm-btn vlm-btn-icon vlm-btn-ghost vl-modal-close" onClick={onClose} aria-label={closeLabel}><X size={16} /></button>
         </div>
         {noScrollWrapper ? children : <div className="vl-modal-scroll">{children}</div>}
         {footer && <div className="vl-modal-foot">{footer}</div>}

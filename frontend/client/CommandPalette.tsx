@@ -22,16 +22,7 @@ interface CommandPaletteProps {
   onOpenCollaborate: () => void;
 }
 
-interface PaletteItem {
-  id: string;
-  group: string;
-  label: string;
-  fullLabel?: string;
-  meta?: string;
-  dotStatus?: string;
-  icon?: ReactNode;
-  run: () => void;
-}
+interface PaletteItem { id: string; group: string; label: string; fullLabel?: string; meta?: string; dotStatus?: string; icon?: ReactNode; run: () => void; }
 
 const DOMAIN_NAV_ACTIONS: readonly { id: DomainId; label: string; icon: ReactNode }[] = [
   { id: "cosmos", label: "前往 宇宙 (3D 星系与项目视图)", icon: <Orbit size={14} /> },
@@ -206,7 +197,7 @@ export function CommandPalette({
             onChange={e => setQuery(e.target.value)}
             placeholder={isMobile ? "搜索项目、卡片或模块…" : "搜索项目星系、卡片代号、Lean 模块或声明、快捷操作…"}
           />
-          <button type="button" className="icon-button cmdk-close-btn" onClick={onClose} aria-label="关闭检索面板" title="关闭 (ESC)"><X size={15} /></button>
+          <button type="button" className="vlm-btn vlm-btn-icon vlm-btn-ghost cmdk-close-btn" onClick={onClose} aria-label="关闭检索面板" title="关闭 (ESC)"><X size={15} /></button>
         </div>
 
         {snapshot?.project && (
