@@ -64,6 +64,7 @@ import {
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
 import { agentRunElapsedSec, durationInputToMinutes, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
 import { formatCompactElapsed, formatModelShort, inferModelFamily, resolveDispatchCardStatus, resolveExecutionBandTone } from "../client/mission/DispatchCardIcons";
+import { diffLeaderboardMetrics } from "../client/Leaderboard";
 import type { AgentRunEventDto, ProgressNode, ProjectSummary } from "../client/schema";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -1944,7 +1945,17 @@ assert(
   assert(layer.attachedSvg === null && svgB.children.length === 0, "dispose must clear attached SVG children");
 }
 
-// 20. Verify production dist/index.html points to the true #root-mounting JS entry-point
+// 20. Leaderboard live diff helper (baseline skip, delta/rankUp, new entrant, unchanged omitted)
+assert(Object.keys(diffLeaderboardMetrics([], [{ userId: 1, rank: 1, metric: 5 }])).length === 0, "empty prev baseline must not emit deltas");
+const lbDiff = diffLeaderboardMetrics(
+  [{ userId: 1, rank: 1, metric: 10 }, { userId: 2, rank: 2, metric: 9 }, { userId: 3, rank: 3, metric: 4 }],
+  [{ userId: 2, rank: 1, metric: 11 }, { userId: 1, rank: 2, metric: 10 }, { userId: 3, rank: 3, metric: 4 }, { userId: 4, rank: 4, metric: 1 }],
+);
+assert(lbDiff[2]?.delta === 2 && lbDiff[2]?.rankUp === 1 && !lbDiff[2]?.isNew, "overtaking user must report delta and rankUp");
+assert(lbDiff[4]?.isNew && lbDiff[4]?.delta === 1 && lbDiff[4]?.rankUp === 0, "new entrant must be flagged isNew");
+assert(!lbDiff[1] && !lbDiff[3], "unchanged or dropped users without gain must be omitted");
+
+// 21. Verify production dist/index.html points to the true #root-mounting JS entry-point
 if (existsSync(distIndexPath)) {
   const m = /<script\b[^>]*type="module"[^>]*\bsrc="\/?([^"]+)"/i.exec(readFileSync(distIndexPath, "utf8"));
   const p = m?.[1] ? resolve(clientDir, "../dist", m[1]) : "";

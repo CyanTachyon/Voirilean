@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Info, RefreshCw, Search, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
 import { compactDateTime, compactDuration, durationMs, errorMessage, fmtShare, formatDateTime, matchesQuery } from "./format";
@@ -17,9 +17,58 @@ type ComputeSortKey = "rank" | "total" | "lean" | "sandbox";
 interface CompositionSegment { key: string; label: string; value: number; color: string; meta?: string; }
 
 const PAGE_SIZE = 20;
+const AUTO_REFRESH_MS = 15_000;
+const DELTA_TTL_MS = 2_600;
 const LEADERBOARD_EVENTS = ["project_changed"] as const;
-const COMPUTE_EVENTS = ["jobs_changed", "workers_changed"] as const;
+const COMPUTE_EVENTS = ["jobs_changed", "workers_changed", "agent_runs_changed"] as const;
 const LEADERBOARD_TABS: readonly { value: LeaderboardTab; label: string }[] = [{ value: "tasks", label: "任务贡献" }, { value: "compute", label: "算力贡献" }];
+
+export interface LeaderboardDelta { delta: number; rankUp: number; isNew: boolean; }
+
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+export function diffLeaderboardMetrics(
+  prev: readonly { userId: number; rank: number; metric: number }[],
+  next: readonly { userId: number; rank: number; metric: number }[],
+): Record<number, LeaderboardDelta> {
+  if (!prev.length) return {};
+  const prevMap = new Map(prev.map(r => [r.userId, r]));
+  const out: Record<number, LeaderboardDelta> = {};
+  for (const row of next) {
+    const old = prevMap.get(row.userId);
+    if (!old) { out[row.userId] = { delta: row.metric, rankUp: 0, isNew: true }; continue; }
+    const delta = Math.max(0, row.metric - old.metric);
+    const rankUp = Math.max(0, old.rank - row.rank);
+    if (delta > 0 || rankUp > 0) out[row.userId] = { delta, rankUp, isNew: false };
+  }
+  return out;
+}
+
+function useAnimatedNumber(target: number, durationMs = 380): number {
+  const [val, setVal] = useState(target);
+  const fromRef = useRef(target);
+  useEffect(() => {
+    const from = fromRef.current;
+    if (from === target) return;
+    if (prefersReducedMotion()) { fromRef.current = target; setVal(target); return; }
+    let raf = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs);
+      setVal(Math.round(from + (target - from) * (1 - (1 - t) ** 3)));
+      if (t < 1) raf = requestAnimationFrame(tick);
+      else fromRef.current = target;
+    };
+    raf = requestAnimationFrame(tick);
+    return () => { cancelAnimationFrame(raf); fromRef.current = target; };
+  }, [target, durationMs]);
+  return val;
+}
+
+function AnimatedInt({ value }: { value: number }) {
+  return <>{useAnimatedNumber(value).toLocaleString()}</>;
+}
 
 // Guofeng Mineral Palette aligned with ComputeGridView (--vl-m-* tokens).
 const KIND_META: readonly { key: string; label: string; color: string }[] = [
@@ -331,13 +380,13 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
   const [searchQuery, setSearchQuery] = useState("");
   const [taskSort, setTaskSort] = useState<{ key: TaskSortKey; dir: SortDir }>({ key: "rank", dir: "asc" });
   const [computeSort, setComputeSort] = useState<{ key: ComputeSortKey; dir: SortDir }>({ key: "rank", dir: "asc" });
-  const [showNote, setShowNote] = useState(false);
   const [selectedUser, setSelectedUser] = useState<LeaderboardEntry | null>(null);
   const [taskPage, setTaskPage] = useState(1);
   const [taskData, setTaskData] = useState<Slice<LeaderboardTaskItem> | null>(null);
   const [taskLoading, setTaskLoading] = useState(false);
   const [taskError, setTaskError] = useState("");
   const effectiveScope: "project" | "all" = selectedProject ? "project" : "all";
+  const scopeKey = `${tab}:${tab === "tasks" ? selectedProject : "all"}`;
   const selectUserTasks = (entry: LeaderboardEntry | null) => {
     setSelectedUser(entry);
     setTaskPage(1);
@@ -354,22 +403,79 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
     data: rawData,
     dataUrl,
     error: taskListError,
-    busy: taskListLoading,
+    connection: taskConnection,
     refresh: refreshTasks,
-  } = useSseResource<LeaderboardResponse>({ url: leaderboardUrl, events: LEADERBOARD_EVENTS, authVersion, enabled: tab === "tasks", errorMessage: "查询协作者排行榜失败" });
+  } = useSseResource<LeaderboardResponse>({
+    url: leaderboardUrl,
+    events: LEADERBOARD_EVENTS,
+    projectId: effectiveScope === "project" ? selectedProject : undefined,
+    authVersion,
+    enabled: tab === "tasks",
+    errorMessage: "查询协作者排行榜失败",
+  });
   const data = dataUrl === leaderboardUrl ? rawData : undefined;
   const {
     data: computeData,
     error: computeError,
-    busy: computeLoading,
+    connection: computeConnection,
     refresh: refreshCompute,
-  } = useSseResource<ComputeLeaderboardResponse>({ url: "/api/leaderboard/compute", events: COMPUTE_EVENTS, authVersion, enabled: tab === "compute", errorMessage: "查询算力贡献排行榜失败" });
+  } = useSseResource<ComputeLeaderboardResponse>({
+    url: "/api/leaderboard/compute",
+    events: COMPUTE_EVENTS,
+    authVersion,
+    enabled: tab === "compute",
+    errorMessage: "查询算力贡献排行榜失败",
+  });
   const activeError = tab === "tasks" ? taskListError : computeError;
-  const activeLoading = tab === "tasks" ? taskListLoading : computeLoading;
+  const activeConnection = tab === "tasks" ? taskConnection : computeConnection;
   const activeHasData = tab === "tasks" ? Boolean(data) : Boolean(computeData);
   const activeRefresh = tab === "tasks" ? refreshTasks : refreshCompute;
   const prevRefreshKeyRef = useRef(refreshKey);
   useEffect(() => { if (prevRefreshKeyRef.current !== refreshKey) { prevRefreshKeyRef.current = refreshKey; void activeRefresh(true); } }, [refreshKey, activeRefresh]);
+  useEffect(() => {
+    const id = window.setInterval(() => { if (!document.hidden) void activeRefresh(false); }, AUTO_REFRESH_MS);
+    return () => window.clearInterval(id);
+  }, [activeRefresh]);
+
+  const activeSnapshot = useMemo(() => {
+    if (tab === "tasks" && data) {
+      return { total: data.totalCompleted, rows: data.entries.map(e => ({ userId: e.userId, rank: e.rank, metric: e.completedCount })) };
+    }
+    if (tab === "compute" && computeData) {
+      return { total: computeData.entries.reduce((s, e) => s + e.totalDurationMs, 0), rows: computeData.entries.map(e => ({ userId: e.userId, rank: e.rank, metric: e.totalDurationMs })) };
+    }
+    return null;
+  }, [tab, data, computeData]);
+  const prevSnapshotRef = useRef<{ scope: string; total: number; rows: { userId: number; rank: number; metric: number }[] } | null>(null);
+  const fxSeqRef = useRef(0);
+  const fxTimerRef = useRef<number | null>(null);
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
+  const prevTopsRef = useRef<{ scope: string; tops: Map<string, number> } | null>(null);
+  const [liveFx, setLiveFx] = useState<{ seq: number; scope: string; totalDelta: number; rows: Record<number, LeaderboardDelta> }>({ seq: 0, scope: "", totalDelta: 0, rows: {} });
+  useEffect(() => {
+    if (!activeSnapshot) {
+      if (prevSnapshotRef.current && prevSnapshotRef.current.scope !== scopeKey) prevSnapshotRef.current = null;
+      return;
+    }
+    const prev = prevSnapshotRef.current;
+    prevSnapshotRef.current = { scope: scopeKey, ...activeSnapshot };
+    if (!prev || prev.scope !== scopeKey) {
+      setLiveFx(cur => (cur.scope ? { seq: cur.seq, scope: "", totalDelta: 0, rows: {} } : cur));
+      return;
+    }
+    const rows = diffLeaderboardMetrics(prev.rows, activeSnapshot.rows);
+    const totalDelta = Math.max(0, activeSnapshot.total - prev.total);
+    if (!totalDelta && !Object.keys(rows).length) return;
+    const seq = ++fxSeqRef.current;
+    setLiveFx({ seq, scope: scopeKey, totalDelta, rows });
+    if (fxTimerRef.current != null) window.clearTimeout(fxTimerRef.current);
+    fxTimerRef.current = window.setTimeout(() => {
+      fxTimerRef.current = null;
+      if (fxSeqRef.current === seq) setLiveFx({ seq, scope: "", totalDelta: 0, rows: {} });
+    }, DELTA_TTL_MS);
+  }, [activeSnapshot, scopeKey]);
+  useEffect(() => () => { if (fxTimerRef.current != null) window.clearTimeout(fxTimerRef.current); }, []);
+  const scopedFx = liveFx.scope === scopeKey ? liveFx : null;
   useEffect(() => {
     if (!selectedUser) return;
     const targetUser = selectedUser;
@@ -450,6 +556,33 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
   }, [computeData, normalizedQuery, computeSort]);
   const toggleTaskSort = (key: TaskSortKey) => setTaskSort(cur => toggleSortState(cur, key, key === "rank" || key === "avg" ? "asc" : "desc"));
   const toggleComputeSort = (key: ComputeSortKey) => setComputeSort(cur => toggleSortState(cur, key, key === "rank" ? "asc" : "desc"));
+  const orderKey = tab === "tasks"
+    ? filteredTaskEntries.map(r => r.userId).join(",")
+    : filteredComputeEntries.map(r => r.userId).join(",");
+  useLayoutEffect(() => {
+    const tbody = tbodyRef.current;
+    if (!tbody) { prevTopsRef.current = null; return; }
+    const nextTops = new Map<string, number>();
+    const trs = tbody.querySelectorAll<HTMLTableRowElement>("tr[data-uid]");
+    trs.forEach(tr => { if (tr.dataset.uid) nextTops.set(tr.dataset.uid, tr.getBoundingClientRect().top); });
+    const prev = prevTopsRef.current;
+    prevTopsRef.current = { scope: scopeKey, tops: nextTops };
+    if (!prev || prev.scope !== scopeKey || prefersReducedMotion()) return;
+    trs.forEach(tr => {
+      const uid = tr.dataset.uid;
+      const oldTop = uid ? prev.tops.get(uid) : undefined;
+      if (oldTop == null) return;
+      const dy = oldTop - nextTops.get(uid!)!;
+      if (Math.abs(dy) <= 1) return;
+      tr.style.transition = "none";
+      tr.style.transform = `translateY(${dy}px)`;
+      requestAnimationFrame(() => {
+        tr.style.transition = "transform 400ms cubic-bezier(0.22, 1, 0.36, 1)";
+        tr.style.transform = "translateY(0)";
+        tr.addEventListener("transitionend", () => { tr.style.transition = ""; tr.style.transform = ""; }, { once: true });
+      });
+    });
+  }, [scopeKey, orderKey]);
   const scopeLabel = effectiveScope === "all" ? "全部项目" : data?.projectTitle ? `${data.projectId} · ${data.projectTitle}` : selectedProject;
   const renderLegendBar = (items: readonly { key: string; label: string; color: string }[]) => (
     <div className="vlm-row-wrap vl-lb-legend-bar">
@@ -479,25 +612,11 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
           <h1>贡献榜</h1>
           <span className="vl-lb-masthead-sub vlm-mono">{tab === "tasks" ? scopeLabel : "全平台算力"}</span>
         </div>
-        <div className="vlm-row vlm-shrink-0">
-          <button
-            type="button"
-            className={`vlm-btn vlm-btn-icon vl-lb-icon-btn${showNote ? " is-active" : ""}`}
-            aria-expanded={showNote}
-            aria-label="统计口径"
-            title="统计口径"
-            onClick={() => setShowNote(v => !v)}>
-            <Info size={15} />
-          </button>
-          <button type="button" className="vlm-btn vlm-btn-icon vl-lb-icon-btn" aria-label="立即刷新" title="立即刷新" disabled={activeLoading} onClick={() => void activeRefresh(true)}>
-            <RefreshCw size={15} className={activeLoading ? "vl-spin" : undefined} />
-          </button>
-        </div>
+        <span className={`vl-lb-live vlm-mono vlm-shrink-0 is-${activeConnection}`} role="status" aria-live="polite">
+          <i aria-hidden="true" />
+          {activeConnection === "offline" ? "重连中" : "实时同步"}
+        </span>
       </header>
-
-      {showNote && (
-        <p className="vl-lb-note-line">{tab === "tasks" ? "实时汇总已验收完成的任务卡并归属于完成验收会话的协作者；耗时自领取会话创建起算至验收完成。" : "实时汇总协作者名下从属节点（含历史已删除节点）已结束的 Lean 作业与已闭合 Agent 沙箱轮次时长，不含内置中央节点。"}</p>
-      )}
 
       {/* Layer 0: Open hairline ledger + borderless inline underline controls */}
       <div className="vlm-row-between vlm-row-wrap vl-lb-ledger">
@@ -513,9 +632,12 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
             <>
               <div className="vlm-stack vl-lb-stat">
                 <span className="vlm-row vlm-gap-sm vl-lb-stat-k">已完成卡片</span>
-                <span className="vl-lb-stat-v vlm-mono">
-                  {taskSummary.totalCompleted.toLocaleString()}
+                <span className="vl-lb-stat-v vlm-mono vl-lb-num-row">
+                  <AnimatedInt key={scopeKey} value={taskSummary.totalCompleted} />
                   <span className="vl-lb-stat-unit">项</span>
+                  {scopedFx && scopedFx.totalDelta > 0 && (
+                    <span key={scopedFx.seq} className="vl-lb-delta">+{scopedFx.totalDelta.toLocaleString()}</span>
+                  )}
                 </span>
                 <span className="vl-lb-stat-bar" aria-hidden="true">
                   <i className="is-jade" style={{ width: `${taskSummary.top3Pct}%` }} />
@@ -555,9 +677,12 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
             <>
               <div className="vlm-stack vl-lb-stat">
                 <span className="vlm-row vlm-gap-sm vl-lb-stat-k">总算力时长</span>
-                <span className="vl-lb-stat-v vlm-mono">
+                <span className="vl-lb-stat-v vlm-mono vl-lb-num-row">
                   {durationMs(computeSummary.totals.total)}
                   <span className="vl-lb-stat-unit">{computeData.entries.length} 人</span>
+                  {scopedFx && scopedFx.totalDelta > 0 && (
+                    <span key={scopedFx.seq} className="vl-lb-delta">+{durationMs(scopedFx.totalDelta)}</span>
+                  )}
                 </span>
               </div>
               <div className="vlm-stack vl-lb-stat">
@@ -686,14 +811,23 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
                       <SortTh sort={taskSort} col="recent" label="最近完成" glyphClassName="vl-lb-sort-glyph" onToggle={toggleTaskSort} />
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody ref={tbodyRef}>
                     {filteredTaskEntries.map(row => {
                       const isMe = Boolean(user && row.userId === user.id);
+                      const fx = scopedFx?.rows[row.userId];
                       const segs = buildKindSegments(row.kindCounts);
                       return (
-                        <tr key={row.userId} className={`vl-lb-row-clickable${isMe ? " is-me" : ""}`} onClick={() => selectUserTasks(row)}>
+                        <tr
+                          key={row.userId}
+                          data-uid={row.userId}
+                          className={`vl-lb-row-clickable${isMe ? " is-me" : ""}${fx ? (fx.isNew ? " vl-lb-row-new" : " vl-lb-row-updated") : ""}`}
+                          onClick={() => selectUserTasks(row)}>
                           <td data-label="排名">
-                            <span className={rankBadgeClass(row.rank)}>{padRank(row.rank)}</span>
+                            <span className="vl-lb-rank-wrap">
+                              <span className={`${rankBadgeClass(row.rank)}${fx && fx.rankUp > 0 ? " is-bump" : ""}`}>{padRank(row.rank)}</span>
+                              {fx && fx.rankUp > 0 && <span key={scopedFx!.seq} className="vl-lb-rank-up">↑{fx.rankUp}</span>}
+                              {fx?.isNew && <span key={scopedFx!.seq} className="vl-lb-rank-up">新</span>}
+                            </span>
                           </td>
                           <td className="vl-resp-primary" data-label="协作者">
                             <button
@@ -712,7 +846,10 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
                           </td>
                           <td data-label="完成卡">
                             <div className="vlm-stack vl-lb-metric-cell vlm-mono">
-                              <strong>{row.completedCount.toLocaleString()}</strong>
+                              <span className="vl-lb-num-row">
+                                <strong><AnimatedInt key={scopeKey} value={row.completedCount} /></strong>
+                                {fx && fx.delta > 0 && <span key={scopedFx!.seq} className="vl-lb-delta">+{fx.delta.toLocaleString()}</span>}
+                              </span>
                               <small>{fmtShare(row.completedCount, taskSummary.totalCompleted)}</small>
                             </div>
                           </td>
@@ -773,14 +910,22 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
                       <SortTh sort={computeSort} col="total" label="总算力时长" glyphClassName="vl-lb-sort-glyph" onToggle={toggleComputeSort} />
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody ref={tbodyRef}>
                     {filteredComputeEntries.map(row => {
                       const isMe = Boolean(user && row.userId === user.id);
+                      const fx = scopedFx?.rows[row.userId];
                       const segs = buildComputeSegments(row);
                       return (
-                        <tr key={row.userId} className={isMe ? "is-me" : undefined}>
+                        <tr
+                          key={row.userId}
+                          data-uid={row.userId}
+                          className={`${isMe ? "is-me" : ""}${fx ? (fx.isNew ? " vl-lb-row-new" : " vl-lb-row-updated") : ""}`.trim() || undefined}>
                           <td data-label="排名">
-                            <span className={rankBadgeClass(row.rank)}>{padRank(row.rank)}</span>
+                            <span className="vl-lb-rank-wrap">
+                              <span className={`${rankBadgeClass(row.rank)}${fx && fx.rankUp > 0 ? " is-bump" : ""}`}>{padRank(row.rank)}</span>
+                              {fx && fx.rankUp > 0 && <span key={scopedFx!.seq} className="vl-lb-rank-up">↑{fx.rankUp}</span>}
+                              {fx?.isNew && <span key={scopedFx!.seq} className="vl-lb-rank-up">新</span>}
+                            </span>
                           </td>
                           <td className="vl-resp-primary" data-label="协作者">
                             <div className="vlm-stack vl-lb-user-cell">
@@ -815,7 +960,12 @@ export function Leaderboard({ projects, user = null, refreshKey, authVersion = 0
                             <CompositionBar segments={segs} total={row.totalDurationMs} heading="算力构成" ariaLabel={`${row.displayName || row.username} 算力构成`} formatValue={durationMs} />
                           </td>
                           <td data-label="总算力时长" className="vlm-mono" style={{ whiteSpace: "nowrap" }}>
-                            <strong>{durationMs(row.totalDurationMs)}</strong>
+                            <span className="vl-lb-num-row">
+                              <strong>{durationMs(row.totalDurationMs)}</strong>
+                              {scopedFx?.rows[row.userId] && scopedFx.rows[row.userId].delta > 0 && (
+                                <span key={scopedFx.seq} className="vl-lb-delta">+{durationMs(scopedFx.rows[row.userId].delta)}</span>
+                              )}
+                            </span>
                           </td>
                         </tr>
                       );
