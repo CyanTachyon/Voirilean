@@ -369,7 +369,7 @@ const CAPACITY_FIELDS: readonly {
 }[] = [
   { key: "memoryFraction", label: "内存上限比例", unitLabel: "0–1", group: "resource", unit: 1, min: 0.01, max: 1, int: false, err: "内存分配比例必须在 (0, 1] 之间" },
   { key: "hostMemoryFloorBytes", label: "宿主机保留内存", unitLabel: "MiB", group: "resource", unit: MIB, min: 0, int: false, err: "宿主机最低保留内存不能小于 0" },
-  { key: "maxCpuCores", label: "单作业核数 (0不限)", unitLabel: "核", group: "resource", unit: 1, min: 0, int: true, err: "单作业最大 CPU 核数必须为 >= 0 的整数" },
+  { key: "maxCpuCores", label: "总核数上限", unitLabel: "核", group: "resource", unit: 1, min: 0, int: true, err: "总核数上限必须为 >= 0 的整数" },
   { key: "maxJobSeconds", label: "单作业最长耗时", unitLabel: "秒", group: "resource", unit: 1, min: 1, int: true, err: "单作业本地最长秒数必须为 >= 1 的整数" },
   { key: "diagnosticCacheMaxBytes", label: "诊断暖缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "诊断暖缓存上限不能小于 0" },
   { key: "verifiedSeedMaxBytes", label: "验收种子缓存", unitLabel: "GiB", group: "cache", unit: GIB, min: 0, int: false, err: "验收种子上限不能小于 0" },
