@@ -1,53 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowLeft,
-  Check,
-  Download,
-  ExternalLink,
-  Filter,
-  Loader2,
-  Pin,
-  PinOff,
-  SkipForward,
-  Slash,
-  Terminal,
-  X,
-  XCircle,
-} from "lucide-react";
+import { ArrowLeft, Check, Download, ExternalLink, Filter, Loader2, Pin, PinOff, SkipForward, Slash, Terminal, X, XCircle } from "lucide-react";
 import { fetchPanelJobLog } from "../api";
 import { triggerBlobDownload } from "../browser";
-import { CopyButton } from "../CodeViewer";
-import {
-  canCancelJob,
-  isActiveJobState,
-  JOB_PHASE_LABELS,
-  jobDisplayStateLabel,
-  jobStateLabel,
-  LAKE_COMPILE_STEP_KEYS,
-  patchJobProgressRow,
-} from "../domain";
-import {
-  appendCappedText,
-  clockTime,
-  computeProgressPercent,
-  durationMs,
-  errorMessage,
-  finishedJobDurationMs,
-  formatProgressPercent,
-  liveDuration,
-} from "../format";
-import { SearchInput } from "../FormControls";
+import { CopyButton, SearchInput } from "../FormControls";
+import { canCancelJob, isActiveJobState, JOB_PHASE_LABELS, jobDisplayStateLabel, jobStateLabel, LAKE_COMPILE_STEP_KEYS, patchJobProgressRow } from "../domain";
+import { appendCappedText, clockTime, computeProgressPercent, durationMs, errorMessage, finishedJobDurationMs, formatProgressPercent, liveDuration } from "../format";
 import { promptCancelJob, useKeyedAction, useNowSec } from "../hooks";
 import { renderBreakableIdent } from "../lean/LeanShared";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { TimingGanttBar } from "../TimingGanttBar";
-import type {
-  JobAttemptRecord,
-  JobStepRecord,
-  OpsJobRow,
-  PanelJobDetailResponse,
-  UserProfile,
-} from "../schema";
+import type { JobAttemptRecord, JobStepRecord, OpsJobRow, PanelJobDetailResponse, UserProfile } from "../schema";
 import { useSseResource } from "../useSseEvents";
 import "./jobDetail.css";
 
@@ -462,9 +424,7 @@ export function JobDetailDrawer({
   const openLogForAttempt = (att: JobAttemptRecord | null) => {
     setLogAttemptScope(att ? att.attempt : null);
     setLogStartOffset(att ? Math.max(0, att.logStartOffset || 0) : 0);
-    setLogEndOffsetCap(
-      att && att.logEndOffset != null && att.logEndOffset > (att.logStartOffset || 0) ? att.logEndOffset : null,
-    );
+    setLogEndOffsetCap(att && att.logEndOffset != null && att.logEndOffset > (att.logStartOffset || 0) ? att.logEndOffset : null);
     setAutoFollow(att ? isActiveJobState(att.state) : true);
     setView("log");
   };
@@ -530,7 +490,7 @@ export function JobDetailDrawer({
           {job?.autoDomino && (
             <>
               <span className="jd-meta-sep" aria-hidden="true">·</span>
-              <span className="vl-badge tone-violet">多米诺</span>
+              <span className="vlm-stamp vlm-tone-plum">多米诺</span>
             </>
           )}
           <span className="jd-meta-sep" aria-hidden="true">·</span>
@@ -555,12 +515,7 @@ export function JobDetailDrawer({
             </button>
           ) : null}
           {canCancel && (
-            <button
-              type="button"
-              className="vlm-btn is-danger"
-              disabled={busyCancel}
-              onClick={() => void handleCancel()}
-            >
+            <button type="button" className="vlm-btn is-danger" disabled={busyCancel} onClick={() => void handleCancel()}>
               <XCircle size={13} /> {busyCancel ? "取消中…" : "取消"}
             </button>
           )}
@@ -649,32 +604,19 @@ export function JobDetailDrawer({
             </div>
 
             {(waitMs != null || livePrepareMs != null || liveBuildMs != null || liveAuditMs != null) && (
-              <TimingGanttBar
-                waitMs={waitMs}
-                prepareMs={livePrepareMs}
-                buildMs={liveBuildMs}
-                auditMs={liveAuditMs}
-                totalMs={totalElapsedMs}
-                hideTotal
-              />
+              <TimingGanttBar waitMs={waitMs} prepareMs={livePrepareMs} buildMs={liveBuildMs} auditMs={liveAuditMs} totalMs={totalElapsedMs} hideTotal />
             )}
 
             <div className="jd-meta-grid">
               <div className="vlm-stack jd-meta-cell">
                 <span className="jd-meta-label">执行节点</span>
-                <span
-                  className="vlm-mono vlm-trunc jd-meta-val"
-                  title={job?.workerNodeName || undefined}
-                >
+                <span className="vlm-mono vlm-trunc jd-meta-val" title={job?.workerNodeName || undefined}>
                   {job?.workerNodeName || (jobIsActive ? "排队等待分配" : "—")}
                 </span>
               </div>
               <div className="vlm-stack jd-meta-cell">
                 <span className="jd-meta-label">发起人</span>
-                <span
-                  className="vlm-trunc jd-meta-val"
-                  title={job?.ownerDisplayName || job?.ownerUsername || undefined}
-                >
+                <span className="vlm-trunc jd-meta-val" title={job?.ownerDisplayName || job?.ownerUsername || undefined}>
                   {job?.ownerDisplayName || job?.ownerUsername || "—"}
                 </span>
               </div>
@@ -832,13 +774,7 @@ export function JobDetailDrawer({
                           )}
 
                           {showProgressBar && (
-                            <div
-                              className="job-step-progress-track"
-                              role="progressbar"
-                              aria-valuenow={pct ?? undefined}
-                              aria-valuemin={0}
-                              aria-valuemax={100}
-                            >
+                            <div className="job-step-progress-track" role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
                               <div
                                 className={`job-step-progress-fill is-${step.status} ${
                                   showIndeterminate ? "is-indeterminate" : ""
@@ -898,7 +834,6 @@ export function JobDetailDrawer({
               <SearchInput
                 className="mission-log-search"
                 iconSize={13}
-                clearable
                 value={logSearch}
                 onChange={setLogSearch}
                 placeholder="过滤日志关键词…"

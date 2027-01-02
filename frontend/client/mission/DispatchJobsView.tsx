@@ -1,10 +1,10 @@
-import { useCallback, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import { Clock, FileText, History, XCircle } from "lucide-react";
 import { ACCEPTANCE_JOB_KINDS, isActiveJobState, isQueuedJobState, jobHistoryLane, jobKindShortLabel, SPLIT_JOB_KINDS } from "../domain";
 import { formatProgressPercent, matchesQuery } from "../format";
-import { SearchInput, VlSelect } from "../FormControls";
+import { SearchInput, TabStrip, VlSelect } from "../FormControls";
 import type { OpsJobRow, ProjectSummary } from "../schema";
-import { CardExitOverlay, computeJobStageProgress, formatCompactElapsed, resolveExecutionBandTone, vlmToneClass } from "./DispatchCardIcons";
+import { CardExitOverlay, computeJobStageProgress, DispatchProgressBar, exitOutcomeTone, formatCompactElapsed, resolveExecutionBandTone, vlmToneClass } from "./DispatchCardIcons";
 import { classifyJobOutcome, useExitingCards, type ExitingCardEntry } from "./dispatchExitMotion";
 import "./dispatchJobs.css";
 
@@ -70,24 +70,9 @@ function JobsColumnSkeleton() {
 }
 
 export function DispatchJobsView({
-  activeJobs,
-  loading,
-  projects,
-  projectFilter,
-  onProjectFilterChange,
-  searchQuery,
-  onSearchQueryChange,
-  liveNowSec,
-  activeJobId,
-  busyOpsKey,
-  canCancelJob,
-  onCancelJob,
-  onOpenJobDetail,
-  onOpenCardDossier,
-  onOpenHistory,
-  recentJobOutcomes,
-  historyBtnRef,
-  onHistoryHit,
+  activeJobs, loading, projects, projectFilter, onProjectFilterChange, searchQuery, onSearchQueryChange,
+  liveNowSec, activeJobId, busyOpsKey, canCancelJob, onCancelJob, onOpenJobDetail, onOpenCardDossier,
+  onOpenHistory, recentJobOutcomes, historyBtnRef, onHistoryHit,
 }: DispatchJobsViewProps) {
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const accListRef = useRef<HTMLDivElement | null>(null);
@@ -112,37 +97,23 @@ export function DispatchJobsView({
   const getJobId = useCallback((j: OpsJobRow) => j.id, []);
   const getJobLabel = useCallback((j: OpsJobRow) => j.cardCode || jobKindShortLabel(j.kind), []);
   const hasJobProgressBar = useCallback(() => true, []);
-  const { mergedItems: visibleAccJobs, exitingMap: exitingAccMap } = useExitingCards<OpsJobRow>({
-    items: acceptanceJobs,
+  const sharedExitOpts = {
     getId: getJobId,
     getFlightLabel: getJobLabel,
     outcomes: recentJobOutcomes,
     classify: classifyJobOutcome,
     hasProgressBar: hasJobProgressBar,
     scopeKey: jobsScopeKey,
-    containerRef: accListRef,
     historyTargetRef: historyBtnRef,
     onHistoryHit,
-  });
-  const { mergedItems: visibleOtherJobs, exitingMap: exitingOtherMap } = useExitingCards<OpsJobRow>({
-    items: otherJobs,
-    getId: getJobId,
-    getFlightLabel: getJobLabel,
-    outcomes: recentJobOutcomes,
-    classify: classifyJobOutcome,
-    hasProgressBar: hasJobProgressBar,
-    scopeKey: jobsScopeKey,
-    containerRef: othListRef,
-    historyTargetRef: historyBtnRef,
-    onHistoryHit,
-  });
+  };
+  const { mergedItems: visibleAccJobs, exitingMap: exitingAccMap } = useExitingCards<OpsJobRow>({ items: acceptanceJobs, containerRef: accListRef, ...sharedExitOpts });
+  const { mergedItems: visibleOtherJobs, exitingMap: exitingOtherMap } = useExitingCards<OpsJobRow>({ items: otherJobs, containerRef: othListRef, ...sharedExitOpts });
   const renderActiveJobCard = (j: OpsJobRow, exitEntry?: ExitingCardEntry<OpsJobRow>) => {
     const queued = !exitEntry && isQueuedJobState(j.state);
     const active = !exitEntry && isActiveJobState(j.state);
     const stage = computeJobStageProgress(j, { handleQueued: true });
-    const tone = exitEntry
-      ? exitEntry.outcome === "succeeded" ? "jade" : exitEntry.outcome === "failed" ? "cinnabar" : "muted"
-      : resolveExecutionBandTone(j);
+    const tone = exitEntry ? exitOutcomeTone(exitEntry.outcome) : resolveExecutionBandTone(j);
     const typeTone = jobTypeStampTone(j.kind);
     const totalSec = Math.max(0, liveNowSec - j.createdAt);
     const stageStart = queued ? j.createdAt : (j.activeStepStartedAt ?? j.startedAt ?? j.createdAt);
@@ -191,13 +162,7 @@ export function DispatchJobsView({
                   </button>
                 )}
                 {allowCancel && (
-                  <button
-                    type="button"
-                    className="vlm-btn vlm-btn-ghost dj-op-btn is-danger"
-                    aria-label="取消作业"
-                    title="取消作业"
-                    disabled={busyOpsKey === `job:${j.id}`}
-                    onClick={() => onCancelJob(j)}>
+                  <button type="button" className="vlm-btn vlm-btn-ghost dj-op-btn is-danger" aria-label="取消作业" title="取消作业" disabled={busyOpsKey === `job:${j.id}`} onClick={() => onCancelJob(j)}>
                     <XCircle size={12} />
                   </button>
                 )}
@@ -225,33 +190,12 @@ export function DispatchJobsView({
           )}
         </div>
 
-        <div className={`dj-bar${isIndeterminate ? " is-indeterminate" : ""}`}>
-          <i
-            className={exitSucceeded && exitFilling ? "is-fill-to-full" : undefined}
-            style={
-              exitSucceeded
-                ? ({ width: "100%", "--dc-fill-from": `${fillFromPct}%` } as CSSProperties)
-                : (queued || exitEntry)
-                  ? { width: "0%" }
-                  : stage.pct != null
-                    ? { width: `${Math.max(0, Math.min(100, stage.pct))}%` }
-                    : undefined
-            }
-          />
-        </div>
+        <DispatchProgressBar className="dj-bar" pct={stage.pct} indeterminate={isIndeterminate} fillToFull={Boolean(exitSucceeded && exitFilling)} fillFromPct={exitSucceeded ? fillFromPct : undefined} zeroWidth={Boolean(!exitSucceeded && (queued || exitEntry))} />
         {showCardOverlay && exitEntry && <CardExitOverlay outcome={exitEntry.outcome} compact />}
       </article>
     );
   };
-  const renderColumn = (
-    title: string,
-    badgeTone: "ochre" | "celadon",
-    liveCount: number,
-    activeRows: OpsJobRow[],
-    exitingMap: Map<string, ExitingCardEntry<OpsJobRow>>,
-    listRef: RefObject<HTMLDivElement | null>,
-    emptyText: string,
-  ) => (
+  const renderColumn = (title: string, badgeTone: "ochre" | "celadon", liveCount: number, activeRows: OpsJobRow[], exitingMap: Map<string, ExitingCardEntry<OpsJobRow>>, listRef: RefObject<HTMLDivElement | null>, emptyText: string) => (
     <section className="vlm-stack vlm-gap-md dj-col" aria-label={`${title}作业`}>
       <div className="vlm-row dj-col-head">
         <span className="dj-col-title">{title}</span>
@@ -284,18 +228,21 @@ export function DispatchJobsView({
               <VlSelect size="sm" ariaLabel="按项目筛选作业" value={projectFilter} options={projectOptions} onChange={onProjectFilterChange} />
             </div>
           )}
-          <SearchInput className="dj-search" iconSize={13} clearable value={searchQuery} onChange={onSearchQueryChange} placeholder="搜索卡号 / 节点 / 类型…" ariaLabel="搜索作业视图" />
+          <SearchInput className="dj-search" iconSize={13} value={searchQuery} onChange={onSearchQueryChange} placeholder="搜索卡号 / 节点 / 类型…" ariaLabel="搜索作业视图" />
         </div>
 
-        <div className="vlm-utabs vlm-shrink-0" role="tablist" aria-label="作业状态筛选">
-          {(
-            [["all", "全部"], ["running", "运行"], ["queued", "排队"], ["domino", "多米诺"]] as const
-          ).map(([val, label]) => (
-            <button key={val} type="button" role="tab" aria-selected={quickFilter === val} className={`vlm-utab${quickFilter === val ? " is-active" : ""}`} onClick={() => setQuickFilter(val)}>
-              {label}
-            </button>
-          ))}
-        </div>
+        <TabStrip<QuickFilter>
+          className="vlm-shrink-0"
+          ariaLabel="作业状态筛选"
+          value={quickFilter}
+          onChange={setQuickFilter}
+          items={[
+            { value: "all", label: "全部" },
+            { value: "running", label: "运行" },
+            { value: "queued", label: "排队" },
+            { value: "domino", label: "多米诺" },
+          ]}
+        />
       </div>
 
       <div className="dj-grid">

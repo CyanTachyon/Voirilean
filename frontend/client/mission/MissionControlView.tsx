@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { ArrowLeft, BarChart3, Bot, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, Clock, History, LayoutGrid, List, Monitor, MoreHorizontal, Play, Plus, Search, Server, SlidersHorizontal, User, X, XCircle } from "lucide-react";
 import { fetchAgentRunsPage, fetchOperationsHistory } from "../api";
-import { canCancelJob as canUserCancelJob, CARD_KIND_LABELS, FORMAL_JOB_KINDS, isActiveJobState, isProjectAdmin, isQueuedJobState, jobDisplayStateLabel, jobKindShortLabel, jobStateMineralTone, patchJobProgressRow } from "../domain";
-import { clockTime, durationMs, finishedJobDurationMs, formatDateTime, formatProgressPercent, formatTokens, matchesQuery, middleTruncate, middleTruncatePath } from "../format";
-import { SearchInput, VlCheckbox, VlSelect } from "../FormControls";
+import { badgeToneToMineral, canCancelJob as canUserCancelJob, CARD_KIND_LABELS, FORMAL_JOB_KINDS, isActiveJobState, isProjectAdmin, isQueuedJobState, jobDisplayStateLabel, jobKindShortLabel, jobStateTone, patchJobProgressRow } from "../domain";
+import { clockTime, durationMs, finishedJobDurationMs, formatDateTime, formatProgressPercent, formatTokens, matchesQuery, middleTruncate, middleTruncatePath, parseEpochSec } from "../format";
+import { SearchInput, TabStrip, VlCheckbox, VlSelect } from "../FormControls";
 import { promptCancelJob, promptForceCloseSession, useDismissibleLayer, useInfiniteSseSlice, useKeyedAction, useMediaQuery, useNowSec, usePopoverDismiss } from "../hooks";
 import { replaceQueryParams } from "../navigation";
 import { toast } from "../ToastHost";
@@ -11,7 +11,7 @@ import { InlineMathText } from "../RenderedMathView";
 import type { ActiveClaimRow, AgentRunStepSseEvent, AgentRunSummary, CardKind, JobProgressSseEvent, OperationsSnapshot, OpsJobRow, ProjectSummary, ReadyCardRow, UserProfile } from "../schema";
 import { useSseResource } from "../useSseEvents";
 import { agentRunElapsedSec, agentStatusBadge, applyAgentRunStep, formatAgentStopReason, isAgentRunActive, roundOutcomeMeta, totalRunTokens, type ResumeAgentTarget } from "./AgentRunDrawer";
-import { BandCompleteOverlay, CardExitOverlay, CardKindGlyph, CardStatusRing, computeJobStageProgress, computeJobTimingSegments, formatCompactElapsed, formatModelShort, inferModelFamily, JobStageBar, MODEL_FAMILY_LABELS, ModelBrandIcon, resolveDispatchCardStatus, resolveExecutionBandTone, vlmToneClass, type DispatchCardStatusMeta, type ModelFamily } from "./DispatchCardIcons";
+import { BandCompleteOverlay, CardExitOverlay, CardKindGlyph, CardStatusRing, computeJobStageProgress, computeJobTimingSegments, DispatchProgressBar, exitOutcomeTone, formatCompactElapsed, formatModelShort, inferModelFamily, JobStageBar, MODEL_FAMILY_LABELS, ModelBrandIcon, resolveDispatchCardStatus, resolveExecutionBandTone, vlmToneClass, type DispatchCardStatusMeta, type ModelFamily } from "./DispatchCardIcons";
 import { classifySessionOutcome, useExitingCards, useInCardJobCompletion } from "./dispatchExitMotion";
 import "./dispatchCenter.css";
 import { DispatchJobsView } from "./DispatchJobsView";
@@ -100,11 +100,7 @@ type UnifiedAgentItem = {
 
 type UnifiedItem = UnifiedClaimItem | UnifiedAgentItem;
 
-function parseEpochSec(iso?: string | null): number {
-  if (!iso) return 0;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
-}
+const epochSecOrZero = (iso?: string | null): number => parseEpochSec(iso) ?? 0;
 
 function formatCompactCount(n: number): string { return n >= 10000 ? `${(n / 1000).toFixed(1)}k` : n.toLocaleString(); }
 
@@ -130,12 +126,76 @@ function AgentRunMetrics({ run, className }: { run: AgentRunSummary; className: 
   );
 }
 
-function roundDotToneClass(tone: string): string {
-  if (tone === "ok") return "vlm-tone-jade";
-  if (tone === "danger") return "vlm-tone-cinnabar";
-  if (tone === "warn") return "vlm-tone-ochre";
-  if (tone === "info") return "vlm-tone-celadon";
-  return "vlm-tone-muted";
+function FilterTriggerBtn({ open, count, onClick }: { open: boolean; count: number; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className={`vlm-btn dc-action-btn dc-filter-trigger${count > 0 || open ? " is-active" : ""}`}
+      aria-expanded={open}
+      aria-haspopup="dialog"
+      onClick={onClick}>
+      <SlidersHorizontal size={13} />
+      <span>筛选</span>
+      {count > 0 && <span className="dc-filter-badge vlm-mono">{count}</span>}
+      <ChevronDown size={12} />
+    </button>
+  );
+}
+
+function FilterPillGroup<T extends string>({
+  label,
+  values,
+  labels,
+  active,
+  onSelect,
+}: {
+  label: string;
+  values: readonly T[];
+  labels: Record<T, string>;
+  active: T;
+  onSelect: (v: T) => void;
+}) {
+  return (
+    <div className="vlm-stack vlm-gap-sm">
+      <span className="vlm-eyebrow">{label}</span>
+      <div className="vlm-row-wrap vlm-gap-xs">
+        {values.map(v => (
+          <button key={v} type="button" className={`vlm-btn vlm-btn-sm dc-fp-pill${active === v ? " is-active" : ""}`} onClick={() => onSelect(v)}>
+            {labels[v]}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ActiveFilterChips({
+  chips,
+  onReset,
+  ariaLabel = "当前生效筛选",
+  gap = "sm",
+  iconSize = 11,
+  chipTitle = "移除此筛选",
+}: {
+  chips: readonly { key: string; label: string; onClear: () => void; title?: string }[];
+  onReset?: () => void;
+  ariaLabel?: string;
+  gap?: "xs" | "sm";
+  iconSize?: number;
+  chipTitle?: string;
+}) {
+  if (chips.length === 0) return null;
+  return (
+    <div className={`vlm-row-wrap vlm-gap-${gap}${onReset ? "" : " vlm-shrink-0"}`} aria-label={ariaLabel}>
+      {chips.map(chip => (
+        <button key={chip.key} type="button" className="vlm-btn vlm-btn-sm dc-af-chip" onClick={chip.onClear} title={chip.title ?? chipTitle}>
+          <span>{chip.label}</span>
+          <X size={iconSize} />
+        </button>
+      ))}
+      <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-af-clear" onClick={onReset}>重置全部</button>
+    </div>
+  );
 }
 
 function DispatchCardsSkeleton({ label }: { label: string }) {
@@ -514,7 +574,7 @@ export function MissionControlView({
         isWaiting: active,
         isFinished: !active,
         elapsedSec: agentRunElapsedSec(r, liveNowSec),
-        sortStartedAt: parseEpochSec(r.startedAt || r.createdAt),
+        sortStartedAt: epochSecOrZero(r.startedAt || r.createdAt),
       });
     }
     return out;
@@ -705,27 +765,21 @@ export function MissionControlView({
     const canCancelDisplayedJob = displayedJob ? canCancelJob(displayedJob) : false;
     const isAdmin = isProjectAdmin(user, c.projectId);
     const selected = activeSessionId === c.sessionId || (activeJobId != null && activeJobs.some(j => j.id === activeJobId));
-    const bandTone = exitEntry
-      ? exitEntry.outcome === "succeeded" ? "jade" : exitEntry.outcome === "failed" ? "cinnabar" : "muted"
-      : displayedJob ? resolveExecutionBandTone(displayedJob) : "celadon";
+    const bandTone = exitEntry ? exitOutcomeTone(exitEntry.outcome) : displayedJob ? resolveExecutionBandTone(displayedJob) : "celadon";
     const flipClass = activeJobs.length > 1 && cursor?.tick ? (cursor.dir === "prev" ? " is-flip-prev" : " is-flip-next") : "";
     const exitSucceeded = exitEntry?.outcome === "succeeded";
     const exitFilling = exitEntry?.phase === "filling";
     const showCardOverlay = Boolean(exitEntry && exitEntry.phase !== "filling");
     const exitFillFromPct = statusMeta.pct != null ? Math.max(0, Math.min(100, statusMeta.pct)) : 35;
     const pctText = exitSucceeded ? "100%" : isQueued ? "排队中" : activeProgress?.fractionText || (statusMeta.pct != null ? formatProgressPercent(statusMeta.pct) : exitEntry ? (exitEntry.outcome === "failed" ? "未通过" : "已中止") : "执行中");
-    const chipTone = exitEntry
-      ? exitEntry.outcome === "succeeded" ? "jade" : exitEntry.outcome === "failed" ? "cinnabar" : "muted"
-      : statusMeta.tone;
+    const chipTone = exitEntry ? exitOutcomeTone(exitEntry.outcome) : statusMeta.tone;
     const chipLabel = exitEntry
       ? exitEntry.outcome === "succeeded" ? "已通过" : exitEntry.outcome === "failed" ? "未通过" : "已中止"
       : statusMeta.label;
     const rounds = agentRun?.rounds || [];
     const recentDots = rounds.slice(-6);
     const agentElapsed = agentRun ? agentRunElapsedSec(agentRun, liveNowSec) : null;
-    const completedTone = completedBand
-      ? completedBand.outcome === "succeeded" ? "jade" : completedBand.outcome === "failed" ? "cinnabar" : "muted"
-      : "jade";
+    const completedTone = completedBand ? exitOutcomeTone(completedBand.outcome) : "jade";
     const completedLabel = completedBand
       ? `${jobKindShortLabel(completedBand.job.kind)}${completedBand.outcome === "succeeded" ? "通过" : completedBand.outcome === "failed" ? "未通过" : "已取消"}`
       : "";
@@ -753,20 +807,14 @@ export function MissionControlView({
           </span>
           <span className="vlm-mono vlm-shrink-0">{formatCompactElapsed(jobActiveSec)}</span>
         </div>
-        <div className={`dc-eb-bar${!exitEntry && !isQueued && statusMeta.pct == null ? " is-indeterminate" : ""}`}>
-          <i
-            className={exitSucceeded && exitFilling ? "is-fill-to-full" : undefined}
-            style={
-              exitSucceeded
-                ? ({ width: "100%", "--dc-fill-from": `${exitFillFromPct}%` } as CSSProperties)
-                : statusMeta.pct != null
-                  ? { width: `${statusMeta.pct}%` }
-                  : (isQueued || exitEntry)
-                    ? { width: "0%" }
-                    : undefined
-            }
-          />
-        </div>
+        <DispatchProgressBar
+          className="dc-eb-bar"
+          pct={statusMeta.pct}
+          indeterminate={!exitEntry && !isQueued && statusMeta.pct == null}
+          fillToFull={Boolean(exitSucceeded && exitFilling)}
+          fillFromPct={exitSucceeded ? exitFillFromPct : undefined}
+          zeroWidth={Boolean(!exitSucceeded && statusMeta.pct == null && (isQueued || exitEntry))}
+        />
       </button>
     );
     const renderCompletedBand = (job: OpsJobRow, bandOutcome: "succeeded" | "failed" | "cancelled", bandPhase: "filling" | "flash" | "collapsing") => {
@@ -789,12 +837,7 @@ export function MissionControlView({
             </span>
             <span className="vlm-mono vlm-shrink-0">{completedElapsed || "刚刚"}</span>
           </div>
-          <div className="dc-eb-bar">
-            <i
-              className={bandFilling ? "is-fill-to-full" : undefined}
-              style={bandSucceeded ? ({ width: "100%", "--dc-fill-from": `${fillFromPct}%` } as CSSProperties) : { width: `${bandPct}%` }}
-            />
-          </div>
+          <DispatchProgressBar className="dc-eb-bar" pct={bandPct} fillToFull={bandFilling} fillFromPct={bandSucceeded ? fillFromPct : undefined} />
           {!bandFilling && <BandCompleteOverlay outcome={bandOutcome} label={completedLabel} elapsedText={completedElapsed} />}
         </div>
       );
@@ -816,7 +859,7 @@ export function MissionControlView({
               {recentDots.map(r => {
                 const meta = roundOutcomeMeta(r.status);
                 const isLive = r.status === "RUNNING" && isAgentRunActive(agentRun.status);
-                return <i key={r.round} className={`vlm-dot ${isLive ? "vlm-tone-celadon is-pulse" : roundDotToneClass(meta.tone)}`} title={`#${r.round} ${r.cardCode} · ${meta.label}`} />;
+                return <i key={r.round} className={`vlm-dot ${isLive ? "vlm-tone-celadon is-pulse" : badgeToneToMineral(meta.tone)}`} title={`#${r.round} ${r.cardCode} · ${meta.label}`} />;
               })}
               <span>#{rounds[rounds.length - 1]!.round}</span>
             </div>
@@ -965,14 +1008,9 @@ export function MissionControlView({
 
             {canResume && onResumeSession && (
               <button
-                type="button"
-                className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-icon-op"
-                aria-label="派托管 Agent 续跑此会话"
-                title="派托管 Agent 接管此活跃会话续跑"
-                onClick={e => {
-                  e.stopPropagation();
-                  onResumeSession({ projectId: c.projectId, cardCode: c.cardCode, resumeSessionId: c.sessionId });
-                }}>
+                type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-icon-op"
+                aria-label="派托管 Agent 续跑此会话" title="派托管 Agent 接管此活跃会话续跑"
+                onClick={e => { e.stopPropagation(); onResumeSession({ projectId: c.projectId, cardCode: c.cardCode, resumeSessionId: c.sessionId }); }}>
                 <Play size={12} />
               </button>
             )}
@@ -980,12 +1018,8 @@ export function MissionControlView({
             {(isAdmin || canCancelDisplayedJob) && (
               <span className="mission-card-menu-wrap" onClick={e => e.stopPropagation()}>
                 <button
-                  type="button"
-                  className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-icon-op"
-                  aria-haspopup="menu"
-                  aria-expanded={openMenuKey === item.key}
-                  aria-label="更多操作"
-                  title="更多操作"
+                  type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-icon-op"
+                  aria-haspopup="menu" aria-expanded={openMenuKey === item.key} aria-label="更多操作" title="更多操作"
                   disabled={busyOpsKey === `session:${c.sessionId}` || (displayedJob != null && busyOpsKey === `job:${displayedJob.id}`)}
                   onClick={() => setOpenMenuKey(k => (k === item.key ? null : item.key))}>
                   <MoreHorizontal size={13} />
@@ -994,28 +1028,12 @@ export function MissionControlView({
                   <div className="mission-card-menu" role="menu">
                     <button type="button" role="menuitem" className="mission-card-menu-item" onClick={() => { setOpenMenuKey(null); onOpenSessionJobs(c); }}>查看全部会话作业</button>
                     {displayedJob && canCancelDisplayedJob && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="mission-card-menu-item"
-                        disabled={busyOpsKey === `job:${displayedJob.id}`}
-                        onClick={() => {
-                          setOpenMenuKey(null);
-                          void handleCancelJob(displayedJob);
-                        }}>
+                      <button type="button" role="menuitem" className="mission-card-menu-item" disabled={busyOpsKey === `job:${displayedJob.id}`} onClick={() => { setOpenMenuKey(null); void handleCancelJob(displayedJob); }}>
                         取消当前作业{activeJobs.length > 1 ? ` (${jobIdx + 1}/${activeJobs.length})` : ""}
                       </button>
                     )}
                     {isAdmin && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="mission-card-menu-item"
-                        disabled={busyOpsKey === `session:${c.sessionId}`}
-                        onClick={() => {
-                          setOpenMenuKey(null);
-                          void handleForceCloseClaim(c);
-                        }}>
+                      <button type="button" role="menuitem" className="mission-card-menu-item" disabled={busyOpsKey === `session:${c.sessionId}`} onClick={() => { setOpenMenuKey(null); void handleForceCloseClaim(c); }}>
                         强制释放会话
                       </button>
                     )}
@@ -1058,11 +1076,7 @@ export function MissionControlView({
           <div className="vlm-row-between vlm-mono dc-card-eyebrow">
             <span className="vlm-trunc">{run.projectId || "全部项目"}</span>
           </div>
-          <button
-            type="button"
-            className="vl-card-title-btn vl-stretched-trigger dc-card-code vlm-mono"
-            aria-label={`打开托管 Agent：${run.projectId || "全部项目"} · ${run.model || "Agent"}`}
-            onClick={() => onOpenAgentRun?.(run.id)}>
+          <button type="button" className="vl-card-title-btn vl-stretched-trigger dc-card-code vlm-mono" aria-label={`打开托管 Agent：${run.projectId || "全部项目"} · ${run.model || "Agent"}`} onClick={() => onOpenAgentRun?.(run.id)}>
             <span className="vl-truncate-text" title={run.targetCardCode || (isRunning ? "等待领卡中" : "托管运行记录")}>
               {run.targetCardCode ? middleTruncate(run.targetCardCode, 30) : isRunning ? "等待领卡中" : "托管运行记录"}
             </span>
@@ -1081,15 +1095,7 @@ export function MissionControlView({
                 const cardPid = r.projectId || run.projectId || undefined;
                 const label = !run.projectId && r.projectId ? `${r.projectId}/${r.cardCode}` : r.cardCode;
                 return (
-                  <button
-                    key={r.round}
-                    type="button"
-                    className="agent-run-round-row"
-                    title={`#${r.round} ${cardPid ? `${cardPid}/` : ""}${r.cardCode} · ${meta.label}`}
-                    onClick={e => {
-                      e.stopPropagation();
-                      onOpenCardDossier(r.cardCode, cardPid);
-                    }}>
+                  <button key={r.round} type="button" className="agent-run-round-row" title={`#${r.round} ${cardPid ? `${cardPid}/` : ""}${r.cardCode} · ${meta.label}`} onClick={e => { e.stopPropagation(); onOpenCardDossier(r.cardCode, cardPid); }}>
                     <span className={r.status === "RUNNING" && isRunning ? "vl-dot dot-active" : `agent-round-dot tone-${meta.tone}`} />
                     <span className="agent-run-round-idx mono">#{r.round}</span>
                     <span className="agent-run-round-code mono">{label}</span>
@@ -1143,7 +1149,7 @@ export function MissionControlView({
     const stageBreakdown = active ? undefined : timing.breakdownTitle;
     const stateText = jobDisplayStateLabel(st, j.kind, ph);
     const selected = activeJobId === j.id;
-    const stampTone = vlmToneClass(jobStateMineralTone(st));
+    const stampTone = badgeToneToMineral(jobStateTone(st));
     const hasGantt = !active && (timing.sum > 0 || (totalDurMs != null && totalDurMs > 0));
     const ownerLabel = j.ownerDisplayName || j.ownerUsername || "—";
     return (
@@ -1189,14 +1195,7 @@ export function MissionControlView({
               <>
                 <span>{formatCompactElapsed(activeElapsedSec)}</span>
                 {canCancelJob(j) && (
-                  <button
-                    type="button"
-                    className="vlm-btn vlm-btn-sm is-danger dc-hist-cancel"
-                    disabled={busyOpsKey === `job:${j.id}`}
-                    onClick={e => {
-                      e.stopPropagation();
-                      void handleCancelJob(j);
-                    }}>
+                  <button type="button" className="vlm-btn vlm-btn-sm is-danger dc-hist-cancel" disabled={busyOpsKey === `job:${j.id}`} onClick={e => { e.stopPropagation(); void handleCancelJob(j); }}>
                     <XCircle size={11} /> 取消
                   </button>
                 )}
@@ -1241,14 +1240,7 @@ export function MissionControlView({
         <div className="vlm-row-between vlm-gap-sm dc-ready-meta">
           <span className="vlm-trunc vlm-flex-1" title={`${CARD_KIND_LABELS[item.cardKind] || item.cardKind} · ${item.title}`}>{item.title}</span>
           {user && onLaunchAgent && (
-            <button
-              type="button"
-              className="vlm-btn vlm-btn-sm dc-ready-dispatch"
-              title="启动托管 Agent 领取此卡片"
-              onClick={e => {
-                e.stopPropagation();
-                onLaunchAgent(item.projectId, item.code);
-              }}>
+            <button type="button" className="vlm-btn vlm-btn-sm dc-ready-dispatch" title="启动托管 Agent 领取此卡片" onClick={e => { e.stopPropagation(); onLaunchAgent(item.projectId, item.code); }}>
               <Bot size={10} /> 派单
             </button>
           )}
@@ -1269,16 +1261,17 @@ export function MissionControlView({
         <header className="vlm-row-wrap vlm-row-between dc-masthead">
           <div className="vlm-row-wrap dc-masthead-left">
             <h1>调度中心</h1>
-            <div className="vlm-utabs dc-view-tabs" role="tablist" aria-label="调度中心主视图">
-              <button type="button" role="tab" aria-selected={view === "board"} className={`vlm-utab dc-view-tab${view === "board" ? " is-active" : ""}`} onClick={() => setView("board")}>
-                <span>证明卡</span>
-                {ops && <span className="dc-view-count vlm-mono">{scopedClaimsCount}</span>}
-              </button>
-              <button type="button" role="tab" aria-selected={view === "jobs"} className={`vlm-utab dc-view-tab${view === "jobs" ? " is-active" : ""}`} onClick={() => setView("jobs")}>
-                <span>作业</span>
-                {ops && <span className="dc-view-count vlm-mono">{scopedActiveJobsCount}</span>}
-              </button>
-            </div>
+            <TabStrip<"board" | "jobs">
+              className="dc-view-tabs"
+              tabClassName="dc-view-tab"
+              ariaLabel="调度中心主视图"
+              value={view === "jobs" ? "jobs" : "board"}
+              onChange={setView}
+              items={[
+                { value: "board", label: <><span>证明卡</span>{ops && <span className="dc-view-count vlm-mono">{scopedClaimsCount}</span>}</> },
+                { value: "jobs", label: <><span>作业</span>{ops && <span className="dc-view-count vlm-mono">{scopedActiveJobsCount}</span>}</> },
+              ]}
+            />
             <span className="dc-masthead-stats vlm-mono">
               {ops ? (
                 <>
@@ -1330,104 +1323,36 @@ export function MissionControlView({
                     <VlSelect size="sm" ariaLabel="按项目筛选调度中心" value={projectFilter} options={projectFilterOptions} onChange={setProjectFilter} />
                   </div>
                 )}
-                <SearchInput
-                  className="dc-search"
-                  iconSize={13}
-                  clearable
-                  value={searchQuery}
-                  onChange={setSearchQuery}
-                  placeholder="搜索卡号 / 节点 / 提供者 / 模型…"
-                  ariaLabel="搜索调度中心卡片与队列"
-                />
+                <SearchInput className="dc-search" iconSize={13} value={searchQuery} onChange={setSearchQuery} placeholder="搜索卡号 / 节点 / 提供者 / 模型…" ariaLabel="搜索调度中心卡片与队列" />
 
                 <div className="dc-filter-menu-wrap" ref={filterWrapRef}>
-                  <button
-                    type="button"
-                    className={`vlm-btn dc-action-btn dc-filter-trigger${activeFilterCount > 0 || filterPopoverOpen ? " is-active" : ""}`}
-                    aria-expanded={filterPopoverOpen}
-                    aria-haspopup="dialog"
-                    onClick={() => setFilterPopoverOpen(o => !o)}>
-                    <SlidersHorizontal size={13} />
-                    <span>筛选</span>
-                    {activeFilterCount > 0 && <span className="dc-filter-badge vlm-mono">{activeFilterCount}</span>}
-                    <ChevronDown size={12} />
-                  </button>
+                  <FilterTriggerBtn open={filterPopoverOpen} count={activeFilterCount} onClick={() => setFilterPopoverOpen(o => !o)} />
 
                   {filterPopoverOpen && (
                     <div className="vlm-popover vlm-stack vlm-gap-md dc-filter-popover" role="dialog" aria-label="多维筛选条件">
-                      <div className="vlm-stack vlm-gap-sm">
-                        <span className="vlm-eyebrow">来源</span>
-                        <div className="vlm-row-wrap vlm-gap-xs">
-                          {(["all", "managed", "external"] as const).map(src => (
-                            <button key={src} type="button" className={`vlm-btn vlm-btn-sm dc-fp-pill${sourceFilter === src ? " is-active" : ""}`} onClick={() => setSourceFilter(src)}>
-                              {SOURCE_FILTER_LABELS[src]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="vlm-stack vlm-gap-sm">
-                        <span className="vlm-eyebrow">状态</span>
-                        <div className="vlm-row-wrap vlm-gap-xs">
-                          {(["all", "accepting", "diagnostic", "queued", "implementing", "waiting", "finished_managed"] as const).map(st => (
-                            <button
-                              key={st}
-                              type="button"
-                              className={`vlm-btn vlm-btn-sm dc-fp-pill${statusFilter === st ? " is-active" : ""}`}
-                              onClick={() => {
-                                setStatusFilter(st);
-                                if (st === "finished_managed") setIncludeFinishedManaged(true);
-                              }}>
-                              {STATUS_FILTER_LABELS[st]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
+                      <FilterPillGroup label="来源" values={["all", "managed", "external"] as const} labels={SOURCE_FILTER_LABELS} active={sourceFilter} onSelect={setSourceFilter} />
+                      <FilterPillGroup
+                        label="状态" values={["all", "accepting", "diagnostic", "queued", "implementing", "waiting", "finished_managed"] as const}
+                        labels={STATUS_FILTER_LABELS} active={statusFilter}
+                        onSelect={st => { setStatusFilter(st); if (st === "finished_managed") setIncludeFinishedManaged(true); }}
+                      />
 
                       <div className="dc-fp-selects">
-                        <div className="vlm-stack vlm-gap-xs dc-fp-field">
-                          <span className="vlm-eyebrow">提供者</span>
-                          <VlSelect size="sm" ariaLabel="按提供者筛选" value={providerFilter} options={providerOptions} onChange={setProviderFilter} />
-                        </div>
-                        <div className="vlm-stack vlm-gap-xs dc-fp-field">
-                          <span className="vlm-eyebrow">模型</span>
-                          <VlSelect size="sm" ariaLabel="按模型筛选" value={modelFamilyFilter} options={modelFamilyOptions} onChange={v => setModelFamilyFilter(v as ModelFamily | "")} />
-                        </div>
-                        <div className="vlm-stack vlm-gap-xs dc-fp-field">
-                          <span className="vlm-eyebrow">算力节点</span>
-                          <VlSelect size="sm" ariaLabel="按算力节点筛选" value={workerFilter} options={workerOptions} onChange={setWorkerFilter} />
-                        </div>
+                        <div className="vlm-stack vlm-gap-xs dc-fp-field"><span className="vlm-eyebrow">提供者</span><VlSelect size="sm" ariaLabel="按提供者筛选" value={providerFilter} options={providerOptions} onChange={setProviderFilter} /></div>
+                        <div className="vlm-stack vlm-gap-xs dc-fp-field"><span className="vlm-eyebrow">模型</span><VlSelect size="sm" ariaLabel="按模型筛选" value={modelFamilyFilter} options={modelFamilyOptions} onChange={v => setModelFamilyFilter(v as ModelFamily | "")} /></div>
+                        <div className="vlm-stack vlm-gap-xs dc-fp-field"><span className="vlm-eyebrow">算力节点</span><VlSelect size="sm" ariaLabel="按算力节点筛选" value={workerFilter} options={workerOptions} onChange={setWorkerFilter} /></div>
                         <div className="vlm-stack vlm-gap-xs dc-fp-field">
                           <span className="vlm-eyebrow">排序方式</span>
-                          <VlSelect<SortBy>
-                            size="sm"
-                            ariaLabel="排序方式"
-                            value={sortBy}
-                            options={[
-                              { value: "status", label: SORT_LABELS.status },
-                              { value: "longest", label: SORT_LABELS.longest },
-                              { value: "newest", label: SORT_LABELS.newest },
-                            ]}
-                            onChange={setSortBy}
-                          />
+                          <VlSelect<SortBy> size="sm" ariaLabel="排序方式" value={sortBy} options={[{ value: "status", label: SORT_LABELS.status }, { value: "longest", label: SORT_LABELS.longest }, { value: "newest", label: SORT_LABELS.newest }]} onChange={setSortBy} />
                         </div>
                       </div>
 
                       <div className="vlm-row-wrap vlm-row-between dc-fp-foot">
                         <div className="vlm-row-wrap vlm-gap-md">
                           {user && <VlCheckbox checked={onlyMyAgents} onChange={setOnlyMyAgents} label="仅看我的" />}
-                          <VlCheckbox
-                            checked={includeFinishedManaged}
-                            onChange={checked => {
-                              setIncludeFinishedManaged(checked);
-                              if (!checked && statusFilter === "finished_managed") setStatusFilter("all");
-                            }}
-                            label="含已结束托管"
-                          />
+                          <VlCheckbox checked={includeFinishedManaged} onChange={checked => { setIncludeFinishedManaged(checked); if (!checked && statusFilter === "finished_managed") setStatusFilter("all"); }} label="含已结束托管" />
                         </div>
-                        {activeFilterCount > 0 && (
-                          <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-af-clear" onClick={resetPopoverFilters}>重置</button>
-                        )}
+                        {activeFilterCount > 0 && <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-af-clear" onClick={resetPopoverFilters}>重置</button>}
                       </div>
                     </div>
                   )}
@@ -1448,17 +1373,7 @@ export function MissionControlView({
               </div>
             </div>
 
-            {activeFilterChips.length > 0 && (
-              <div className="vlm-row-wrap vlm-gap-sm" aria-label="当前生效筛选">
-                {activeFilterChips.map(chip => (
-                  <button key={chip.key} type="button" className="vlm-btn vlm-btn-sm dc-af-chip" onClick={chip.onClear} title="移除此筛选">
-                    <span>{chip.label}</span>
-                    <X size={11} />
-                  </button>
-                ))}
-                <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-af-clear" onClick={resetPopoverFilters}>重置全部</button>
-              </div>
-            )}
+            <ActiveFilterChips chips={activeFilterChips} onReset={resetPopoverFilters} />
 
             {!ops && !opsError ? (
               <DispatchCardsSkeleton label="正在加载调度中心实时状态…" />
@@ -1479,15 +1394,9 @@ export function MissionControlView({
 
             {showFinishedManaged && (
               <InfiniteListFooter
-                sentinelRef={agentList.sentinelRef}
-                loadedCount={agentList.items.length}
-                totalSize={agentList.totalSize}
-                hasMore={agentList.hasMore}
-                loadingMore={agentList.loadingMore}
-                error={agentList.error}
-                unit="托管记录"
-                onLoadMore={() => void agentList.loadMore()}
-                onRetry={agentList.retry}
+                sentinelRef={agentList.sentinelRef} loadedCount={agentList.items.length} totalSize={agentList.totalSize}
+                hasMore={agentList.hasMore} loadingMore={agentList.loadingMore} error={agentList.error} unit="托管记录"
+                onLoadMore={() => void agentList.loadMore()} onRetry={agentList.retry}
               />
             )}
           </div>
@@ -1497,53 +1406,34 @@ export function MissionControlView({
             <div className="vlm-row-between vlm-shrink-0">
               <span className="vlm-row vlm-gap-sm dc-ready-title">
                 <span>可领取</span>
-                <span className="vlm-mono dc-ready-count">
-                  {ops ? (filteredReadyCards.length !== scopedReadyCount ? `${filteredReadyCards.length}/${scopedReadyCount}` : `${scopedReadyCount.toLocaleString()}`) : "—"}
-                </span>
+                <span className="vlm-mono dc-ready-count">{ops ? (filteredReadyCards.length !== scopedReadyCount ? `${filteredReadyCards.length}/${scopedReadyCount}` : `${scopedReadyCount.toLocaleString()}`) : "—"}</span>
               </span>
               <div className="vlm-row vlm-gap-xs vlm-shrink-0">
-                <button
-                  type="button"
-                  className={`vlm-btn vlm-btn-sm vlm-btn-ghost dc-ready-icon-btn${readySearchOpen || readySearch.trim() ? " is-active" : ""}`}
-                  aria-label="搜索可领取卡片"
-                  title="搜索可领取卡片"
-                  onClick={() => setReadySearchOpen(o => !o)}>
+                <button type="button" className={`vlm-btn vlm-btn-sm vlm-btn-ghost dc-ready-icon-btn${readySearchOpen || readySearch.trim() ? " is-active" : ""}`} aria-label="搜索可领取卡片" title="搜索可领取卡片" onClick={() => setReadySearchOpen(o => !o)}>
                   <Search size={13} />
                 </button>
-                <button
-                  type="button"
-                  className={`vlm-btn vlm-btn-sm vlm-btn-ghost dc-ready-icon-btn${readyFilterOpen || readyKindFilter || readySort !== "wait" ? " is-active" : ""}`}
-                  aria-label="筛选可领取卡片"
-                  title="按类型与排序筛选"
-                  onClick={() => setReadyFilterOpen(o => !o)}>
+                <button type="button" className={`vlm-btn vlm-btn-sm vlm-btn-ghost dc-ready-icon-btn${readyFilterOpen || readyKindFilter || readySort !== "wait" ? " is-active" : ""}`} aria-label="筛选可领取卡片" title="按类型与排序筛选" onClick={() => setReadyFilterOpen(o => !o)}>
                   <SlidersHorizontal size={13} />
                   {(readyKindFilter || readySort !== "wait") && <i className="dc-ready-dot" aria-hidden="true" />}
                 </button>
-                {readyGroups.length > 1 &&
-                  (() => {
-                    const allOpen = readyGroups.every((g, idx) => isReadyGroupOpen(g.projectId, idx));
-                    return (
-                      <button
-                        type="button"
-                        className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-ready-icon-btn"
-                        aria-label={allOpen ? "全部收起" : "全部展开"}
-                        title={allOpen ? "收起全部项目分组" : "展开全部项目分组"}
-                        onClick={() => {
-                          const next: Record<string, boolean> = {};
-                          for (const g of readyGroups) next[g.projectId] = !allOpen;
-                          setReadyExpandedMap(next);
-                        }}>
-                        <ChevronsUpDown size={13} />
-                      </button>
-                    );
-                  })()}
+                {readyGroups.length > 1 && (() => {
+                  const allOpen = readyGroups.every((g, idx) => isReadyGroupOpen(g.projectId, idx));
+                  return (
+                    <button
+                      type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-ready-icon-btn"
+                      aria-label={allOpen ? "全部收起" : "全部展开"} title={allOpen ? "收起全部项目分组" : "展开全部项目分组"}
+                      onClick={() => { const next: Record<string, boolean> = {}; for (const g of readyGroups) next[g.projectId] = !allOpen; setReadyExpandedMap(next); }}>
+                      <ChevronsUpDown size={13} />
+                    </button>
+                  );
+                })()}
               </div>
             </div>
 
             {(readySearchOpen || readyFilterOpen) && (
               <div className="vlm-card vlm-stack vlm-gap-sm vlm-shrink-0 dc-ready-controls">
                 {readySearchOpen && (
-                  <SearchInput className="dc-ready-search" iconSize={12} clearable value={readySearch} onChange={setReadySearch} placeholder="过滤可领取卡号 / 标题…" ariaLabel="独立过滤可领取卡片" />
+                  <SearchInput className="dc-ready-search" iconSize={12} value={readySearch} onChange={setReadySearch} placeholder="过滤可领取卡号 / 标题…" ariaLabel="独立过滤可领取卡片" />
                 )}
                 {readyFilterOpen && (
                   <>
@@ -1574,26 +1464,16 @@ export function MissionControlView({
             )}
 
             {readyHasFilter && (
-              <div className="vlm-row-wrap vlm-gap-xs vlm-shrink-0" aria-label="可领取生效筛选">
-                {readyKindFilter && (
-                  <button type="button" className="vlm-btn vlm-btn-sm dc-af-chip" onClick={() => setReadyKindFilter("")} title="移除类型筛选">
-                    <span>类型：{CARD_KIND_LABELS[readyKindFilter] || readyKindFilter}</span>
-                    <X size={10} />
-                  </button>
-                )}
-                {readySort !== "wait" && (
-                  <button type="button" className="vlm-btn vlm-btn-sm dc-af-chip" onClick={() => setReadySort("wait")} title="恢复等待最久排序">
-                    <span>排序：{readySort === "newest" ? "最新就绪" : "依赖最少"}</span>
-                    <X size={10} />
-                  </button>
-                )}
-                {readySearch.trim() && (
-                  <button type="button" className="vlm-btn vlm-btn-sm dc-af-chip" onClick={() => setReadySearch("")} title="清空可领取搜索">
-                    <span>词：{readySearch.trim()}</span>
-                    <X size={10} />
-                  </button>
-                )}
-              </div>
+              <ActiveFilterChips
+                ariaLabel="可领取生效筛选"
+                gap="xs"
+                iconSize={10}
+                chips={[
+                  ...(readyKindFilter ? [{ key: "kind", label: `类型：${CARD_KIND_LABELS[readyKindFilter] || readyKindFilter}`, title: "移除类型筛选", onClear: () => setReadyKindFilter("") }] : []),
+                  ...(readySort !== "wait" ? [{ key: "sort", label: `排序：${readySort === "newest" ? "最新就绪" : "依赖最少"}`, title: "恢复等待最久排序", onClear: () => setReadySort("wait") }] : []),
+                  ...(readySearch.trim() ? [{ key: "q", label: `词：${readySearch.trim()}`, title: "清空可领取搜索", onClear: () => setReadySearch("") }] : []),
+                ]}
+              />
             )}
 
             {!ops ? (
@@ -1646,24 +1526,14 @@ export function MissionControlView({
       {/* SUBVIEW: Independent Active Jobs Overview (验收 | 诊断与检查) */}
       {view === "jobs" && (
         <DispatchJobsView
-          activeJobs={activeJobsAll}
-          loading={!ops && !opsError}
-          projects={projects}
-          projectFilter={projectFilter}
-          onProjectFilterChange={setProjectFilter}
-          searchQuery={searchQuery}
-          onSearchQueryChange={setSearchQuery}
-          liveNowSec={liveNowSec}
-          activeJobId={activeJobId}
-          busyOpsKey={busyOpsKey}
-          canCancelJob={canCancelJob}
-          onCancelJob={job => { void handleCancelJob(job); }}
+          activeJobs={activeJobsAll} loading={!ops && !opsError} projects={projects}
+          projectFilter={projectFilter} onProjectFilterChange={setProjectFilter}
+          searchQuery={searchQuery} onSearchQueryChange={setSearchQuery}
+          liveNowSec={liveNowSec} activeJobId={activeJobId} busyOpsKey={busyOpsKey}
+          canCancelJob={canCancelJob} onCancelJob={job => { void handleCancelJob(job); }}
           onOpenJobDetail={(jobId, fallback) => onOpenJobDetail(jobId, "overview", fallback ?? allJobs.find(j => j.id === jobId) ?? null)}
-          onOpenCardDossier={onOpenCardDossier}
-          onOpenHistory={() => setView("history")}
-          recentJobOutcomes={ops?.recentJobOutcomes}
-          historyBtnRef={historyBtnRef}
-          onHistoryHit={triggerHistoryHit}
+          onOpenCardDossier={onOpenCardDossier} onOpenHistory={() => setView("history")}
+          recentJobOutcomes={ops?.recentJobOutcomes} historyBtnRef={historyBtnRef} onHistoryHit={triggerHistoryHit}
         />
       )}
 
@@ -1681,13 +1551,7 @@ export function MissionControlView({
                 {(
                   [["all", "全部"], ["acceptance", "验收"], ["typecheck", "类型检查"], ["diagnostic", "诊断"]] as const
                 ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    role="tab"
-                    aria-selected={historySub === val}
-                    className={`vlm-btn vlm-btn-sm vlm-btn-ghost dc-hist-tab${historySub === val ? " is-active" : ""}`}
-                    onClick={() => setHistorySub(val)}>
+                  <button key={val} type="button" role="tab" aria-selected={historySub === val} className={`vlm-btn vlm-btn-sm vlm-btn-ghost dc-hist-tab${historySub === val ? " is-active" : ""}`} onClick={() => setHistorySub(val)}>
                     {label}
                   </button>
                 ))}
@@ -1695,43 +1559,14 @@ export function MissionControlView({
             </div>
 
             <div className="vlm-row dc-hist-bar-right">
-              <SearchInput className="dc-search" iconSize={13} clearable value={searchQuery} onChange={setSearchQuery} placeholder="搜索卡号 / 节点 / 持有者…" ariaLabel="搜索历史作业" />
+              <SearchInput className="dc-search" iconSize={13} value={searchQuery} onChange={setSearchQuery} placeholder="搜索卡号 / 节点 / 持有者…" ariaLabel="搜索历史作业" />
               <div className="dc-filter-menu-wrap" ref={historyFilterWrapRef}>
-                <button
-                  type="button"
-                  className={`vlm-btn dc-action-btn dc-filter-trigger${historyFilterChips.length > 0 || historyFilterOpen ? " is-active" : ""}`}
-                  aria-expanded={historyFilterOpen}
-                  aria-haspopup="dialog"
-                  onClick={() => setHistoryFilterOpen(o => !o)}>
-                  <SlidersHorizontal size={13} />
-                  <span>筛选</span>
-                  {historyFilterChips.length > 0 && <span className="dc-filter-badge vlm-mono">{historyFilterChips.length}</span>}
-                  <ChevronDown size={12} />
-                </button>
+                <FilterTriggerBtn open={historyFilterOpen} count={historyFilterChips.length} onClick={() => setHistoryFilterOpen(o => !o)} />
 
                 {historyFilterOpen && (
                   <div className="vlm-popover vlm-stack vlm-gap-md dc-filter-popover is-right" role="dialog" aria-label="历史作业筛选条件">
-                    <div className="vlm-stack vlm-gap-sm">
-                      <span className="vlm-eyebrow">结果</span>
-                      <div className="vlm-row-wrap vlm-gap-xs">
-                        {(["all", "succeeded", "failed", "cancelled"] as const).map(st => (
-                          <button key={st} type="button" className={`vlm-btn vlm-btn-sm dc-fp-pill${historyStateFilter === st ? " is-active" : ""}`} onClick={() => setHistoryStateFilter(st)}>
-                            {HISTORY_STATE_LABELS[st]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="vlm-stack vlm-gap-sm">
-                      <span className="vlm-eyebrow">多米诺自动验收</span>
-                      <div className="vlm-row-wrap vlm-gap-xs">
-                        {(["all", "true", "false"] as const).map(dm => (
-                          <button key={dm} type="button" className={`vlm-btn vlm-btn-sm dc-fp-pill${historyDominoFilter === dm ? " is-active" : ""}`} onClick={() => setHistoryDominoFilter(dm)}>
-                            {HISTORY_DOMINO_LABELS[dm]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    <FilterPillGroup label="结果" values={["all", "succeeded", "failed", "cancelled"] as const} labels={HISTORY_STATE_LABELS} active={historyStateFilter} onSelect={setHistoryStateFilter} />
+                    <FilterPillGroup label="多米诺自动验收" values={["all", "true", "false"] as const} labels={HISTORY_DOMINO_LABELS} active={historyDominoFilter} onSelect={setHistoryDominoFilter} />
 
                     {projects.length > 0 && (
                       <div className="vlm-stack vlm-gap-xs dc-fp-field">
@@ -1751,17 +1586,7 @@ export function MissionControlView({
             </div>
           </div>
 
-          {historyFilterChips.length > 0 && (
-            <div className="vlm-row-wrap vlm-gap-sm" aria-label="当前生效筛选">
-              {historyFilterChips.map(chip => (
-                <button key={chip.key} type="button" className="vlm-btn vlm-btn-sm dc-af-chip" onClick={chip.onClear} title="移除此筛选">
-                  <span>{chip.label}</span>
-                  <X size={11} />
-                </button>
-              ))}
-              <button type="button" className="vlm-btn vlm-btn-sm vlm-btn-ghost dc-af-clear" onClick={resetHistoryFilters}>重置全部</button>
-            </div>
-          )}
+          <ActiveFilterChips chips={historyFilterChips} onReset={resetHistoryFilters} />
 
           {historyList.initialLoading && historyList.items.length === 0 ? (
             <HistoryLedgerSkeleton label="正在加载调度中心历史作业数据…" />
@@ -1781,15 +1606,9 @@ export function MissionControlView({
               )}
 
               <InfiniteListFooter
-                sentinelRef={historyList.sentinelRef}
-                loadedCount={historyList.items.length}
-                totalSize={historyList.totalSize}
-                hasMore={historyList.hasMore}
-                loadingMore={historyList.loadingMore}
-                error={historyList.error}
-                unit="历史作业"
-                onLoadMore={() => void historyList.loadMore()}
-                onRetry={historyList.retry}
+                sentinelRef={historyList.sentinelRef} loadedCount={historyList.items.length} totalSize={historyList.totalSize}
+                hasMore={historyList.hasMore} loadingMore={historyList.loadingMore} error={historyList.error} unit="历史作业"
+                onLoadMore={() => void historyList.loadMore()} onRetry={historyList.retry}
               />
             </>
           )}

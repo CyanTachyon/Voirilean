@@ -2,16 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import DOMPurify from "dompurify";
 import { ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, Eye, Play, Square, XCircle } from "lucide-react";
 import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
-import { isProjectAdmin } from "../domain";
+import { badgeToneToMineral, isProjectAdmin } from "../domain";
 import { clockTimeMs, errorMessage, formatSandboxMemMb, formatTokens, liveDuration } from "../format";
-import { VlCheckbox, VlSelect } from "../FormControls";
+import { TabStrip, VlCheckbox, VlSelect } from "../FormControls";
 import { useDismissibleLayer, useKeyedAction, useNowSec } from "../hooks";
 import { renderMarkdownMath, sanitizeReadingHtml } from "../math";
 import { Modal } from "../Modal";
-import type {
-  AgentRunEventDto, AgentRunEventsSlice, AgentRunStepSseEvent,
-  AgentRunSummary, AgentSandboxNodeView, CatalogProviderView, ProjectSummary, UserLlmProfileView, UserProfile,
-} from "../schema";
+import type { AgentRunEventDto, AgentRunEventsSlice, AgentRunStepSseEvent, AgentRunSummary, AgentSandboxNodeView, CatalogProviderView, ProjectSummary, UserLlmProfileView, UserProfile } from "../schema";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { useSseEvents } from "../useSseEvents";
 import "./agentRun.css";
@@ -43,21 +40,13 @@ const ROUND_OUTCOME_META: Record<string, { label: string; tone: string; dotColor
 };
 
 const AGENT_STATUS_META: Record<AgentRunSummary["status"], { label: string; cls: string }> = {
-  RUNNING: { label: "运行中", cls: "vl-badge tone-info" },
-  WAITING: { label: "等待新卡", cls: "vl-badge tone-warn" },
-  STARTING: { label: "启动中", cls: "vl-badge tone-warn" },
-  QUEUED: { label: "启动中", cls: "vl-badge tone-warn" },
-  COMPLETED: { label: "已完成", cls: "vl-badge tone-ok" },
-  STOPPED: { label: "已停止", cls: "vl-badge tone-muted" },
-  FAILED: { label: "失败", cls: "vl-badge tone-danger" },
-};
-
-const ROUND_TONE_TO_MINERAL: Record<string, string> = {
-  ok: "vlm-tone-jade",
-  info: "vlm-tone-celadon",
-  warn: "vlm-tone-ochre",
-  danger: "vlm-tone-cinnabar",
-  muted: "vlm-tone-muted",
+  RUNNING: { label: "运行中", cls: "vlm-stamp vlm-tone-celadon" },
+  WAITING: { label: "等待新卡", cls: "vlm-stamp vlm-tone-ochre" },
+  STARTING: { label: "启动中", cls: "vlm-stamp vlm-tone-ochre" },
+  QUEUED: { label: "启动中", cls: "vlm-stamp vlm-tone-ochre" },
+  COMPLETED: { label: "已完成", cls: "vlm-stamp vlm-tone-jade" },
+  STOPPED: { label: "已停止", cls: "vlm-stamp vlm-tone-muted" },
+  FAILED: { label: "失败", cls: "vlm-stamp vlm-tone-cinnabar" },
 };
 
 const AGENT_STATUS_TONE: Record<AgentRunSummary["status"], string> = {
@@ -397,10 +386,7 @@ export function StartAgentModal({
     if (dur.error) { setError(dur.error); return; }
     setSubmitting(true); setError("");
     const effectiveEffort = supportedEfforts.length > 0 && form.reasoningEffort ? form.reasoningEffort : null;
-    const extraParts = [
-      form.extraInstruction.trim(),
-      ...(canAutoMaintenance && form.autoMaintenance ? [AUTO_MAINTENANCE_PROMPT] : []),
-    ].filter(Boolean);
+    const extraParts = [form.extraInstruction.trim(), ...(canAutoMaintenance && form.autoMaintenance ? [AUTO_MAINTENANCE_PROMPT] : [])].filter(Boolean);
     try {
       const prefs = readLaunchPrefs();
       prefs[form.profileId] = { model: form.model.trim(), reasoningEffort: effectiveEffort || "" };
@@ -471,18 +457,13 @@ export function StartAgentModal({
                 <div className="ar-kv">
                   <span className="ar-kv-k">任务目标</span>
                   <div className="ar-kv-v">
-                    <div className="vlm-utabs ar-mode-tabs" role="tablist" aria-label="目标方式">
-                      <button
-                        type="button" role="tab" aria-selected={!form.targeted}
-                        className={`vlm-utab${!form.targeted ? " is-active" : ""}`}
-                        onClick={() => setForm(f => ({ ...f, targeted: false }))}
-                      >自动领卡</button>
-                      <button
-                        type="button" role="tab" aria-selected={form.targeted}
-                        className={`vlm-utab${form.targeted ? " is-active" : ""}`}
-                        onClick={() => setForm(f => ({ ...f, targeted: true, projectId: f.projectId || initialProjectId || activeProjects[0]?.id || "" }))}
-                      >指定单卡</button>
-                    </div>
+                    <TabStrip<"auto" | "single">
+                      className="ar-mode-tabs"
+                      ariaLabel="目标方式"
+                      value={form.targeted ? "single" : "auto"}
+                      onChange={mode => setForm(f => (mode === "auto" ? { ...f, targeted: false } : { ...f, targeted: true, projectId: f.projectId || initialProjectId || activeProjects[0]?.id || "" }))}
+                      items={[{ value: "auto", label: "自动领卡" }, { value: "single", label: "指定单卡" }]}
+                    />
                     <span className="ar-sep">·</span>
                     <VlSelect size="sm" className="ar-ghost-select ar-project-select" ariaLabel="目标项目" value={form.projectId} onChange={v => setForm(f => ({ ...f, projectId: v }))} options={projectOptions} />
                     {form.targeted && (
@@ -916,7 +897,7 @@ export function AgentRunDrawer({
   const isOwner = Boolean(run && currentUserId != null && run.userId === currentUserId);
   const isWaiting = run?.status === "WAITING";
   const elapsedSec = run ? agentRunElapsedSec(run, nowSec) : null;
-  const badge = run ? agentStatusBadge(run.status) : { label: "加载中", cls: "vl-badge" };
+  const badge = run ? agentStatusBadge(run.status) : { label: "加载中", cls: "vlm-stamp" };
   const totalTok = totalRunTokens(run);
   const rounds = run?.rounds || [];
   const latestRoundNum = rounds.length ? rounds[rounds.length - 1].round : null;
@@ -963,20 +944,8 @@ export function AgentRunDrawer({
                 <span className="ar-elapsed vlm-mono">{liveDuration(elapsedSec)}</span>
               </>
             )}
-            {run?.model && (
-              <>
-                <span className="ar-sep">·</span>
-                <span className="ar-meta-seg vlm-mono" title={run.reasoningEffort ? `${run.model}·${run.reasoningEffort}` : run.model}>
-                  {run.reasoningEffort ? `${run.model}·${run.reasoningEffort}` : run.model}
-                </span>
-              </>
-            )}
-            {run?.username && (
-              <>
-                <span className="ar-sep">·</span>
-                <span className="ar-meta-seg vlm-mono">@{run.username}</span>
-              </>
-            )}
+          {run?.model && <><span className="ar-sep">·</span><span className="ar-meta-seg vlm-mono" title={run.reasoningEffort ? `${run.model}·${run.reasoningEffort}` : run.model}>{run.reasoningEffort ? `${run.model}·${run.reasoningEffort}` : run.model}</span></>}
+          {run?.username && <><span className="ar-sep">·</span><span className="ar-meta-seg vlm-mono">@{run.username}</span></>}
           </div>
         )}
         headerActions={isOwner ? (
@@ -992,72 +961,35 @@ export function AgentRunDrawer({
               <div className="ar-round-bar" aria-label="托管 Agent 轮次切换">
                 <div className="ar-round-select-wrap">
                   <VlSelect
-                    size="sm"
-                    className="vl-select-wide ar-round-select vlm-mono"
-                    searchable={rounds.length > 5}
-                    ariaLabel="切换托管 Agent 轮次"
+                    size="sm" className="vl-select-wide ar-round-select vlm-mono" searchable={rounds.length > 5} ariaLabel="切换托管 Agent 轮次"
                     value={String(activeRoundTab ?? latestRoundNum ?? "")}
                     options={rounds.map(r => {
                       const meta = roundOutcomeMeta(r.status);
-                      const label = !run.projectId && r.projectId ? `${r.projectId}/${r.cardCode}` : r.cardCode;
-                      return {
-                        value: String(r.round),
-                        label: `#${r.round} ${label}`,
-                        dotColor: meta.dotColor,
-                        meta: <span className={`ar-round-opt-meta vlm-mono ${ROUND_TONE_TO_MINERAL[meta.tone] || "vlm-tone-muted"}`}>{meta.label} · {r.stepCount} 步</span>,
-                      };
+                      return { value: String(r.round), label: `#${r.round} ${!run.projectId && r.projectId ? `${r.projectId}/${r.cardCode}` : r.cardCode}`, dotColor: meta.dotColor, meta: <span className={`ar-round-opt-meta vlm-mono ${badgeToneToMineral(meta.tone)}`}>{meta.label} · {r.stepCount} 步</span> };
                     })}
-                    onChange={v => {
-                      const num = Number(v);
-                      if (Number.isFinite(num)) resetAndLoad(num === latestRoundNum ? null : num, num);
-                    }}
+                    onChange={v => { const num = Number(v); if (Number.isFinite(num)) resetAndLoad(num === latestRoundNum ? null : num, num); }}
                   />
                 </div>
                 {activeRoundMeta?.cardCode && (
-                  <button
-                    type="button"
-                    className="vlm-btn vlm-btn-sm"
-                    title={`打开卡片 ${activeRoundMeta.cardCode} 的完整档案`}
-                    onClick={() => onOpenCardDossier(activeRoundMeta.cardCode, activeCardProjectId)}
-                  >
-                    档案
-                  </button>
+                  <button type="button" className="vlm-btn vlm-btn-sm" title={`打开卡片 ${activeRoundMeta.cardCode} 的完整档案`} onClick={() => onOpenCardDossier(activeRoundMeta.cardCode, activeCardProjectId)}>档案</button>
                 )}
                 {rounds.length > 1 && <span className="ar-round-count vlm-mono">共 {rounds.length} 轮</span>}
               </div>
             )}
             <div className="ar-ledger vlm-mono">
-              <div className="ar-ledger-cell">
-                <span className="ar-ledger-k">步数</span>
-                <span className="ar-ledger-v">{run.stepCount} / {run.maxSteps <= 0 ? "∞" : run.maxSteps}</span>
-              </div>
+              <div className="ar-ledger-cell"><span className="ar-ledger-k">步数</span><span className="ar-ledger-v">{run.stepCount} / {run.maxSteps <= 0 ? "∞" : run.maxSteps}</span></div>
               <div
                 className={`ar-ledger-cell agent-popover-anchor${pinnedPopover === "kpi" ? " is-open" : ""}`}
-                role="button"
-                tabIndex={0}
-                aria-expanded={pinnedPopover === "kpi"}
+                role="button" tabIndex={0} aria-expanded={pinnedPopover === "kpi"} aria-label="查看 Token 明细与缓存命中率"
                 onClick={e => { e.stopPropagation(); setPinnedPopover(p => (p === "kpi" ? null : "kpi")); }}
-                onKeyDown={e => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setPinnedPopover(p => (p === "kpi" ? null : "kpi"));
-                  }
-                }}
-                aria-label="查看 Token 明细与缓存命中率"
+                onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); setPinnedPopover(p => (p === "kpi" ? null : "kpi")); } }}
               >
                 <span className="ar-ledger-k">Token</span>
                 <span className="ar-ledger-v">{formatTokens(totalTok)} / {run.maxTotalTokens <= 0 ? "∞" : `${(run.maxTotalTokens / 1e6).toFixed(0)}M`}</span>
                 <div className="agent-popover" onClick={e => e.stopPropagation()}><TokenBreakdownBody run={run} includeContext={false} /></div>
               </div>
-              <div className="ar-ledger-cell">
-                <span className="ar-ledger-k">节点</span>
-                <span className="ar-ledger-v" title={run.workerNodeName || "未分配"}>{run.workerNodeName || "—"}</span>
-              </div>
-              <div className="ar-ledger-cell">
-                <span className="ar-ledger-k">目标完成</span>
-                <span className="ar-ledger-v">{run.cardsCompleted} / {run.maxCards}</span>
-              </div>
+              <div className="ar-ledger-cell"><span className="ar-ledger-k">节点</span><span className="ar-ledger-v" title={run.workerNodeName || "未分配"}>{run.workerNodeName || "—"}</span></div>
+              <div className="ar-ledger-cell"><span className="ar-ledger-k">目标完成</span><span className="ar-ledger-v">{run.cardsCompleted} / {run.maxCards}</span></div>
             </div>
           </>
         ) : undefined}

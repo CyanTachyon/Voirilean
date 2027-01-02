@@ -1,16 +1,8 @@
 import { useMemo } from "react";
 import { ExternalLink, ListChecks } from "lucide-react";
-import { CopyButton } from "../CodeViewer";
-import {
-  badgeToneClass,
-  isActiveJobState,
-  jobDisplayStateLabel,
-  jobStateTone,
-  patchJobProgressRow,
-  sessionStatusLabel,
-  sessionStatusTone,
-} from "../domain";
-import { clockTime, durationMs, finishedJobDurationMs, formatDateTime, liveDuration } from "../format";
+import { CopyButton } from "../FormControls";
+import { badgeToneClass, isActiveJobState, jobDisplayStateLabel, jobStateTone, patchJobProgressRow, sessionStatusLabel, sessionStatusTone } from "../domain";
+import { clockTime, computeFourStageTiming, durationMs, finishedJobDurationMs, formatDateTime, liveDuration } from "../format";
 import { useNowSec } from "../hooks";
 import { renderBreakableIdent } from "../lean/LeanShared";
 import type { ActiveClaimRow, OpsJobRow, PanelSessionDetailResponse } from "../schema";
@@ -20,12 +12,7 @@ import { useSseResource } from "../useSseEvents";
 
 const SESSION_EVENTS = ["jobs_changed", "project_changed"] as const;
 
-export interface SessionJobListProps {
-  jobs: OpsJobRow[];
-  highlightJobId?: string | null;
-  clickableRow?: boolean;
-  onOpenJobDetail: (jobId: string) => void;
-}
+export interface SessionJobListProps { jobs: OpsJobRow[]; highlightJobId?: string | null; clickableRow?: boolean; onOpenJobDetail: (jobId: string) => void; }
 
 export function SessionJobList({
   jobs,
@@ -33,18 +20,12 @@ export function SessionJobList({
   clickableRow = false,
   onOpenJobDetail,
 }: SessionJobListProps) {
-  const sortedJobs = useMemo(
-    () =>
-      [...jobs].sort(
-        (a, b) => (b.createdAt - a.createdAt) || b.id.localeCompare(a.id),
-      ),
-    [jobs],
-  );
+  const sortedJobs = useMemo(() => [...jobs].sort((a, b) => (b.createdAt - a.createdAt) || b.id.localeCompare(a.id)), [jobs]);
   const maxJobMs = useMemo(() => {
     if (sortedJobs.length <= 1) return null;
     let max = 0;
     for (const j of sortedJobs) {
-      const sum = Math.max(0, j.waitMs || 0) + Math.max(0, j.prepareMs || 0) + Math.max(0, j.buildMs || 0) + Math.max(0, j.auditMs || 0);
+      const { sum } = computeFourStageTiming(j.waitMs, j.prepareMs, j.buildMs, j.auditMs);
       const dur = Math.max(sum, finishedJobDurationMs(j) || 0);
       if (dur > max) max = dur;
     }
@@ -75,12 +56,12 @@ export function SessionJobList({
                 <div className="session-job-row-main">
                   <span className={`vl-dot dot-${jState}`} />
                   <strong className="mono" style={{ fontSize: 12.5 }}>{j.kind}</strong>
-                  {j.autoDomino && <span className="vl-badge tone-violet">多米诺</span>}
+                  {j.autoDomino && <span className="vlm-stamp vlm-tone-plum">多米诺</span>}
                   <span className={badgeToneClass(jobStateTone(jState))}>
                     {jobDisplayStateLabel(jState, j.kind, jPhase)}
                   </span>
-                  {j.publishedRevisionSeq != null && <span className="vl-badge tone-ok">Rev #{j.publishedRevisionSeq}</span>}
-                  {isHighlighted && <span className="vl-badge tone-warn">当前定位作业</span>}
+                  {j.publishedRevisionSeq != null && <span className="vlm-stamp vlm-tone-jade">Rev #{j.publishedRevisionSeq}</span>}
+                  {isHighlighted && <span className="vlm-stamp vlm-tone-ochre">当前定位作业</span>}
                 </div>
                 <div className="session-job-row-meta mono">
                   {j.exitCode != null && (
@@ -228,13 +209,7 @@ export function SessionJobsDrawer({
           )}
           <span className={badgeToneClass(sessionStatusTone(sessState, activeJobs[0]?.kind, activeJobs[0]?.state))}>{statusLabel}</span>
           {sessionId && (
-            <CopyButton
-              text={sessionId}
-              label={sessionId.slice(0, 8)}
-              copiedLabel="已复制会话 ID"
-              className="vl-badge mono"
-              showIcon={false}
-            />
+            <CopyButton text={sessionId} label={sessionId.slice(0, 8)} copiedLabel="已复制会话 ID" className="vlm-stamp vlm-mono is-btn" showIcon={false} />
           )}
         </div>
       )}
@@ -268,25 +243,25 @@ export function SessionJobsDrawer({
       <div className="dossier-body">
         {error && <p className="vl-error" style={{ margin: 0 }}>{error}</p>}
 
-        <div className="dossier-kpis">
-          <div className="dossier-kpi">
-            <span>会话持有者</span>
-            <strong style={{ fontSize: 13.5, overflowWrap: "anywhere" }}>{ownerDisplay}</strong>
+        <div className="vlm-kpi-strip" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))" }}>
+          <div className="vlm-kpi-cell">
+            <span className="vlm-kpi-label">会话持有者</span>
+            <strong className="vlm-kpi-val" style={{ fontSize: 13.5, overflowWrap: "anywhere" }}>{ownerDisplay}</strong>
           </div>
-          <div className="dossier-kpi">
-            <span>{isActiveSession ? "已工作时长" : "会话耗时"}</span>
-            <strong className="mono">{durationText}</strong>
+          <div className="vlm-kpi-cell">
+            <span className="vlm-kpi-label">{isActiveSession ? "已工作时长" : "会话耗时"}</span>
+            <strong className="vlm-kpi-val vlm-mono" style={{ fontSize: 13.5 }}>{durationText}</strong>
           </div>
-          <div className="dossier-kpi">
-            <span>本次作业数</span>
-            <strong className="mono">
+          <div className="vlm-kpi-cell">
+            <span className="vlm-kpi-label">本次作业数</span>
+            <strong className="vlm-kpi-val vlm-mono" style={{ fontSize: 13.5 }}>
               {loading && !detail ? <span className="vl-inline-skel" aria-label="加载中" /> : `${jobs.length} 次`}
               {activeJobs.length > 0 ? ` · ${activeJobs.length} 进行中` : ""}
             </strong>
           </div>
-          <div className="dossier-kpi">
-            <span>领取时间</span>
-            <strong className="mono" style={{ fontSize: 12.5 }} title={createdAtFullLabel}>{createdAtCompact}</strong>
+          <div className="vlm-kpi-cell">
+            <span className="vlm-kpi-label">领取时间</span>
+            <strong className="vlm-kpi-val vlm-mono" style={{ fontSize: 12.5 }} title={createdAtFullLabel}>{createdAtCompact}</strong>
           </div>
         </div>
 
@@ -312,11 +287,7 @@ export function SessionJobsDrawer({
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <SessionJobList
-                jobs={jobs}
-                clickableRow
-                onOpenJobDetail={onOpenJobDetail}
-              />
+              <SessionJobList jobs={jobs} clickableRow onOpenJobDetail={onOpenJobDetail} />
             </div>
           )}
         </div>

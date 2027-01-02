@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, ExternalLink, HelpCircle, RefreshCw, Terminal, X } from "lucide-react";
 import { jobStateLabel } from "../domain";
 import { clockTime, clockTimeMs, compactDuration, middleTruncate } from "../format";
-import { MetricPopover } from "../FormControls";
+import { MetricPopover, TabStrip } from "../FormControls";
+import { toggleSortState } from "../hooks";
 import { replaceQueryParams } from "../navigation";
 import type { NodeThroughputStats, QueueMetricsResponse, QueueWindowSummary, SlowJobEntry } from "../schema";
 import { useSseResource } from "../useSseEvents";
@@ -11,11 +12,7 @@ import "./missionAnalytics.css";
 
 const METRICS_EVENTS = ["jobs_changed"] as const;
 const EMPTY_NODES: NodeThroughputStats[] = [];
-const WINDOW_OPTIONS = [
-  { value: "1", label: "1小时", hours: 1 },
-  { value: "24", label: "24小时", hours: 24 },
-  { value: "168", label: "7天", hours: 168 },
-] as const;
+const WINDOW_OPTIONS = [{ value: "1", label: "1小时", hours: 1 }, { value: "24", label: "24小时", hours: 24 }, { value: "168", label: "7天", hours: 168 }] as const;
 
 type WindowKey = (typeof WINDOW_OPTIONS)[number]["value"];
 type ScaleMode = "shared" | "normalized";
@@ -95,6 +92,20 @@ function FourStageBar({ waitSec, prepSec, buildSec, auditSec, totalSec, scaleMax
         </div>
       )}
     </div>
+  );
+}
+
+function SlowJobStageBar({ sj, totalSec, scaleMaxSec, className }: { sj: SlowJobEntry; totalSec: number; scaleMaxSec: number; className?: string }) {
+  return (
+    <FourStageBar
+      className={className}
+      waitSec={Math.max(0, sj.waitSec ?? 0)}
+      prepSec={Math.max(0, sj.prepareSec ?? 0)}
+      buildSec={Math.max(0, sj.buildSec ?? 0)}
+      auditSec={Math.max(0, sj.auditSec ?? 0)}
+      totalSec={totalSec}
+      scaleMaxSec={scaleMaxSec}
+    />
   );
 }
 
@@ -180,7 +191,7 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
       return nodeSort.dir === "desc" ? bv - av : av - bv;
     });
   }, [nodeStats, nodeSort]);
-  const toggleNodeSort = (key: NodeSortKey) => { setNodeSort(prev => (prev.key === key ? { key, dir: prev.dir === "desc" ? "asc" : "desc" } : { key, dir: "desc" })); };
+  const toggleNodeSort = (key: NodeSortKey) => setNodeSort(prev => toggleSortState(prev, key));
   const cycleLatencySort = () => {
     setNodeSort(prev => {
       if (prev.key === "p90" && prev.dir === "desc") return { key: "p90", dir: "asc" };
@@ -210,6 +221,33 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
   const hasAnySlowJobs = Boolean(win && (win.formalSlowJobs.length > 0 || win.ordinarySlowJobs.length > 0));
   const liveDotClass = `vlm-dot ${isLoading ? "vlm-tone-ochre" : metricsError ? "vlm-tone-cinnabar" : "vlm-tone-jade"}`;
   const stageToneClass = (k: StageKey) => (k === "prep" ? "vlm-tone-ochre" : k === "build" ? "vlm-tone-celadon" : k === "audit" ? "vlm-tone-jade" : "vlm-tone-muted");
+  const kpiRateCls = formalQ.passRate == null ? "" : formalQ.passRate >= 80 ? " is-jade" : formalQ.passRate >= 60 ? " is-ochre" : " is-cinnabar";
+  const kpiCells = [
+    {
+      label: `${windowShortLabel} 总吞吐`, skelW: 80, valCls: "",
+      val: totalThroughput.toLocaleString(),
+      sub: `${formatRatePerHour(totalThroughput, windowHoursNum)} · 正式 ${(win?.formal.total ?? 0).toLocaleString()}`,
+      pop: { title: "吞吐构成", badge: `总通过 ${formatPct(overallPassRate)}`, rows: [{ label: "正式验收", value: win ? win.formal.total.toLocaleString() : "—" }, { label: "诊断预检", value: win ? win.ordinary.total.toLocaleString() : "—" }] },
+    },
+    {
+      label: "正式验收通过率", skelW: 72, valCls: kpiRateCls,
+      val: formatPct(formalQ.passRate),
+      sub: !win ? "…" : `${win.formal.success.toLocaleString()} / ${win.formal.total.toLocaleString()} 通过`,
+      pop: { title: "通道通过率", badge: windowShortLabel, rows: [{ label: "正式验收", value: formatPct(formalQ.passRate) }, { label: "诊断预检", value: formatPct(ordinaryQ.passRate) }] },
+    },
+    {
+      label: "正式端到端均值", skelW: 88, valCls: "",
+      val: compactDuration(formalQ.e2eMeanSec),
+      sub: <><span className={formalQ.waitSharePct != null && formalQ.waitSharePct >= 50 ? "is-ochre" : undefined}>{formalQ.waitSharePct != null ? `等待占 ${Math.round(formalQ.waitSharePct)}%` : "暂无等待"}</span>{formalRatio ? ` · 预检 ${formalRatio}×` : ""}</>,
+      pop: { title: "正式均值 / P90", badge: win ? `n=${win.formal.total.toLocaleString()}` : "—", rows: [{ label: "排队等待", value: `${compactDuration(win?.formal.wait.mean)} / ${compactDuration(win?.formal.wait.p90)}` }, { label: "节点执行", value: `${compactDuration(win?.formal.run.mean)} / ${compactDuration(win?.formal.run.p90)}` }] },
+    },
+    {
+      label: "最慢节点 P90", skelW: 88, valCls: "", right: true,
+      val: compactDuration(slowestP90Node?.p90DurationSec),
+      sub: !slowestP90Node ? "…" : `${slowestP90Node.nodeName}${fastestP90Node && fastestP90Node !== slowestP90Node ? ` · 最快 ${compactDuration(fastestP90Node.p90DurationSec)}` : ""}`,
+      pop: { title: "节点极值", badge: `${validP90Nodes.length} 个计时节点`, rows: [{ label: `最慢 (${slowestP90Node?.nodeName ?? "—"})`, value: compactDuration(slowestP90Node?.p90DurationSec) }, { label: `最快 (${fastestP90Node?.nodeName ?? "—"})`, value: compactDuration(fastestP90Node?.p90DurationSec) }] },
+    },
+  ];
   return (
     <div className="vlm-page vlm-num ma-workspace">
       {/* Layer 0: Single Calm Editorial Masthead */}
@@ -228,19 +266,12 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
         </div>
 
         <div className="vlm-row vlm-gap-md vlm-shrink-0 ma-masthead-right">
-          <div className="vlm-utabs" role="tablist" aria-label="耗时分析时间窗口">
-            {WINDOW_OPTIONS.map(opt => (
-              <button
-                key={opt.value}
-                type="button"
-                role="tab"
-                aria-selected={analyticsHours === opt.value}
-                className={`vlm-utab${analyticsHours === opt.value ? " is-active" : ""}`}
-                onClick={() => setAnalyticsHours(opt.value)}>
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <TabStrip
+            ariaLabel="耗时分析时间窗口"
+            value={analyticsHours}
+            onChange={setAnalyticsHours}
+            items={WINDOW_OPTIONS}
+          />
 
           <div className="vlm-row vlm-gap-sm ma-actions-group">
             <span className="vlm-row vlm-gap-sm vlm-mono ma-live-meta ma-live-meta-mobile">
@@ -274,82 +305,14 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
 
       {/* Layer 1: Calm 3-Line KPI Strip */}
       <section className="vlm-kpi-strip ma-pulse-4" aria-label="核心摘要指标">
-        <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
-          <span className="vlm-kpi-label">{windowShortLabel} 总吞吐</span>
-          <span className="vlm-kpi-val vlm-mono ma-pulse-v">{isLoading ? <span className="vlm-skel ma-skel is-lg" style={{ width: 80 }} /> : totalThroughput.toLocaleString()}</span>
-          <span className="vlm-trunc vlm-mono ma-pulse-sub">{isLoading ? "…" : `${formatRatePerHour(totalThroughput, windowHoursNum)} · 正式 ${(win?.formal.total ?? 0).toLocaleString()}`}</span>
-          <MetricPopover
-            className="vlm-gap-sm ma-pop"
-            headClassName="ma-pop-head"
-            rowClassName="ma-pop-row"
-            title="吞吐构成"
-            badge={`总通过 ${formatPct(overallPassRate)}`}
-            rows={[{ label: "正式验收", value: win ? win.formal.total.toLocaleString() : "—" }, { label: "诊断预检", value: win ? win.ordinary.total.toLocaleString() : "—" }]}
-          />
-        </div>
-
-        <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
-          <span className="vlm-kpi-label">正式验收通过率</span>
-          <span className={`vlm-kpi-val vlm-mono ma-pulse-v${formalQ.passRate == null ? "" : formalQ.passRate >= 80 ? " is-jade" : formalQ.passRate >= 60 ? " is-ochre" : " is-cinnabar"}`}>
-            {isLoading ? <span className="vlm-skel ma-skel is-lg" style={{ width: 72 }} /> : formatPct(formalQ.passRate)}
-          </span>
-          <span className="vlm-trunc vlm-mono ma-pulse-sub">{isLoading || !win ? "…" : `${win.formal.success.toLocaleString()} / ${win.formal.total.toLocaleString()} 通过`}</span>
-          <MetricPopover
-            className="vlm-gap-sm ma-pop"
-            headClassName="ma-pop-head"
-            rowClassName="ma-pop-row"
-            title="通道通过率"
-            badge={windowShortLabel}
-            rows={[{ label: "正式验收", value: formatPct(formalQ.passRate) }, { label: "诊断预检", value: formatPct(ordinaryQ.passRate) }]}
-          />
-        </div>
-
-        <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
-          <span className="vlm-kpi-label">正式端到端均值</span>
-          <span className="vlm-kpi-val vlm-mono ma-pulse-v">{isLoading ? <span className="vlm-skel ma-skel is-lg" style={{ width: 88 }} /> : compactDuration(formalQ.e2eMeanSec)}</span>
-          <span className="vlm-trunc vlm-mono ma-pulse-sub">
-            {isLoading ? (
-              "…"
-            ) : (
-              <>
-                <span className={formalQ.waitSharePct != null && formalQ.waitSharePct >= 50 ? "is-ochre" : undefined}>
-                  {formalQ.waitSharePct != null ? `等待占 ${Math.round(formalQ.waitSharePct)}%` : "暂无等待"}
-                </span>
-                {formalRatio ? ` · 预检 ${formalRatio}×` : ""}
-              </>
-            )}
-          </span>
-          <MetricPopover
-            className="vlm-gap-sm ma-pop"
-            headClassName="ma-pop-head"
-            rowClassName="ma-pop-row"
-            title="正式均值 / P90"
-            badge={win ? `n=${win.formal.total.toLocaleString()}` : "—"}
-            rows={[
-              { label: "排队等待", value: `${compactDuration(win?.formal.wait.mean)} / ${compactDuration(win?.formal.wait.p90)}` },
-              { label: "节点执行", value: `${compactDuration(win?.formal.run.mean)} / ${compactDuration(win?.formal.run.p90)}` },
-            ]}
-          />
-        </div>
-
-        <div className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
-          <span className="vlm-kpi-label">最慢节点 P90</span>
-          <span className="vlm-kpi-val vlm-mono ma-pulse-v">{isLoading ? <span className="vlm-skel ma-skel is-lg" style={{ width: 88 }} /> : compactDuration(slowestP90Node?.p90DurationSec)}</span>
-          <span className="vlm-trunc vlm-mono ma-pulse-sub">
-            {isLoading || !slowestP90Node ? "…" : `${slowestP90Node.nodeName}${fastestP90Node && fastestP90Node !== slowestP90Node ? ` · 最快 ${compactDuration(fastestP90Node.p90DurationSec)}` : ""}`}
-          </span>
-          <MetricPopover
-            className="vlm-gap-sm ma-pop is-right"
-            headClassName="ma-pop-head"
-            rowClassName="ma-pop-row"
-            title="节点极值"
-            badge={`${validP90Nodes.length} 个计时节点`}
-            rows={[
-              { label: `最慢 (${slowestP90Node?.nodeName ?? "—"})`, value: compactDuration(slowestP90Node?.p90DurationSec) },
-              { label: `最快 (${fastestP90Node?.nodeName ?? "—"})`, value: compactDuration(fastestP90Node?.p90DurationSec) },
-            ]}
-          />
-        </div>
+        {kpiCells.map(c => (
+          <div key={c.label} className="vlm-stack vlm-gap-xs ma-pulse-cell" tabIndex={0}>
+            <span className="vlm-kpi-label">{c.label}</span>
+            <span className={`vlm-kpi-val vlm-mono ma-pulse-v${c.valCls}`}>{isLoading ? <span className="vlm-skel ma-skel is-lg" style={{ width: c.skelW }} /> : c.val}</span>
+            <span className="vlm-trunc vlm-mono ma-pulse-sub">{isLoading ? "…" : c.sub}</span>
+            <MetricPopover className={`vlm-gap-sm ma-pop${c.right ? " is-right" : ""}`} headClassName="ma-pop-head" rowClassName="ma-pop-row" title={c.pop.title} badge={c.pop.badge} rows={c.pop.rows} />
+          </div>
+        ))}
       </section>
 
       {/* Layer 2: Calm Asymmetric Mid Stage */}
@@ -413,22 +376,9 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
 
           <div className="vlm-row-wrap vlm-row-between ma-legend-row">
             <div className="vlm-row-wrap ma-legend-group">
-              <span className="vlm-row vlm-gap-xs vlm-shrink-0">
-                <i className="ma-swatch ma-seg-wait" />
-                等待
-              </span>
-              <span className="vlm-row vlm-gap-xs vlm-shrink-0">
-                <i className="ma-swatch ma-seg-prep" />
-                准备
-              </span>
-              <span className="vlm-row vlm-gap-xs vlm-shrink-0">
-                <i className="ma-swatch ma-seg-build" />
-                构建
-              </span>
-              <span className="vlm-row vlm-gap-xs vlm-shrink-0">
-                <i className="ma-swatch ma-seg-audit" />
-                审计
-              </span>
+              {([["ma-seg-wait", "等待"], ["ma-seg-prep", "准备"], ["ma-seg-build", "构建"], ["ma-seg-audit", "审计"]] as const).map(([cls, label]) => (
+                <span key={cls} className="vlm-row vlm-gap-xs vlm-shrink-0"><i className={`ma-swatch ${cls}`} />{label}</span>
+              ))}
             </div>
             <span className="vlm-mono">{scaleMode === "shared" ? `满轴 ${compactDuration(queueBarScaleMax)}` : "各队列 100%"}</span>
           </div>
@@ -549,14 +499,15 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
                 </button>
               )}
               {win && (
-                <div className="vlm-utabs" role="tablist" aria-label="慢作业队列通道">
-                  <button type="button" role="tab" aria-selected={slowLane === "formal"} className={`vlm-utab${slowLane === "formal" ? " is-active" : ""}`} onClick={() => setSlowLane("formal")}>
-                    正式验收 <span className="ma-utab-count vlm-mono">{win.formalSlowJobs.length}</span>
-                  </button>
-                  <button type="button" role="tab" aria-selected={slowLane === "ordinary"} className={`vlm-utab${slowLane === "ordinary" ? " is-active" : ""}`} onClick={() => setSlowLane("ordinary")}>
-                    诊断预检 <span className="ma-utab-count vlm-mono">{win.ordinarySlowJobs.length}</span>
-                  </button>
-                </div>
+                <TabStrip<"formal" | "ordinary">
+                  ariaLabel="慢作业队列通道"
+                  value={slowLane}
+                  onChange={setSlowLane}
+                  items={[
+                    { value: "formal", label: <>正式验收 <span className="ma-utab-count vlm-mono">{win.formalSlowJobs.length}</span></> },
+                    { value: "ordinary", label: <>诊断预检 <span className="ma-utab-count vlm-mono">{win.ordinarySlowJobs.length}</span></> },
+                  ]}
+                />
               )}
             </div>
           </div>
@@ -606,15 +557,7 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
                       <code className="vlm-trunc ma-wf-node" title={sj.workerNodeName || undefined}>{sj.workerNodeName || "未记录节点"}</code>
 
                       <div className="ma-wf-bar-wrap">
-                        <FourStageBar
-                          className="ma-wf-track"
-                          waitSec={Math.max(0, sj.waitSec ?? 0)}
-                          prepSec={Math.max(0, sj.prepareSec ?? 0)}
-                          buildSec={Math.max(0, sj.buildSec ?? 0)}
-                          auditSec={Math.max(0, sj.auditSec ?? 0)}
-                          totalSec={totalSec}
-                          scaleMaxSec={maxSlowSec}
-                        />
+                        <SlowJobStageBar className="ma-wf-track" sj={sj} totalSec={totalSec} scaleMaxSec={maxSlowSec} />
                       </div>
 
                       {bottleneck ? (
@@ -644,14 +587,7 @@ export function MissionAnalyticsTab({ authVersion, onBack, onOpenJobDrawer, onOp
                           <span className="vlm-mono ma-wf-detail-time">完成于 {clockTime(sj.finishedAt, true)}</span>
                         </div>
 
-                        <FourStageBar
-                          waitSec={Math.max(0, sj.waitSec ?? 0)}
-                          prepSec={Math.max(0, sj.prepareSec ?? 0)}
-                          buildSec={Math.max(0, sj.buildSec ?? 0)}
-                          auditSec={Math.max(0, sj.auditSec ?? 0)}
-                          totalSec={totalSec}
-                          scaleMaxSec={detailScale}
-                        />
+                        <SlowJobStageBar sj={sj} totalSec={totalSec} scaleMaxSec={detailScale} />
 
                         <div className="vlm-kpi-strip vlm-mono ma-wf-kpis">
                           {(

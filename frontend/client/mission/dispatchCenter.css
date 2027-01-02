@@ -2,7 +2,6 @@
 .dc-workspace { --dc-sage: #7fa074; --dc-sage-bg: rgba(127, 160, 116, 0.14); --dc-line: var(--vl-m-line); --dc-card-hover: #171a20; --dc-stone: rgba(152, 162, 178, 0.42); --dc-bar-sheen: rgba(255, 255, 255, 0.48); }
 [data-theme="light"] .dc-workspace { --dc-sage: #4e6f4a; --dc-sage-bg: rgba(78, 111, 74, 0.09); --dc-card-hover: #fcfcfd; --dc-stone: rgba(91, 101, 116, 0.34); --dc-bar-sheen: rgba(255, 255, 255, 0.55); }
 .dc-tone-sage { --_t: var(--dc-sage); --_t-bg: var(--dc-sage-bg); color: var(--_t); }
-
 /* Masthead */
 .dc-masthead { align-items: center; gap: 10px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--vl-m-line); }
 .dc-masthead-left { align-items: center; gap: 8px 16px; }
@@ -65,110 +64,50 @@
 .dc-card.is-exit-failed, .dj-card.is-exit-failed { border-color: color-mix(in srgb, var(--vl-m-cinnabar) 72%, transparent); }
 .dc-card.is-exit-cancelled, .dj-card.is-exit-cancelled { border-color: var(--vl-m-line-strong); }
 .dc-card.is-exiting.is-departing, .dj-card.is-exiting.is-departing { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.96); filter: blur(1.5px); }
-.dc-exit-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 8;
-  border-radius: inherit;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-  backdrop-filter: blur(1.5px);
-  animation: dc-exit-fade 170ms ease-out both;
-}
+.dc-exit-overlay { position: absolute; inset: 0; z-index: 8; border-radius: inherit; overflow: hidden; display: flex; align-items: center; justify-content: center; pointer-events: none; backdrop-filter: blur(1.5px); animation: dc-exit-fade 170ms ease-out both; }
 .dc-exit-overlay.is-succeeded { background: color-mix(in srgb, var(--vl-m-jade) 24%, var(--vl-m-card-bg) 76%); }
 .dc-exit-overlay.is-failed { background: color-mix(in srgb, var(--vl-m-cinnabar) 21%, var(--vl-m-card-bg) 79%); }
 .dc-exit-overlay.is-cancelled { background: color-mix(in srgb, var(--vl-m-muted) 16%, var(--vl-m-card-bg) 84%); }
-.dc-exit-overlay.is-succeeded::after {
-  content: "";
-  position: absolute;
-  inset: -20%;
-  width: 55%;
-  background: linear-gradient(105deg, transparent 0%, var(--dc-bar-sheen) 50%, transparent 100%);
-  transform: translate3d(-160%, 0, 0);
-  animation: dc-exit-sheen 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
+.dc-exit-overlay.is-succeeded::after, .dc-band-complete-ov.is-succeeded::after { content: ""; position: absolute; inset: -20%; width: 55%; background: linear-gradient(105deg, transparent 0%, var(--dc-bar-sheen) 50%, transparent 100%); transform: translate3d(-160%, 0, 0); animation: dc-exit-sheen 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .dc-exit-ring { stroke-width: 1.8; transform-origin: 50% 50%; animation: dc-exit-ring-pop 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 .dc-exit-overlay.is-succeeded .dc-exit-ring { fill: var(--vl-m-jade-bg); stroke: var(--vl-m-jade); }
 .dc-exit-overlay.is-failed .dc-exit-ring { fill: var(--vl-m-cinnabar-bg); stroke: var(--vl-m-cinnabar); }
 .dc-exit-overlay.is-cancelled .dc-exit-ring { fill: var(--vl-m-wash); stroke: var(--vl-m-muted); }
-.dc-exit-stroke {
-  stroke-width: 3.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-dasharray: 52;
-  stroke-dashoffset: 52;
-  animation: dc-exit-draw 240ms cubic-bezier(0.22, 1, 0.36, 1) 45ms forwards;
-}
+.dc-exit-stroke { stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 52; stroke-dashoffset: 52; animation: dc-exit-draw 240ms cubic-bezier(0.22, 1, 0.36, 1) 45ms forwards; }
 .dc-exit-overlay.is-succeeded .dc-exit-stroke { stroke: var(--vl-m-jade); }
 .dc-exit-overlay.is-failed .dc-exit-stroke { stroke: var(--vl-m-cinnabar); }
 .dc-exit-overlay.is-cancelled .dc-exit-stroke { stroke: var(--vl-m-muted); }
-.dc-exec-collapse-wrap {
-  max-height: 84px;
-  opacity: 1;
-  overflow: hidden;
-  transition: max-height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, margin-top 240ms ease;
-}
+.dc-exec-collapse-wrap { max-height: 84px; opacity: 1; overflow: hidden; transition: max-height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, margin-top 240ms ease; }
 .dc-exec-collapse-wrap.is-collapsing { max-height: 0; opacity: 0; margin-top: -6px; }
 .dc-exec-band.is-completed-flash { pointer-events: none; }
-.dc-band-complete-ov {
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 10px;
-  font-size: 11.5px;
-  font-weight: 600;
-  backdrop-filter: blur(2px);
-  overflow: hidden;
-  animation: dc-exit-fade 150ms ease-out both;
-}
+.dc-band-complete-ov { position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px; font-size: 11.5px; font-weight: 600; backdrop-filter: blur(2px); overflow: hidden; animation: dc-exit-fade 150ms ease-out both; }
 .dc-band-complete-ov.is-succeeded { background: color-mix(in srgb, var(--vl-m-jade) 22%, var(--vl-m-card-bg) 78%); color: var(--vl-m-jade); }
 .dc-band-complete-ov.is-failed { background: color-mix(in srgb, var(--vl-m-cinnabar) 20%, var(--vl-m-card-bg) 80%); color: var(--vl-m-cinnabar); }
 .dc-band-complete-ov.is-cancelled { background: color-mix(in srgb, var(--vl-m-muted) 16%, var(--vl-m-card-bg) 84%); color: var(--vl-m-muted); }
-.dc-band-complete-ov.is-succeeded::after {
-  content: "";
-  position: absolute;
-  inset: -20%;
-  width: 55%;
-  background: linear-gradient(105deg, transparent 0%, var(--dc-bar-sheen) 50%, transparent 100%);
-  transform: translate3d(-160%, 0, 0);
-  animation: dc-exit-sheen 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
 .dc-band-stroke { stroke-dasharray: 28; stroke-dashoffset: 28; animation: dc-exit-draw 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
-.dc-flight-pill {
-  position: fixed;
-  z-index: 950;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 9999px;
-  border: 1px solid var(--vl-m-jade);
-  background: color-mix(in srgb, var(--vl-m-jade) 18%, var(--vl-m-card-bg) 82%);
-  color: var(--vl-m-jade);
-  font-size: 11.5px;
-  font-weight: 600;
-  backdrop-filter: blur(4px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
-  white-space: nowrap;
-  transform: translate3d(-50%, -50%, 0);
-}
+.dc-flight-pill { position: fixed; z-index: 950; pointer-events: none; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 9999px; border: 1px solid var(--vl-m-jade); background: color-mix(in srgb, var(--vl-m-jade) 18%, var(--vl-m-card-bg) 82%); color: var(--vl-m-jade); font-size: 11.5px; font-weight: 600; backdrop-filter: blur(4px); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2); white-space: nowrap; transform: translate3d(-50%, -50%, 0); }
 .dc-eb-bar > i.is-fill-to-full, .dj-bar > i.is-fill-to-full { animation: dc-bar-fill 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 .dc-eb-bar > i.is-fill-to-full::after, .dj-bar > i.is-fill-to-full::after { animation: none; opacity: 0; }
 .dc-status-ring circle { transition: stroke-dashoffset 260ms cubic-bezier(0.22, 1, 0.36, 1); }
-@keyframes dc-bar-fill { from { width: var(--dc-fill-from, 35%); } to { width: 100%; } }
-@keyframes dc-exit-fade { from { opacity: 0; } to { opacity: 1; } }
-@keyframes dc-exit-sheen { from { transform: translate3d(-160%, 0, 0); } to { transform: translate3d(260%, 0, 0); } }
-@keyframes dc-exit-ring-pop { from { opacity: 0; transform: scale(0.72); } to { opacity: 1; transform: scale(1); } }
-@keyframes dc-exit-draw { to { stroke-dashoffset: 0; } }
+@keyframes dc-bar-fill {
+  from { width: var(--dc-fill-from, 35%); }
+  to { width: 100%; }
+}
+@keyframes dc-exit-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes dc-exit-sheen {
+  from { transform: translate3d(-160%, 0, 0); }
+  to { transform: translate3d(260%, 0, 0); }
+}
+@keyframes dc-exit-ring-pop {
+  from { opacity: 0; transform: scale(0.72); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes dc-exit-draw {
+  to { stroke-dashoffset: 0; }
+}
 
 /* Card Header, Status Chip, Stamp & Timer */
 .dc-card-top, .dc-card-mid { position: relative; z-index: 2; }
@@ -176,7 +115,10 @@
 .dc-status-chip.is-queued { background: transparent; border: 1px dashed color-mix(in srgb, currentColor 52%, transparent); padding: 0 6px 0 4px; }
 .dc-stamp { border: none; font-size: 10.5px; font-weight: 600; letter-spacing: 0.02em; }
 .dc-status-ring { flex-shrink: 0; }
-@keyframes dc-breathe { 0%, 100% { opacity: 0.35; } 50% { opacity: 0.92; } }
+@keyframes dc-breathe {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.92; }
+}
 .dc-ring-breathe { animation: dc-breathe 2.4s ease-in-out infinite; }
 .dc-timer { font-size: 11px; font-weight: 500; color: var(--_t, var(--vl-m-muted)); white-space: nowrap; }
 .dc-card-mid { gap: 2px; }
@@ -185,17 +127,7 @@
 .dc-card-desc { font-size: 11.5px; color: var(--vl-m-muted); line-height: 1.35; }
 
 /* Mineral Execution Band (inherits --_t / --_t-bg from .vlm-tone-*, ::before 2.5px bar) */
-.dc-exec-band {
-  position: relative;
-  overflow: hidden;
-  width: 100%;
-  padding: 7px 10px 7px 12px;
-  border-radius: 5px;
-  background: var(--_t-bg, var(--vl-m-celadon-bg));
-  text-align: left;
-  color: var(--vl-m-ink);
-  transition: background-color 140ms ease, transform 140ms ease;
-}
+.dc-exec-band { position: relative; overflow: hidden; width: 100%; padding: 7px 10px 7px 12px; border-radius: 5px; background: var(--_t-bg, var(--vl-m-celadon-bg)); text-align: left; color: var(--vl-m-ink); transition: background-color 140ms ease, transform 140ms ease; }
 .dc-exec-band::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 2.5px; background: var(--_t, var(--vl-m-celadon)); pointer-events: none; z-index: 2; }
 .dc-exec-band.is-queued::before { background: repeating-linear-gradient(to bottom, var(--dc-stone) 0 4px, transparent 4px 7px); }
 button.dc-exec-band:hover { background: color-mix(in srgb, var(--_t, var(--vl-m-celadon)) 20%, transparent); }
@@ -211,20 +143,9 @@ button.dc-exec-band:active { transform: scale(0.99); }
 .dc-eb-node { color: var(--vl-m-ink-2); }
 .dc-eb-node > svg { flex-shrink: 0; color: var(--vl-m-muted); }
 .dc-eb-bar { height: 2px; margin-top: 2px; border-radius: 9999px; background: var(--vl-m-line-strong); overflow: hidden; }
-.dc-eb-bar > i { position: relative; overflow: hidden; display: block; height: 100%; background: var(--_t, var(--vl-m-celadon)); transition: width 260ms ease; }
-.dc-eb-bar > i::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 55%;
-  pointer-events: none;
-  background: linear-gradient(100deg, transparent 0%, var(--dc-bar-sheen) 50%, transparent 100%);
-  transform: translate3d(-120%, 0, 0);
-  animation: vl-bar-sheen 6.8s ease-in-out infinite;
-  will-change: transform;
-}
-.dc-exec-band.is-queued .dc-eb-bar > i::after,
-.dc-eb-bar.is-indeterminate > i::after { animation: none; opacity: 0; }
+.dc-eb-bar > i, .dj-bar > i { position: relative; overflow: hidden; display: block; height: 100%; background: var(--_t, var(--vl-m-celadon)); transition: width 260ms ease; }
+.dc-eb-bar > i::after, .dj-bar > i::after { content: ""; position: absolute; inset: 0; width: 55%; pointer-events: none; background: linear-gradient(100deg, transparent 0%, var(--dc-bar-sheen) 50%, transparent 100%); transform: translate3d(-120%, 0, 0); animation: vl-bar-sheen 6.8s ease-in-out infinite; will-change: transform; }
+.dc-exec-band.is-queued .dc-eb-bar > i::after, .dj-card.is-queued .dj-bar > i::after, .dc-eb-bar.is-indeterminate > i::after, .dj-bar.is-indeterminate > i::after { animation: none; opacity: 0; }
 @keyframes dc-indeterminate {
   0% { transform: translateX(-100%); width: 36%; }
   50% { transform: translateX(85%); width: 42%; }
@@ -240,7 +161,6 @@ button.dc-exec-band:active { transform: scale(0.99); }
 .dc-agent-metrics b, .dc-ab-stats b { color: var(--vl-m-ink-2); font-weight: 600; }
 .dc-agent-reason, .dc-hist-err { font-size: 11px; background: var(--vl-m-cinnabar-bg); border-radius: 4px; padding: 4px 7px; }
 .dc-hist-err { padding: 3px 7px; }
-
 .dc-agent-band { position: relative; width: 100%; padding: 6px 10px 6px 12px; border-radius: 5px; background: var(--vl-m-wash); text-align: left; color: var(--vl-m-ink); transition: background-color 140ms ease, transform 140ms ease; }
 .dc-agent-band::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 2.5px; border-radius: 5px 0 0 5px; background: color-mix(in srgb, var(--vl-m-celadon) 58%, transparent); pointer-events: none; }
 button.dc-agent-band:hover { background: var(--vl-m-line); }
@@ -255,8 +175,14 @@ button.dc-agent-band:active { transform: scale(0.99); }
 /* Multi-Job 3D Flip-Card Deck */
 .dc-exec-deck { position: relative; display: flex; flex-direction: column; perspective: 900px; }
 .dc-exec-stage { position: relative; transform-style: preserve-3d; }
-@keyframes dc-flip-next { 0% { opacity: 0.35; transform: rotateX(-16deg) translateY(5px) scale(0.985); } 100% { opacity: 1; transform: rotateX(0deg) translateY(0) scale(1); } }
-@keyframes dc-flip-prev { 0% { opacity: 0.35; transform: rotateX(16deg) translateY(-5px) scale(0.985); } 100% { opacity: 1; transform: rotateX(0deg) translateY(0) scale(1); } }
+@keyframes dc-flip-next {
+  0% { opacity: 0.35; transform: rotateX(-16deg) translateY(5px) scale(0.985); }
+  100% { opacity: 1; transform: rotateX(0deg) translateY(0) scale(1); }
+}
+@keyframes dc-flip-prev {
+  0% { opacity: 0.35; transform: rotateX(16deg) translateY(-5px) scale(0.985); }
+  100% { opacity: 1; transform: rotateX(0deg) translateY(0) scale(1); }
+}
 .dc-exec-band.is-flip-next { transform-origin: center top; animation: dc-flip-next 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 .dc-exec-band.is-flip-prev { transform-origin: center bottom; animation: dc-flip-prev 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 .dc-exec-pager { padding-top: 4px; }
@@ -270,12 +196,9 @@ button.dc-agent-band:active { transform: scale(0.99); }
 
 /* Unified Managed Agent + Job Step Block */
 .dc-managed-block { display: flex; flex-direction: column; width: 100%; border-radius: 6px; border: 1px solid var(--vl-m-line); overflow: hidden; }
-.dc-managed-block .dc-agent-band,
-.dc-managed-block .dc-exec-band { border-radius: 0; }
+.dc-managed-block .dc-agent-band, .dc-managed-block .dc-exec-band { border-radius: 0; }
 .dc-managed-block .dc-agent-band::before { border-radius: 0; }
-.dc-managed-block > .dc-exec-band,
-.dc-managed-block > .dc-exec-deck,
-.dc-managed-block > .dc-exec-collapse-wrap { border-top: 1px solid var(--vl-m-line); }
+.dc-managed-block > .dc-exec-band, .dc-managed-block > .dc-exec-deck, .dc-managed-block > .dc-exec-collapse-wrap { border-top: 1px solid var(--vl-m-line); }
 .dc-managed-block > .dc-exec-collapse-wrap { transition: max-height 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, border-top-width 220ms ease; }
 .dc-managed-block > .dc-exec-collapse-wrap.is-collapsing { margin-top: 0; border-top-width: 0; }
 .dc-managed-block .dc-exec-pager { padding: 3px 10px 4px 12px; background: var(--vl-m-wash); border-top: 1px solid var(--vl-m-line); }
@@ -294,7 +217,6 @@ button.dc-model-inline:hover { background: var(--vl-m-wash); color: var(--vl-m-i
 .dc-icon-op { flex-shrink: 0; width: 24px; padding: 0; color: var(--vl-m-muted); }
 .dc-card-foot .mission-card-menu-wrap { flex-shrink: 0; }
 .dc-empty { padding: 40px 20px; border-radius: 10px; border: 1px dashed var(--vl-m-line-strong); background: var(--vl-m-card-bg); gap: 10px; font-size: 13px; }
-
 /* Right Sticky READY Rail */
 .dc-ready-rail { position: sticky; top: 76px; max-height: calc(100dvh - 104px); border-left: 1px solid var(--vl-m-line); padding-left: 16px; }
 .dc-ready-rail > .vlm-row-between:first-child { min-height: 32px; }
@@ -319,8 +241,7 @@ button.dc-model-inline:hover { background: var(--vl-m-wash); color: var(--vl-m-i
 .dc-rg-count { height: auto; padding: 1px 5px; border: none; font-size: 10.5px; color: var(--vl-m-muted); }
 .dc-rg-dispatch, .dc-ready-dispatch { height: 20px; padding: 0 6px; border-radius: 4px; background: var(--vl-m-card-bg); font-size: 10.5px; opacity: 0; transition: opacity 130ms ease, background-color 130ms ease, color 120ms ease; }
 .dc-ready-dispatch { position: relative; z-index: 2; height: 19px; font-size: 10px; color: var(--vl-m-ink); }
-.dc-ready-group-head:hover .dc-rg-dispatch, .dc-ready-group-head:focus-within .dc-rg-dispatch,
-.dc-ready-row:hover .dc-ready-dispatch, .dc-ready-row:focus-within .dc-ready-dispatch { opacity: 1; }
+.dc-ready-group-head:hover .dc-rg-dispatch, .dc-ready-group-head:focus-within .dc-rg-dispatch, .dc-ready-row:hover .dc-ready-dispatch, .dc-ready-row:focus-within .dc-ready-dispatch { opacity: 1; }
 .dc-ready-group-body { gap: 0; padding-left: 10px; padding-bottom: 4px; }
 .dc-ready-row { position: relative; gap: 2px; padding: 7px 6px; margin-inline: -6px; border-bottom: 1px solid var(--vl-m-line); border-radius: 5px; transition: background-color 130ms ease; }
 .dc-ready-row:last-child { border-bottom: none; }
@@ -365,7 +286,6 @@ button.dc-model-inline:hover { background: var(--vl-m-wash); color: var(--vl-m-i
 .dc-hist-meta > span { display: inline-flex; align-items: center; gap: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dc-hist-meta svg { flex-shrink: 0; opacity: 0.8; }
 .dc-hist-cancel { height: 21px; padding: 0 7px; border-color: color-mix(in srgb, var(--vl-m-cinnabar) 45%, transparent); background: var(--vl-m-cinnabar-bg); font-size: 11px; }
-
 /* Responsive Collapse */
 @media (max-width: 1024px) {
   .dc-workspace-grid { grid-template-columns: 1fr; gap: 20px; }
@@ -402,13 +322,8 @@ button.dc-model-inline:hover { background: var(--vl-m-wash); color: var(--vl-m-i
   .dc-hist-right { order: 3; flex-direction: row; align-items: center; justify-content: space-between; width: 100%; padding-top: 4px; border-top: 1px solid var(--vl-m-line); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dc-ring-breathe, .dc-exec-band.is-flip-next, .dc-exec-band.is-flip-prev,
-  .dc-eb-bar > i::after, .dc-eb-bar.is-indeterminate > i,
-  .dc-eb-bar > i.is-fill-to-full, .dj-bar > i.is-fill-to-full,
-  .dc-exit-overlay, .dc-exit-overlay::after, .dc-exit-ring, .dc-exit-stroke,
-  .dc-band-complete-ov, .dc-band-complete-ov::after, .dc-band-stroke { animation: none; }
+  .dc-ring-breathe, .dc-exec-band.is-flip-next, .dc-exec-band.is-flip-prev, .dc-eb-bar > i::after, .dc-eb-bar.is-indeterminate > i, .dc-eb-bar > i.is-fill-to-full, .dj-bar > i.is-fill-to-full, .dc-exit-overlay, .dc-exit-overlay::after, .dc-exit-ring, .dc-exit-stroke, .dc-band-complete-ov, .dc-band-complete-ov::after, .dc-band-stroke { animation: none; }
   .dc-eb-bar > i::after, .dc-exit-overlay::after, .dc-band-complete-ov::after { opacity: 0; }
   .dc-exit-stroke, .dc-band-stroke { stroke-dashoffset: 0; }
-  .dc-card, .dc-action-btn, .dc-exec-collapse-wrap, .dc-agent-band, .dc-exec-band, .dc-exec-dot-btn,
-  .dc-exec-dot-btn::after, .dc-rg-chev, .dc-eb-bar > i, .dc-status-ring circle { transition: none; }
+  .dc-card, .dc-action-btn, .dc-exec-collapse-wrap, .dc-agent-band, .dc-exec-band, .dc-exec-dot-btn, .dc-exec-dot-btn::after, .dc-rg-chev, .dc-eb-bar > i, .dc-status-ring circle { transition: none; }
 }
